@@ -3,7 +3,11 @@
   "displayName": "Umbrix (.urx)",
   "description": "Soporte oficial para Umbrix (.urx): colores bilingües, botón Ejecutar, diagnósticos en vivo y autocompletado",
   "version": "1.0.0",
-  "publisher": "umbrix",
+  "publisher": "codezxmax",
+  "author": {
+    "name": "codezxmax",
+    "url": "https://github.com/codezxmax"
+  },
   "icon": "icon.png",
   "engines": {
     "vscode": "^1.75.0"

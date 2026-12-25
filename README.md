@@ -96,3 +96,9 @@ umbrix run examples/umbrix_docs_ai.urx
 ```
 
 Consulta la guía visual para principiantes en [docs/APRENDER_UMBRIX.md](docs/APRENDER_UMBRIX.md) y la documentación generada en `docs/api.html`.
+
+---
+
+## Autor y Contribuidores
+
+- **[@codezxmax](https://github.com/codezxmax)** — Creador y contribuidor principal de **Umbrix (`.urx`)**.
