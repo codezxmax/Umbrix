@@ -1,16 +1,24 @@
 ###
   std/session.urx — Sesiones Web Persistentes y Tokens CSRF (estilo PHP/Laravel) en puro .urx
+  Para enviar el token al navegador en una cookie usa con_cookie (std/web) y léelo en req.cookies.
 ###
 
 usar "std/db"
 usar "std/crypto"
 
-accion csrf_nuevo() -> text => sha256(uuid_nuevo() + text(time.now()))
+# Una sesión deja de valer 24 horas después de crearse.
+fijo SESSION_DURACION_MS = 86400000
+
+accion __session_vigente(s) -> bool => time.now() - s.creado < SESSION_DURACION_MS
+
+accion csrf_nuevo() -> text => crypto.random_hex(32)
 
 accion session_crear(ruta_db: text, usuario: text, rol: text) {
-    dato db = db_abrir(ruta_db)
-    fijo token = "uxs_" + uuid_nuevo()
-    db = db_insertar(db, {
+    fijo db = db_abrir(ruta_db)
+    fijo token = "uxs_" + crypto.random_hex(32)
+    # Aprovecha para olvidar las vencidas, así el archivo no crece sin límite.
+    db.registros = filter(db.registros, __session_vigente)
+    db_insertar(db, {
         token: token,
         usuario: usuario,
         rol: rol,
@@ -21,13 +29,13 @@ accion session_crear(ruta_db: text, usuario: text, rol: text) {
 
 accion session_leer(ruta_db: text, token: text) {
     fijo db = db_abrir(ruta_db)
-    fijo encontradas = filter(db.registros, \s => s.token == token)
+    fijo encontradas = filter(db.registros, \s => s.token == token && __session_vigente(s))
     si len(encontradas) > 0 => dar { ok: true, sesion: encontradas[0] }
     dar { ok: false, error: "Sesión no válida o expirada" }
 }
 
 accion session_destruir(ruta_db: text, token: text) {
-    dato db = db_abrir(ruta_db)
+    fijo db = db_abrir(ruta_db)
     db.registros = filter(db.registros, \s => s.token != token)
     db_guardar(db)
     dar true

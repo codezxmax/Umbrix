@@ -1,21 +1,29 @@
 ###
-  std/auth.urx — Gestión simple de usuarios y sesiones escrita 100% en Umbrix (.urx)
+  std/auth.urx — Registro e inicio de sesión de usuarios en Umbrix (.urx)
+  Las claves se guardan con PBKDF2-SHA256 y sal aleatoria: del archivo no se pueden recuperar.
 ###
 
 use "std/db"
 
-act auth_hash_simple(clave: text) -> text {
-    def rev = reverse(clave)
-    give "ux$" + text(len(clave)) + "$" + rev
+# Hash con sal para guardar una clave. Compruébalo con auth_verificar.
+act auth_hash(clave: text) -> text => crypto.hash_password(clave)
+
+# Formato de Umbrix 1.1.0 y anteriores, que era reversible. Solo sirve para reconocer
+# cuentas antiguas y convertirlas al formato seguro.
+act __auth_hash_antiguo(clave: text) -> text => "ux$" + text(len(clave)) + "$" + reverse(clave)
+
+act auth_verificar(clave: text, hash: text) -> bool {
+    when starts_with(hash, "ux$") => give hash == __auth_hash_antiguo(clave)
+    give crypto.verify_password(clave, hash)
 }
 
 act auth_registrar(ruta_db: text, usuario: text, clave: text) {
-    var db = db_abrir(ruta_db)
-    def existentes = db_buscar(db, "usuario", usuario)
+    def db = db_abrir(ruta_db)
+    def existentes = filter(db.registros, \u => u.usuario == usuario)
     when len(existentes) > 0 => give { ok: false, error: "El usuario ya existe" }
-    db = db_insertar(db, {
+    db_insertar(db, {
         usuario: usuario,
-        hash: auth_hash_simple(clave),
+        hash: auth_hash(clave),
         creado: time.now()
     })
     give { ok: true, usuario: usuario }
@@ -23,11 +31,17 @@ act auth_registrar(ruta_db: text, usuario: text, clave: text) {
 
 act auth_login(ruta_db: text, usuario: text, clave: text) {
     def db = db_abrir(ruta_db)
-    def objetivo = auth_hash_simple(clave)
-    def match_user = filter(db.registros, \u => u.usuario == usuario && u.hash == objetivo)
-    when len(match_user) > 0 {
-        def token = "ux_tok_{usuario}_{time.now()}"
-        give { ok: true, usuario: usuario, token: token }
+    def encontrados = filter(db.registros, \u => u.usuario == usuario)
+    when len(encontrados) == 0 {
+        # Mismo trabajo que con un usuario real, para no revelar cuáles existen.
+        auth_hash(clave)
+        give { ok: false, error: "Credenciales inválidas" }
     }
-    give { ok: false, error: "Credenciales inválidas" }
+    def cuenta = encontrados[0]
+    when !auth_verificar(clave, cuenta.hash) => give { ok: false, error: "Credenciales inválidas" }
+    when starts_with(cuenta.hash, "ux$") {
+        cuenta.hash = auth_hash(clave)
+        db_guardar(db)
+    }
+    give { ok: true, usuario: usuario, token: "ux_tok_" + crypto.random_hex(32) }
 }

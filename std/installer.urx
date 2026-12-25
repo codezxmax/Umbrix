@@ -24,11 +24,14 @@ accion installer_copiar_carpeta(carpeta_destino: text, archivos_mapa) {
 }
 
 accion installer_agregar_path(carpeta_bin: text) -> text {
-    fijo cmd = "powershell -NoProfile -Command \"$p=[Environment]::GetEnvironmentVariable('Path','User'); if ($p -notlike '*" + carpeta_bin + "*') \{ [Environment]::SetEnvironmentVariable('Path', $p + ';" + carpeta_bin + "', 'User') \}; Write-Output 'OK'\""
+    fijo ruta = replace(carpeta_bin, "'", "''")
+    fijo cmd = "powershell -NoProfile -Command \"$p=[Environment]::GetEnvironmentVariable('Path','User'); if ($p -notlike '*" + ruta + "*') \{ [Environment]::SetEnvironmentVariable('Path', $p + ';" + ruta + "', 'User') \}; Write-Output 'OK'\""
     dar shell_run(cmd)
 }
 
 accion installer_acceso_directo(nombre_lnk: text, ruta_exe: text) -> text {
-    fijo script = "powershell -NoProfile -Command \"$s=(New-Object -COM WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\" + nombre_lnk + ".lnk'); $s.TargetPath='" + ruta_exe + "'; $s.Save(); Write-Output 'OK'\""
+    fijo nombre = replace(nombre_lnk, "'", "''")
+    fijo destino = replace(ruta_exe, "'", "''")
+    fijo script = "powershell -NoProfile -Command \"$s=(New-Object -COM WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\" + nombre + ".lnk'); $s.TargetPath='" + destino + "'; $s.Save(); Write-Output 'OK'\""
     dar shell_run(script)
 }

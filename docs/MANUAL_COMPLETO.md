@@ -85,8 +85,10 @@ Para comprobar e instalar nuevas versiones publicadas en GitHub Releases:
 
 ```powershell
 umbrix update --check   # Solo consulta si hay una nueva versión
-umbrix update           # Descarga e instala la última versión disponible
+umbrix update           # Descarga la última versión, verifica su SHA-256 y la instala (Windows)
 ```
+
+En Linux y macOS, `umbrix update` indica los comandos para actualizar desde el código fuente. Umbrix también avisa una vez al día, solo en terminales interactivas, si hay una versión nueva; desactívalo definiendo `UMBRIX_NO_UPDATE_CHECK=1`.
 
 ---
 
@@ -412,6 +414,8 @@ umbrix check app.urx --strict   # Verificación estricta estilo Rust
 umbrix lint app.urx             # Auditoría de calidad y seguridad
 ```
 
+La verificación incluye los módulos que importas con `usar`: los errores se muestran con el archivo y la línea donde ocurren.
+
 ---
 
 ## 10. Concurrencia, Módulos y Librería Estándar (48 módulos)
@@ -427,6 +431,8 @@ paralelo {
 decir "Hilo principal sigue activo"
 time.sleep(250)
 ```
+
+El bloque ve todas las variables que lo rodean, pero trabaja sobre **su propia copia**: lo que cambie dentro no se refleja fuera. Para compartir resultados usa un archivo o una base de datos.
 
 ### Cómo funcionan las importaciones (`usar` / `use`)
 
@@ -465,6 +471,36 @@ accion rutas(req) {
 web.serve(8080, rutas)
 ```
 
+Cada petición `req` es un mapa con `method`, `path`, `query`, `headers` (nombres en minúsculas), `cookies` y `body`. Para añadir cabeceras o cookies a la respuesta:
+
+```umbrix
+usar "std/web"
+usar "std/auth"
+usar "std/session"
+
+accion entrar(req) {
+    fijo datos = json.parse(req.body) ?? { usuario: "", clave: "" }
+    si !auth_login("usuarios.json", datos.usuario, datos.clave).ok => dar web.status(401, "Credenciales inválidas")
+    fijo s = session_crear("sesiones.json", datos.usuario, "miembro")
+    dar con_cookie(web.text("Bienvenido"), "sesion", s.token)
+}
+
+accion perfil(req) {
+    fijo actual = session_leer("sesiones.json", req.cookies["sesion"] ?? "")
+    si !actual.ok => dar web.status(401, "Inicia sesión")
+    dar web.text("Hola " + actual.sesion.usuario)
+}
+
+web.serve(8080, { "POST /entrar": entrar, "GET /perfil": perfil })
+```
+
+**Seguridad que viene activada:**
+
+- `auth_registrar` guarda las claves con PBKDF2-SHA256 y sal aleatoria; las sesiones vencen a las 24 horas.
+- Los textos de `std/ui`, `std/html`, `std/forms`, `std/csv`, `std/charts` y `std/office` se escapan solos. Los parámetros que aceptan HTML (`cuerpo`, `contenido`, `acciones`...) no: pasa por `web.escape()` los datos de usuarios que pongas ahí.
+- Otras páginas web no pueden leer tu servidor ni enviarle formularios. Si tu frontend está en otro dominio, autorízalo: `web.serve(8080, rutas, { cors: "https://mi-app.com" })`. También acepta una lista, o `"*"` para cualquiera.
+- El cuerpo de una petición admite hasta 10 MB. Los clientes lentos no bloquean al resto, aunque las acciones se ejecutan de una en una.
+
 También dispones de `std/router`, `std/ssr` (`ssr_si`, `ssr_tabla`, `ssr_escapar_html`), `std/session` (`session_crear`, `csrf_nuevo`), `std/cache`, `std/upload`, `std/template` y `std/forms` (`form_texto`, `form_ventana`).
 
 #### 10.2 Aplicaciones de Escritorio
@@ -499,7 +535,19 @@ fijo encontrados = db_buscar(base, "nombre", "Ana")
 decir "Coincidencias: {len(encontrados)}"
 ```
 
-SQLite mediante `std/sql` (`sql_exec`, `sql_query`), indexado documental con `std/docs`, y ofimática completa:
+`db_abrir` da error si el archivo existe pero está dañado, para no sobrescribir datos recuperables. Si prefieres continuar, rescátalo: `db_abrir(ruta) ?? { ruta: ruta, registros: [] }`.
+
+SQLite mediante `std/sql`. Cuando la consulta lleve datos, usa siempre las versiones con parámetros (`?`), que evitan la inyección SQL:
+
+```umbrix
+usar "std/sql"
+
+sql_exec("notas.sqlite", "CREATE TABLE IF NOT EXISTS notas (texto TEXT)")
+sql_exec_params("notas.sqlite", "INSERT INTO notas VALUES (?)", ["Llamar a O'Brien"])
+decir sql_query_params("notas.sqlite", "SELECT * FROM notas WHERE texto LIKE ?", ["%Brien%"])
+```
+
+Indexado documental con `std/docs`, y ofimática completa:
 - `std/csv`: `csv_parse`, `csv_stringify`, `csv_tabla_html`.
 - `std/office`: `doc_crear`, `doc_agregar_seccion`, `doc_a_markdown`, `doc_a_html`, `hoja_crear`, `hoja_exportar_csv`.
 - `std/excel`: `excel_exportar` (usa `openpyxl` si está instalado, con fallback automático a CSV).
@@ -573,6 +621,8 @@ decir "Entornos detectados: {entorno}"
 
 También están disponibles `ts_run` y `php_run` dentro de `std/interop.urx`.
 
+Para pasar datos a un script de Python usa `py_valor`, nunca los pegues entre comillas: `py_run("print(len(" + py_valor(lista) + "))")`.
+
 ### Qué es nativo vs qué requiere runtime externo
 
 | Categoría | Módulos |
@@ -605,7 +655,8 @@ Umbrix exporta una librería C-ABI (`umbrix_ffi.dll` + `crates/umbrix-ffi/includ
 | `umbrix build --web <archivo.urx>` | Compila a bundle web HTML+JS autónomo |
 | `umbrix bundle <app.urx> [-o out.exe]` | Empaqueta app o setup en un `.exe` único independiente |
 | `umbrix update [--check]` | Comprueba o instala la última versión desde GitHub Releases |
-| `umbrix add <paquete>` | Agrega una dependencia a `umbrix.toml` |
+| `umbrix add github:usuario/repo` | Descarga un paquete en `.umbrix_modules/` y lo agrega a `umbrix.toml` |
+| `umbrix install` | Descarga los paquetes de `umbrix.toml` que falten |
 | `umbrix new <proyecto>` | Crea un proyecto nuevo con `umbrix.toml` |
 | `umbrix fmt <archivo.urx>` | Formatea un archivo `.urx` |
 | `umbrix check <archivo.urx> [--strict]` | Verifica sintaxis y tipos (modo estricto opcional) |
@@ -621,9 +672,34 @@ Umbrix exporta una librería C-ABI (`umbrix_ffi.dll` + `crates/umbrix-ffi/includ
 ### ¿Cuándo usar `run`, `vm`, `build` o `bundle`?
 
 - **`run`**: Mientras desarrollas, pruebas APIs, apps de escritorio o scripts que usan FFI/HTTP/puentes.
-- **`vm`**: Cuando quieres ejecutar scripts computacionales en la máquina virtual de bytecode (más rápida que AST para bucles y cálculo).
+- **`vm`** (experimental): Cuando quieres ejecutar scripts computacionales en la máquina virtual de bytecode (más rápida que AST para bucles y cálculo).
 - **`build` / `build --web`**: Para generar un binario nativo rápido (`fib_nativo.urx`) o una página HTML+JS que cualquiera abre en un navegador sin instalar Umbrix.
 - **`bundle`**: Para distribuir tu app de escritorio o tu instalador Setup como un **único archivo `.exe`** con todos tus módulos `.urx`, `std/*.urx` y assets empaquetados dentro.
+
+---
+
+### Qué admite cada motor
+
+| | `run` / `bundle` | `build --web` | `vm` (experimental) | `build` (experimental) |
+|---|---|---|---|---|
+| Lenguaje | Completo | Completo | Sin mapas, estructuras, lambdas, rescates (`??`) ni hilos | Sin métodos, rescates, desestructuración ni puentes; conviene anotar los tipos |
+| Funciones nativas | Todas | Sin `fs`, `os`, `web.serve`, `time.sleep` ni puentes | `len`, `text`, `int`, `split`, `join`... | `say`, `text`, `map`, `filter`, `sum` |
+| Módulos `std` | Todos | Los que no usen lo anterior | Los que no usen lo anterior | Los que no usen lo anterior |
+
+Si un programa usa algo que su motor no admite, Umbrix lo indica al compilar. En la web además avisa de las funciones que no existen en el navegador, y puedes rescatarlas con `??`. Ante la duda, `run` durante el desarrollo y `bundle` para distribuir funcionan siempre.
+
+### Paquetes
+
+`umbrix add github:usuario/repo` descarga el paquete y `usar "repo"` lo importa. El archivo principal es `lib.urx`, `src/lib.urx`, `repo.urx` o el `entry` de su `umbrix.toml`; con `usar "repo/otro"` importas un archivo concreto. Al clonar un proyecto, `umbrix install` descarga sus paquetes.
+
+### Archivos dentro de un `bundle`
+
+`umbrix bundle` incluye por sí solo los módulos que importa tu programa. Para otros archivos usa `--asset datos.json`; dentro de la app se leen así:
+
+```umbrix
+fijo carpeta = os.env("UMBRIX_BUNDLE_DIR") ?? "."
+decir fs.read(path.join(carpeta, "datos.json")) ?? "sin datos"
+```
 
 ---
 

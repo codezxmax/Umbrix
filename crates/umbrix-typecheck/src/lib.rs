@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use umbrix_ast::{
-    AssignTarget, BinaryOp, Diagnostic, DiagnosticKind, Expr, ExprKind, MatchPattern, Program,
+    AssignTarget, BinaryOp, Diagnostic, DiagnosticKind, Expr, ExprKind, MatchPattern, Param, Program,
     Span, Stmt, StmtKind, TemplatePart, Type, UnaryOp,
 };
 
@@ -22,6 +22,10 @@ pub struct TypeChecker {
     loop_depth: usize,
     current_return_type: Option<Type>,
     strict: bool,
+    /// Top-level variables of the program. The body of an act may use one that is
+    /// defined further down, because it only runs when the act is called.
+    global_names: HashSet<String>,
+    lambda_depth: usize,
 }
 
 impl TypeChecker {
@@ -33,6 +37,8 @@ impl TypeChecker {
             loop_depth: 0,
             current_return_type: None,
             strict: false,
+            global_names: HashSet::new(),
+            lambda_depth: 0,
         };
         tc.register_builtins();
         tc
@@ -54,10 +60,122 @@ impl TypeChecker {
         tc.check(program)
     }
 
+    /// Checks a program together with the modules it imports. Modules are always checked
+    /// in normal mode; `strict` applies to the program itself. Each module comes with a
+    /// flag telling whether its own errors must be reported.
+    pub fn check_project(
+        main: &Program,
+        modules: &[(&Program, bool)],
+        strict: bool,
+    ) -> Result<(), Vec<Diagnostic>> {
+        // Imported code shares one global scope and may use names from any other file, so
+        // modules are checked knowing all of them, whatever the order.
+        let mut shared = Self::new();
+        for program in modules.iter().map(|(p, _)| *p).chain([main]) {
+            shared.declare_names(program);
+        }
+        let mut errors = Vec::new();
+        for (module, report) in modules {
+            if let Err(errs) = shared.check(module) {
+                if *report {
+                    errors.extend(errs);
+                }
+            }
+        }
+
+        let mut tc = Self::new();
+        for (module, _) in modules {
+            tc.import(module);
+        }
+        tc.strict = strict;
+        if let Err(errs) = tc.check(main) {
+            errors.extend(errs);
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Makes the names of a module available without reporting problems inside it.
+    pub fn import(&mut self, module: &Program) {
+        let strict = std::mem::replace(&mut self.strict, false);
+        let _ = self.check(module);
+        self.strict = strict;
+        for sym in self.scopes[0].values_mut() {
+            sym.is_builtin = true;
+        }
+    }
+
+    fn declare_names(&mut self, program: &Program) {
+        self.hoist(program);
+        for stmt in &program.stmts {
+            let (names, mutable) = match &stmt.kind {
+                StmtKind::Binding { name, mutable, .. } => (std::slice::from_ref(name), *mutable),
+                StmtKind::DestructureMap { names, mutable, .. }
+                | StmtKind::DestructureList { names, mutable, .. } => (names.as_slice(), *mutable),
+                _ => continue,
+            };
+            for name in names {
+                self.define(
+                    name.clone(),
+                    Symbol {
+                        ty: Type::Any,
+                        mutable,
+                        variadic: false,
+                        used: true,
+                        mutated: true,
+                        decl_span: stmt.span,
+                        is_builtin: true,
+                    },
+                );
+            }
+        }
+    }
+
     pub fn check(&mut self, program: &Program) -> Result<(), Vec<Diagnostic>> {
         self.errors.clear();
 
         // Pass 1: register top-level shapes and acts
+        self.hoist(program);
+
+        // Pass 2: check all statements
+        for stmt in &program.stmts {
+            self.check_stmt(stmt);
+        }
+
+        if self.strict {
+            if let Some(root) = self.scopes.first().cloned() {
+                self.audit_scope(&root);
+            }
+        }
+
+        if self.errors.is_empty() {
+            Ok(())
+        } else {
+            Err(std::mem::take(&mut self.errors))
+        }
+    }
+
+    fn is_later_global(&self, name: &str) -> bool {
+        (self.current_return_type.is_some() || self.lambda_depth > 0)
+            && self.global_names.contains(name)
+    }
+
+    fn hoist(&mut self, program: &Program) {
+        for stmt in &program.stmts {
+            match &stmt.kind {
+                StmtKind::Binding { name, .. } => {
+                    self.global_names.insert(name.clone());
+                }
+                StmtKind::DestructureMap { names, .. }
+                | StmtKind::DestructureList { names, .. } => {
+                    self.global_names.extend(names.iter().cloned());
+                }
+                _ => {}
+            }
+        }
         for stmt in &program.stmts {
             match &stmt.kind {
                 StmtKind::ShapeDecl {
@@ -73,7 +191,7 @@ impl TypeChecker {
                         let p_types: Vec<Type> = m
                             .params
                             .iter()
-                            .skip_while(|p| p.name == "self")
+                            .filter(|p| p.name != "self")
                             .map(|p| p.ty.clone().unwrap_or(Type::Any))
                             .collect();
                         let ret = m.return_type.clone().unwrap_or(Type::Any);
@@ -116,23 +234,6 @@ impl TypeChecker {
                 }
                 _ => {}
             }
-        }
-
-        // Pass 2: check all statements
-        for stmt in &program.stmts {
-            self.check_stmt(stmt);
-        }
-
-        if self.strict {
-            if let Some(root) = self.scopes.first().cloned() {
-                self.audit_scope(&root);
-            }
-        }
-
-        if self.errors.is_empty() {
-            Ok(())
-        } else {
-            Err(std::mem::take(&mut self.errors))
         }
     }
 
@@ -383,7 +484,7 @@ impl TypeChecker {
                             } else {
                                 self.mark_mutated(name);
                             }
-                        } else {
+                        } else if !self.is_later_global(name) {
                             self.errors.push(Diagnostic::new(
                                 DiagnosticKind::TypeError,
                                 format!("Variable no definida '{}'", name),
@@ -484,7 +585,7 @@ impl TypeChecker {
                     let p_types: Vec<Type> = m
                         .params
                         .iter()
-                        .skip_while(|p| p.name == "self")
+                        .filter(|p| p.name != "self")
                         .map(|p| p.ty.clone().unwrap_or(Type::Any))
                         .collect();
                     let ret = m.return_type.clone().unwrap_or(Type::Any);
@@ -497,20 +598,23 @@ impl TypeChecker {
                     );
                     let prev_ret = self.current_return_type.replace(m.return_type.clone().unwrap_or(Type::Any));
                     self.push_scope();
-                    for p in &m.params {
-                        let pty = if p.name == "self" {
-                            Type::Shape(name.clone())
-                        } else {
-                            p.ty.clone().unwrap_or(Type::Any)
-                        };
+                    // `self` is always available; writing it as a parameter is optional.
+                    let own = Param {
+                        name: "self".to_string(),
+                        ty: Some(Type::Shape(name.clone())),
+                        span: m.span,
+                    };
+                    for p in std::iter::once(&own).chain(m.params.iter().filter(|p| p.name != "self"))
+                    {
+                        let is_self = p.name == "self";
                         self.define(
                             p.name.clone(),
                             Symbol {
-                                ty: pty,
-                                mutable: p.name == "self",
+                                ty: p.ty.clone().unwrap_or(Type::Any),
+                                mutable: is_self,
                                 variadic: false,
-                                used: p.name == "self",
-                                mutated: p.name == "self",
+                                used: is_self,
+                                mutated: is_self,
                                 decl_span: p.span,
                                 is_builtin: false,
                             },
@@ -788,11 +892,13 @@ impl TypeChecker {
                     self.mark_used(name);
                     sym.ty
                 } else {
-                    self.errors.push(Diagnostic::new(
-                        DiagnosticKind::TypeError,
-                        format!("Identificador no definido '{}'", name),
-                        expr.span,
-                    ));
+                    if !self.is_later_global(name) {
+                        self.errors.push(Diagnostic::new(
+                            DiagnosticKind::TypeError,
+                            format!("Identificador no definido '{}'", name),
+                            expr.span,
+                        ));
+                    }
                     Type::Any
                 }
             }
@@ -833,7 +939,9 @@ impl TypeChecker {
                     );
                     param_types.push(Type::Any);
                 }
+                self.lambda_depth += 1;
                 let ret = self.check_expr(body);
+                self.lambda_depth -= 1;
                 self.pop_scope();
                 Type::Act {
                     params: param_types,

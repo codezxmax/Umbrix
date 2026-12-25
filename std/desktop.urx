@@ -12,7 +12,8 @@ act desktop_app(titulo: text, puerto: int, ancho: int, alto: int, rutas) {
 
     spawn {
         time.sleep(350)
-        os.launch_window(url, ancho, alto) or false
+        def abierta = os.launch_window(url, ancho, alto) or false
+        when !abierta => say "No se pudo abrir la ventana. Entra desde tu navegador: {url}"
     }
 
     web.serve(puerto, rutas)

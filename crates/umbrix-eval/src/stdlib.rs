@@ -1,11 +1,12 @@
 use crate::native_crypto;
 use crate::native_regex;
-use crate::value::{Env, Value};
+use crate::value::{Env, Value, MAX_VALUE_DEPTH};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -66,7 +67,16 @@ pub fn register_stdlib(env: &Rc<RefCell<Env>>) {
 
     // crypto module (100% native SHA-256, Base64, UUID v4)
     let mut crypto_map = HashMap::new();
-    for f in ["sha256", "sha256_file", "b64_encode", "b64_decode", "uuid"] {
+    for f in [
+        "sha256",
+        "sha256_file",
+        "b64_encode",
+        "b64_decode",
+        "uuid",
+        "random_hex",
+        "hash_password",
+        "verify_password",
+    ] {
         crypto_map.insert(f.into(), Value::Builtin(format!("crypto.{}", f)));
     }
     e.define("crypto".into(), Value::Map(Rc::new(RefCell::new(crypto_map))), false);
@@ -87,14 +97,16 @@ pub fn register_stdlib(env: &Rc<RefCell<Env>>) {
 
     // web module
     let mut web_map = HashMap::new();
-    for f in ["html", "json", "text", "status", "file", "sse", "serve"] {
+    for f in [
+        "html", "json", "text", "status", "file", "sse", "serve", "escape",
+    ] {
         web_map.insert(f.into(), Value::Builtin(format!("web.{}", f)));
     }
     e.define("web".into(), Value::Map(Rc::new(RefCell::new(web_map))), false);
 
     // os module (desktop window & env primitives)
     let mut os_map = HashMap::new();
-    for f in ["env", "launch_window"] {
+    for f in ["env", "launch_window", "exit"] {
         os_map.insert(f.into(), Value::Builtin(format!("os.{}", f)));
     }
     e.define("os".into(), Value::Map(Rc::new(RefCell::new(os_map))), false);
@@ -104,7 +116,13 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
     match name {
         "math.sqrt" => Some(num_arg(args, 0, "math.sqrt", span).map(|x| Value::Float(x.sqrt()))),
         "math.abs" => Some(match args.first() {
-            Some(Value::Int(v)) => Ok(Value::Int(v.abs())),
+            Some(Value::Int(v)) => v.checked_abs().map(Value::Int).ok_or_else(|| {
+                Diagnostic::new(
+                    DiagnosticKind::RuntimeError,
+                    "math.abs(): el resultado no cabe en un entero de 64 bits",
+                    span,
+                )
+            }),
             Some(Value::Float(v)) => Ok(Value::Float(v.abs())),
             _ => Err(Diagnostic::new(
                 DiagnosticKind::RuntimeError,
@@ -340,40 +358,40 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
                     span,
                 )
             })?;
-            Ok(Value::Text(to_json(val)))
+            to_json(val, span).map(Value::Text)
         })()),
         "json.parse" => Some((|| {
             let raw = text_arg(args, 0, "json.parse", span)?;
             parse_json(&raw, span)
         })()),
 
-        "time.now" => Some((|| {
+        "time.now" => Some({
             let ms = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
             Ok(Value::Int(ms))
-        })()),
+        }),
         "time.sleep" => Some((|| {
             let ms = num_arg(args, 0, "time.sleep", span)?;
             thread::sleep(Duration::from_millis(ms.max(0.0) as u64));
             Ok(Value::Void)
         })()),
-        "time.today" => Some((|| {
+        "time.today" => Some({
             let (y, m, d, _, _, _) = native_crypto::utc_date_time();
             Ok(Value::Text(format!("{:04}-{:02}-{:02}", y, m, d)))
-        })()),
-        "time.iso" => Some((|| {
+        }),
+        "time.iso" => Some({
             let (y, m, d, h, min, s) = native_crypto::utc_date_time();
             Ok(Value::Text(format!(
                 "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
                 y, m, d, h, min, s
             )))
-        })()),
-        "time.clock" => Some((|| {
+        }),
+        "time.clock" => Some({
             let (_, _, _, h, min, s) = native_crypto::utc_date_time();
             Ok(Value::Text(format!("{:02}:{:02}:{:02}", h, min, s)))
-        })()),
+        }),
 
         "crypto.sha256" => Some((|| {
             let s = text_arg(args, 0, "crypto.sha256", span)?;
@@ -422,70 +440,50 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
                 .map(Value::Text)
                 .map_err(|e| Diagnostic::new(DiagnosticKind::RuntimeError, e, span))
         })()),
-        "crypto.uuid" => Some(Ok(Value::Text(native_crypto::uuid_v4()))),
+        "crypto.uuid" => Some(
+            native_crypto::uuid_v4()
+                .map(Value::Text)
+                .map_err(|e| Diagnostic::new(DiagnosticKind::RuntimeError, e, span)),
+        ),
+        "crypto.random_hex" => Some((|| {
+            let n = num_arg(args, 0, "crypto.random_hex", span)?;
+            let mut buf = vec![0u8; n.clamp(1.0, 4096.0) as usize];
+            native_crypto::fill_random(&mut buf)
+                .map_err(|e| Diagnostic::new(DiagnosticKind::RuntimeError, e, span))?;
+            Ok(Value::Text(native_crypto::hex(&buf)))
+        })()),
+        "crypto.hash_password" => Some((|| {
+            let pw = text_arg(args, 0, "crypto.hash_password", span)?;
+            native_crypto::hash_password(&pw)
+                .map(Value::Text)
+                .map_err(|e| Diagnostic::new(DiagnosticKind::RuntimeError, e, span))
+        })()),
+        "crypto.verify_password" => Some((|| {
+            let pw = text_arg(args, 0, "crypto.verify_password", span)?;
+            let stored = text_arg(args, 1, "crypto.verify_password", span)?;
+            Ok(Value::Bool(native_crypto::verify_password(&pw, &stored)))
+        })()),
 
         "http.get" => Some((|| {
             let url = text_arg(args, 0, "http.get", span)?;
-            let out = Command::new("curl")
-                .args(["-sL", &url])
-                .output()
-                .map_err(|e| {
-                    Diagnostic::new(
-                        DiagnosticKind::RuntimeError,
-                        format!("http.get('{}') falló: {}", url, e),
-                        span,
-                    )
-                })?;
-            if out.status.success() {
-                Ok(Value::Text(
-                    String::from_utf8_lossy(&out.stdout).to_string(),
-                ))
-            } else {
-                Err(Diagnostic::new(
-                    DiagnosticKind::RuntimeError,
-                    format!(
-                        "http.get('{}') devolvió error: {}",
-                        url,
-                        String::from_utf8_lossy(&out.stderr)
-                    ),
-                    span,
-                ))
-            }
+            http_request("http.get", &url, None, args.get(1), span)
         })()),
-
         "http.post" => Some((|| {
             let url = text_arg(args, 0, "http.post", span)?;
             let body = text_arg(args, 1, "http.post", span)?;
-            let mut cmd = Command::new("curl");
-            cmd.args(["-sL", "-X", "POST", "-H", "Content-Type: application/json", "-d", &body]);
-            if let Some(Value::Map(headers)) = args.get(2) {
-                for (k, v) in headers.borrow().iter() {
-                    cmd.args(["-H", &format!("{}: {}", k, v)]);
-                }
-            }
-            cmd.arg(&url);
-            let out = cmd.output().map_err(|e| {
+            http_request("http.post", &url, Some(&body), args.get(2), span)
+        })()),
+
+        "web.escape" => Some((|| {
+            let val = args.first().ok_or_else(|| {
                 Diagnostic::new(
                     DiagnosticKind::RuntimeError,
-                    format!("http.post('{}') falló: {}", url, e),
+                    "web.escape() espera 1 argumento",
                     span,
                 )
             })?;
-            if out.status.success() {
-                Ok(Value::Text(String::from_utf8_lossy(&out.stdout).to_string()))
-            } else {
-                Err(Diagnostic::new(
-                    DiagnosticKind::RuntimeError,
-                    format!(
-                        "http.post('{}') devolvió error: {}",
-                        url,
-                        String::from_utf8_lossy(&out.stderr)
-                    ),
-                    span,
-                ))
-            }
+            Ok(Value::Text(escape_html(&val.to_string())))
         })()),
-
         "web.html" => Some((|| {
             let body = text_arg(args, 0, "web.html", span)?;
             Ok(make_web_response(200, "text/html; charset=utf-8", body))
@@ -505,7 +503,7 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
             Ok(make_web_response(
                 200,
                 "application/json; charset=utf-8",
-                to_json(val),
+                to_json(val, span)?,
             ))
         })()),
         "web.status" => Some((|| {
@@ -515,7 +513,7 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
         })()),
         "web.file" => Some((|| {
             let path = text_arg(args, 0, "web.file", span)?;
-            let content = fs::read_to_string(&path).map_err(|e| {
+            let bytes = fs::read(&path).map_err(|e| {
                 Diagnostic::new(
                     DiagnosticKind::RuntimeError,
                     format!("web.file('{}') falló: {}", path, e),
@@ -523,7 +521,17 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
                 )
             })?;
             let ct = guess_mime(&path);
-            Ok(make_web_response(200, ct, content))
+            Ok(match String::from_utf8(bytes) {
+                Ok(content) => make_web_response(200, ct, content),
+                // Binary content does not fit in a 'text': the server streams the file itself.
+                Err(_) => {
+                    let res = make_web_response(200, ct, String::new());
+                    if let Value::Map(m) = &res {
+                        m.borrow_mut().insert("file".into(), Value::Text(path));
+                    }
+                    res
+                }
+            })
         })()),
         "web.sse" => Some((|| {
             let Some(Value::List(chunks)) = args.first() else {
@@ -535,14 +543,22 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
             };
             let mut body = String::new();
             for item in chunks.borrow().iter() {
-                body.push_str(&format!("data: {}\n\n", item));
+                let data = item.to_string().replace('\n', "\ndata: ");
+                body.push_str(&format!("data: {}\n\n", data));
             }
             Ok(make_web_response(200, "text/event-stream; charset=utf-8", body))
         })()),
 
         "os.env" => Some((|| {
             let key = text_arg(args, 0, "os.env", span)?;
-            Ok(Value::Text(std::env::var(&key).unwrap_or_default()))
+            std::env::var(&key).map(Value::Text).map_err(|_| {
+                Diagnostic::new(
+                    DiagnosticKind::RuntimeError,
+                    format!("La variable de entorno '{}' no está definida", key),
+                    span,
+                )
+                .with_hint(format!("Usa un valor por defecto: os.env(\"{}\") ?? \"...\"", key))
+            })
         })()),
         "os.launch_window" => Some((|| {
             let url = text_arg(args, 0, "os.launch_window", span)?;
@@ -550,20 +566,52 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
             let height = args.get(2).and_then(|v| match v { Value::Int(i) => Some(*i), _ => None }).unwrap_or(760);
             let app_arg = format!("--app={}", url);
             let size_arg = format!("--window-size={},{}", width, height);
-            let launched = Command::new("msedge")
-                .args([&app_arg, &size_arg])
-                .spawn()
-                .or_else(|_| {
-                    Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
-                        .args([&app_arg, &size_arg])
-                        .spawn()
-                })
-                .or_else(|_| {
-                    Command::new("chrome")
-                        .args([&app_arg, &size_arg])
-                        .spawn()
-                })
-                .or_else(|_| Command::new("cmd").args(["/C", "start", "", &url]).spawn());
+            let mut browsers: Vec<String> = ["msedge", "chrome"].map(String::from).to_vec();
+            if cfg!(windows) {
+                for var in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
+                    if let Ok(dir) = std::env::var(var) {
+                        browsers.push(format!(r"{}\Microsoft\Edge\Application\msedge.exe", dir));
+                        browsers.push(format!(r"{}\Google\Chrome\Application\chrome.exe", dir));
+                    }
+                }
+            } else if cfg!(target_os = "macos") {
+                browsers = [
+                    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                ]
+                .map(String::from)
+                .to_vec();
+            } else {
+                browsers = [
+                    "google-chrome",
+                    "google-chrome-stable",
+                    "chromium",
+                    "chromium-browser",
+                    "microsoft-edge",
+                ]
+                .map(String::from)
+                .to_vec();
+            }
+            let in_window = browsers.iter().find_map(|b| {
+                Command::new(b)
+                    .args([&app_arg, &size_arg])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .ok()
+            });
+            // No Chromium-based browser: open the default one in a normal tab.
+            let launched = match in_window {
+                Some(child) => Ok(child),
+                None if cfg!(windows) => Command::new("rundll32")
+                    .args(["url.dll,FileProtocolHandler", &url])
+                    .spawn(),
+                None if cfg!(target_os = "macos") => Command::new("open").arg(&url).spawn(),
+                None => Command::new("xdg-open")
+                    .arg(&url)
+                    .stderr(Stdio::null())
+                    .spawn(),
+            };
             match launched {
                 Ok(_) => Ok(Value::Bool(true)),
                 Err(e) => Err(Diagnostic::new(
@@ -578,7 +626,7 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
     }
 }
 
-fn num_arg(args: &[Value], idx: usize, name: &str, span: Span) -> Result<f64, Diagnostic> {
+pub(crate) fn num_arg(args: &[Value], idx: usize, name: &str, span: Span) -> Result<f64, Diagnostic> {
     match args.get(idx) {
         Some(Value::Int(v)) => Ok(*v as f64),
         Some(Value::Float(v)) => Ok(*v),
@@ -601,41 +649,176 @@ fn text_arg(args: &[Value], idx: usize, name: &str, span: Span) -> Result<String
     }
 }
 
-pub fn to_json(val: &Value) -> String {
-    match val {
-        Value::Int(v) => v.to_string(),
-        Value::Float(v) => v.to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Void => "null".to_string(),
-        Value::Text(s) => format!("\"{}\"", escape_json(s)),
-        Value::List(list) => {
-            let items: Vec<String> = list.borrow().iter().map(to_json).collect();
-            format!("[{}]", items.join(","))
+/// GET without `body`, POST with it. Everything reaches curl through its standard
+/// input, so keys and data never show up in the process list or hit argument limits.
+fn http_request(
+    name: &str,
+    url: &str,
+    body: Option<&str>,
+    headers: Option<&Value>,
+    span: Span,
+) -> Result<Value, Diagnostic> {
+    let fail = |msg: String| Diagnostic::new(DiagnosticKind::RuntimeError, msg, span);
+    let quote = |s: &str| {
+        let mut out = String::from("\"");
+        for c in s.chars() {
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                other => out.push(other),
+            }
         }
-        Value::Map(map) => {
-            let map = map.borrow();
-            let mut entries: Vec<String> = map
-                .iter()
-                .map(|(k, v)| format!("\"{}\":{}", escape_json(k), to_json(v)))
-                .collect();
-            entries.sort();
-            format!("{{{}}}", entries.join(","))
+        out.push('"');
+        out
+    };
+    // curl also understands file://, which would turn a URL into a local file read.
+    if let Some((scheme, _)) = url.split_once("://") {
+        if !["http", "https"].iter().any(|s| scheme.eq_ignore_ascii_case(s)) {
+            return Err(fail(format!(
+                "{}('{}'): solo se admiten direcciones http:// y https://",
+                name, url
+            )));
         }
-        Value::Shape(s) => {
-            let fields = s.fields.borrow();
-            let mut entries: Vec<String> = fields
-                .iter()
-                .map(|(k, v)| format!("\"{}\":{}", escape_json(k), to_json(v)))
-                .collect();
-            entries.sort();
-            format!("{{{}}}", entries.join(","))
+    }
+
+    let mut config = format!("url = {}\n", quote(url));
+    let mut has_content_type = false;
+    if let Some(Value::Map(headers)) = headers {
+        for (k, v) in headers.borrow().iter() {
+            let line = format!("{}: {}", k, v);
+            if line.contains(['\r', '\n']) {
+                return Err(fail(format!(
+                    "{}(): la cabecera '{}' contiene saltos de línea",
+                    name, k
+                )));
+            }
+            has_content_type |= k.eq_ignore_ascii_case("content-type");
+            config.push_str(&format!("header = {}\n", quote(&line)));
         }
-        Value::Action(_) | Value::Builtin(_) => "null".to_string(),
+    }
+    if let Some(body) = body {
+        if !has_content_type {
+            config.push_str("header = \"Content-Type: application/json\"\n");
+        }
+        config.push_str(&format!("data-raw = {}\n", quote(body)));
+    }
+
+    let out = run_with_input(
+        Command::new("curl").args(["-sSL", "--globoff", "--proto", "=http,https", "-K", "-"]),
+        &config,
+    )
+    .map_err(|e| fail(format!("{}('{}') falló: {}", name, url, e)))?;
+    if out.status.success() {
+        Ok(Value::Text(String::from_utf8_lossy(&out.stdout).to_string()))
+    } else {
+        Err(fail(format!(
+            "{}('{}') devolvió error: {}",
+            name,
+            url,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
     }
 }
 
-fn escape_json(s: &str) -> String {
+/// Runs `cmd` feeding `input` to its standard input and capturing its output.
+pub(crate) fn run_with_input(cmd: &mut Command, input: &str) -> std::io::Result<Output> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdin = child.stdin.take();
+    // Written from another thread: a child that prints before reading everything
+    // would otherwise deadlock with us.
+    thread::scope(|s| {
+        s.spawn(move || {
+            if let Some(mut stdin) = stdin {
+                // A child that exits early closes the pipe; its status tells the story.
+                let _ = stdin.write_all(input.as_bytes());
+            }
+        });
+        child.wait_with_output()
+    })
+}
+
+pub fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+pub fn to_json(val: &Value, span: Span) -> Result<String, Diagnostic> {
     let mut out = String::new();
+    write_json(val, &mut out, &mut Vec::new())
+        .map_err(|e| Diagnostic::new(DiagnosticKind::RuntimeError, e, span))?;
+    Ok(out)
+}
+
+fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Result<(), String> {
+    if let Some(ptr) = val.address() {
+        if parents.contains(&ptr) {
+            return Err("No se puede convertir a JSON un valor que se contiene a sí mismo".into());
+        }
+        if parents.len() >= MAX_VALUE_DEPTH {
+            return Err("No se puede convertir a JSON: demasiados niveles anidados".into());
+        }
+        parents.push(ptr);
+    }
+    let fields = |map: &HashMap<String, Value>, out: &mut String, parents: &mut Vec<*const ()>| {
+        let mut keys: Vec<&String> = map.keys().collect();
+        keys.sort();
+        out.push('{');
+        for (i, k) in keys.into_iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!("\"{}\":", escape_json(k)));
+            write_json(&map[k], out, parents)?;
+        }
+        out.push('}');
+        Ok::<(), String>(())
+    };
+    match val {
+        Value::Int(v) => out.push_str(&v.to_string()),
+        // JSON has no way to write NaN or infinity.
+        Value::Float(v) if !v.is_finite() => out.push_str("null"),
+        Value::Float(v) => out.push_str(&v.to_string()),
+        Value::Bool(b) => out.push_str(&b.to_string()),
+        Value::Void | Value::Action(_) | Value::Builtin(_) => out.push_str("null"),
+        Value::Text(s) => out.push_str(&format!("\"{}\"", escape_json(s))),
+        Value::List(list) => {
+            out.push('[');
+            for (i, v) in list.borrow().iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json(v, out, parents)?;
+            }
+            out.push(']');
+        }
+        Value::Map(map) => fields(&map.borrow(), out, parents)?,
+        Value::Shape(s) => fields(&s.fields.borrow(), out, parents)?,
+    }
+    if val.address().is_some() {
+        parents.pop();
+    }
+    Ok(())
+}
+
+fn escape_json(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
             '"' => out.push_str("\\\""),
@@ -643,27 +826,25 @@ fn escape_json(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             other => out.push(other),
         }
     }
     out
 }
 
-fn parse_json(src: &str, span: Span) -> Result<Value, Diagnostic> {
+pub fn parse_json(src: &str, span: Span) -> Result<Value, Diagnostic> {
     let mut p = JsonParser {
         chars: src.chars().collect(),
         pos: 0,
+        depth: 0,
         span,
     };
     p.skip_ws();
     let val = p.parse_value()?;
     p.skip_ws();
     if p.pos < p.chars.len() {
-        return Err(Diagnostic::new(
-            DiagnosticKind::RuntimeError,
-            "JSON inválido: caracteres extra al final",
-            span,
-        ));
+        return Err(p.error("caracteres extra al final"));
     }
     Ok(val)
 }
@@ -671,10 +852,48 @@ fn parse_json(src: &str, span: Span) -> Result<Value, Diagnostic> {
 struct JsonParser {
     chars: Vec<char>,
     pos: usize,
+    depth: usize,
     span: Span,
 }
 
 impl JsonParser {
+    fn error(&self, detail: &str) -> Diagnostic {
+        Diagnostic::new(
+            DiagnosticKind::RuntimeError,
+            format!("JSON inválido: {}", detail),
+            self.span,
+        )
+    }
+
+    fn hex4(&mut self) -> Option<u32> {
+        let digits: String = self.chars.get(self.pos..self.pos + 4)?.iter().collect();
+        if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        self.pos += 4;
+        u32::from_str_radix(&digits, 16).ok()
+    }
+
+    /// Reads what follows `\\u`, joining the two halves of characters such as emoji.
+    fn unicode_escape(&mut self) -> Result<char, Diagnostic> {
+        let first = self
+            .hex4()
+            .ok_or_else(|| self.error("escape '\\\\u' incompleto"))?;
+        if !(0xD800..0xDC00).contains(&first) {
+            return Ok(char::from_u32(first).unwrap_or(char::REPLACEMENT_CHARACTER));
+        }
+        let resume = self.pos;
+        if self.chars.get(self.pos..self.pos + 2) == Some(&['\\', 'u']) {
+            self.pos += 2;
+            if let Some(second) = self.hex4().filter(|s| (0xDC00..0xE000).contains(s)) {
+                let code = 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00);
+                return Ok(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
+            }
+        }
+        self.pos = resume;
+        Ok(char::REPLACEMENT_CHARACTER)
+    }
+
     fn peek(&self) -> Option<char> {
         self.chars.get(self.pos).copied()
     }
@@ -689,8 +908,19 @@ impl JsonParser {
         self.skip_ws();
         match self.peek() {
             Some('"') => self.parse_string().map(Value::Text),
-            Some('[') => self.parse_array(),
-            Some('{') => self.parse_object(),
+            Some(open @ ('[' | '{')) => {
+                if self.depth >= MAX_VALUE_DEPTH {
+                    return Err(self.error("demasiados niveles anidados"));
+                }
+                self.depth += 1;
+                let val = if open == '[' {
+                    self.parse_array()
+                } else {
+                    self.parse_object()
+                };
+                self.depth -= 1;
+                val
+            }
             Some('t') => {
                 self.expect_str("true")?;
                 Ok(Value::Bool(true))
@@ -736,33 +966,18 @@ impl JsonParser {
                 return Ok(out);
             }
             if c == '\\' {
-                match self.peek() {
-                    Some('"') => {
-                        self.pos += 1;
-                        out.push('"');
-                    }
-                    Some('\\') => {
-                        self.pos += 1;
-                        out.push('\\');
-                    }
-                    Some('n') => {
-                        self.pos += 1;
-                        out.push('\n');
-                    }
-                    Some('r') => {
-                        self.pos += 1;
-                        out.push('\r');
-                    }
-                    Some('t') => {
-                        self.pos += 1;
-                        out.push('\t');
-                    }
-                    Some(other) => {
-                        self.pos += 1;
-                        out.push(other);
-                    }
-                    None => break,
-                }
+                let Some(esc) = self.peek() else { break };
+                self.pos += 1;
+                out.push(match esc {
+                    '"' | '\\' | '/' => esc,
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    'b' => '\u{8}',
+                    'f' => '\u{c}',
+                    'u' => self.unicode_escape()?,
+                    other => return Err(self.error(&format!("escape desconocido '\\{}'", other))),
+                });
             } else {
                 out.push(c);
             }
@@ -781,25 +996,25 @@ impl JsonParser {
         }
         let mut is_float = false;
         while let Some(c) = self.peek() {
-            if c.is_ascii_digit() {
-                self.pos += 1;
-            } else if c == '.' || c == 'e' || c == 'E' {
-                is_float = true;
-                self.pos += 1;
-            } else {
-                break;
+            match c {
+                '0'..='9' => {}
+                '.' | 'e' | 'E' => is_float = true,
+                // A sign is only part of the number right after the exponent mark.
+                '+' | '-' if matches!(self.chars[self.pos - 1], 'e' | 'E') => {}
+                _ => break,
             }
+            self.pos += 1;
         }
         let s: String = self.chars[start..self.pos].iter().collect();
-        if is_float {
-            s.parse::<f64>()
-                .map(Value::Float)
-                .map_err(|_| Diagnostic::new(DiagnosticKind::RuntimeError, "Número JSON inválido", self.span))
-        } else {
-            s.parse::<i64>()
-                .map(Value::Int)
-                .map_err(|_| Diagnostic::new(DiagnosticKind::RuntimeError, "Número JSON inválido", self.span))
+        if !is_float {
+            if let Ok(v) = s.parse::<i64>() {
+                return Ok(Value::Int(v));
+            }
         }
+        // Integers beyond 64 bits are kept as decimals instead of being rejected.
+        s.parse::<f64>()
+            .map(Value::Float)
+            .map_err(|_| self.error("número mal escrito"))
     }
 
     fn parse_array(&mut self) -> Result<Value, Diagnostic> {
@@ -928,6 +1143,17 @@ fn guess_mime(path: &str) -> &'static str {
         "json" => "application/json; charset=utf-8",
         "svg" => "image/svg+xml",
         "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "pdf" => "application/pdf",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "wasm" => "application/wasm",
+        "mp4" => "video/mp4",
+        "mp3" => "audio/mpeg",
+        "csv" => "text/csv; charset=utf-8",
+        "xml" => "application/xml; charset=utf-8",
         "jpg" | "jpeg" => "image/jpeg",
         "md" | "urx" | "txt" | "rs" | "py" | "toml" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",

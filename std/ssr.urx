@@ -15,14 +15,10 @@ accion ssr_repetir(lista, render_item) -> text {
     dar out
 }
 
-accion ssr_escapar_html(s: text) -> text =>
-    s |> replace("&", "&amp;")
-      |> replace("<", "&lt;")
-      |> replace(">", "&gt;")
-      |> replace("\"", "&quot;")
+accion ssr_escapar_html(s: text) -> text => web.escape(s)
 
 accion ssr_tabla(columnas, filas) -> text {
-    fijo ths = ssr_repetir(columnas, \c => "<th style=\"text-align:left;padding:10px;border-bottom:1px solid var(--border);\">{c}</th>")
+    fijo ths = ssr_repetir(columnas, \c => "<th style=\"text-align:left;padding:10px;border-bottom:1px solid var(--border);\">{web.escape(c)}</th>")
     dato trs = ""
     bucle fila en filas {
         dato tds = ""

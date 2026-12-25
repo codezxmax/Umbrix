@@ -1,20 +1,22 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::io::IsTerminal;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+use umbrix_ast::Span;
+use umbrix_eval::modules::home_dir;
+use umbrix_eval::{native_crypto, stdlib, Value};
 
 const REPO_API: &str = "https://api.github.com/repos/codezxmax/Umbrix/releases/latest";
+const DOWNLOADS: &str = "https://github.com/codezxmax/Umbrix/releases/download/";
 
 pub fn run_update(current_version: &str, check_only: bool) -> Result<(), String> {
     println!(
         "Consultando actualizaciones de Umbrix en GitHub (actual: v{})...",
         current_version
     );
-    let json = fetch_latest_release_json()?;
-
-    let tag = extract_json_str(&json, "tag_name")
-        .ok_or_else(|| "No se pudo leer la versión más reciente desde GitHub.".to_string())?;
+    let release = fetch_latest_release(15)?;
+    let tag = release.tag.clone();
     let latest_clean = tag.trim_start_matches('v');
 
     if !is_newer(latest_clean, current_version) {
@@ -34,23 +36,38 @@ pub fn run_update(current_version: &str, check_only: bool) -> Result<(), String>
         return Ok(());
     }
 
-    let setup_url = find_setup_download_url(&json).ok_or_else(|| {
+    if !cfg!(windows) {
+        println!(
+            "El instalador automático es solo para Windows. En este sistema actualiza desde el código fuente:\n  git pull && cargo install --path crates/umbrix-cli --locked --force"
+        );
+        return Ok(());
+    }
+
+    let setup = release.setup.ok_or_else(|| {
         format!(
             "No se encontró un instalador .exe en el release {}. Descárgalo manualmente en https://github.com/codezxmax/Umbrix/releases/tag/{}",
             tag, tag
         )
     })?;
+    let expected = setup.sha256.ok_or_else(|| {
+        format!(
+            "GitHub no publica el SHA-256 del instalador {}, así que no se puede verificar. Descárgalo manualmente en https://github.com/codezxmax/Umbrix/releases/tag/{}",
+            tag, tag
+        )
+    })?;
 
-    let tmp_setup = env::temp_dir().join(format!("Umbrix-Setup-{}.exe", tag));
-    println!("Descargando {} ...", setup_url);
-    let dl = Command::new("curl")
-        .args(["-sL", "-o", &tmp_setup.to_string_lossy(), &setup_url])
-        .status()
-        .map_err(|e| format!("Error invocando curl: {}", e))?;
-
-    if !dl.success() || !tmp_setup.exists() {
-        return Err("Error descargando el instalador desde GitHub.".into());
+    // Random folder: nobody can swap the file between the check and the launch by
+    // guessing where it is.
+    let dir = env::temp_dir().join(format!("umbrix_update_{}", native_crypto::uuid_v4()?));
+    fs::create_dir(&dir).map_err(|e| format!("No se pudo crear la carpeta temporal: {}", e))?;
+    let tmp_setup = dir.join("Umbrix-Setup.exe");
+    println!("Descargando {} ...", setup.url);
+    let downloaded = download_verified(&setup.url, &tmp_setup, &expected);
+    if let Err(e) = downloaded {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(e);
     }
+    println!("SHA-256 verificado.");
 
     println!("Ejecutando instalador {} ...", tmp_setup.display());
     Command::new(&tmp_setup)
@@ -63,15 +80,40 @@ pub fn run_update(current_version: &str, check_only: bool) -> Result<(), String>
     Ok(())
 }
 
-/// Lightweight, non-blocking check at most once every 24h so users get notified
-/// when a new Umbrix release is published on GitHub.
+fn download_verified(url: &str, dest: &std::path::Path, expected: &str) -> Result<(), String> {
+    let status = Command::new("curl")
+        .args(["-fsSL", "--proto", "=https", "-o"])
+        .arg(dest)
+        .args(["--url", url])
+        .status()
+        .map_err(|e| format!("Error invocando curl: {}", e))?;
+    if !status.success() {
+        return Err("Error descargando el instalador desde GitHub.".into());
+    }
+    let bytes = fs::read(dest).map_err(|e| format!("No se pudo leer la descarga: {}", e))?;
+    let actual = native_crypto::sha256_hex(&bytes);
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(format!(
+            "El instalador descargado no coincide con el publicado y no se ejecutará.\n  SHA-256 esperado: {}\n  SHA-256 recibido: {}",
+            expected, actual
+        ));
+    }
+    Ok(())
+}
+
+/// Quick check at most once every 24h so users get notified when a new release is
+/// published. Skipped in scripts, services and CI, and with UMBRIX_NO_UPDATE_CHECK set.
 pub fn maybe_notify_update(current_version: &str) {
-    let Ok(home) = env::var("USERPROFILE").or_else(|_| env::var("HOME")) else {
+    if env::var_os("UMBRIX_NO_UPDATE_CHECK").is_some()
+        || env::var_os("CI").is_some()
+        || !std::io::stderr().is_terminal()
+    {
+        return;
+    }
+    let Some(home) = home_dir() else {
         return;
     };
-    let stamp = PathBuf::from(home)
-        .join(".umbrix")
-        .join("last_update_check");
+    let stamp = home.join(".umbrix").join("last_update_check");
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -90,68 +132,72 @@ pub fn maybe_notify_update(current_version: &str) {
     }
     let _ = fs::write(&stamp, now.to_string());
 
-    if let Ok(json) = fetch_latest_release_json() {
-        if let Some(tag) = extract_json_str(&json, "tag_name") {
-            let latest = tag.trim_start_matches('v');
-            if is_newer(latest, current_version) {
-                eprintln!(
-                    "[Umbrix] Nueva versión {} disponible (actual: v{}). Ejecuta 'umbrix update' para actualizar.",
-                    tag, current_version
-                );
-            }
+    if let Ok(release) = fetch_latest_release(2) {
+        if is_newer(release.tag.trim_start_matches('v'), current_version) {
+            eprintln!(
+                "[Umbrix] Nueva versión {} disponible (actual: v{}). Ejecuta 'umbrix update' para actualizar.",
+                release.tag, current_version
+            );
         }
     }
 }
 
-fn fetch_latest_release_json() -> Result<String, String> {
+struct Release {
+    tag: String,
+    setup: Option<Setup>,
+}
+
+struct Setup {
+    url: String,
+    sha256: Option<String>,
+}
+
+fn fetch_latest_release(timeout_secs: u32) -> Result<Release, String> {
     let out = Command::new("curl")
-        .args([
-            "-sL",
-            "--max-time",
-            "5",
-            "-H",
-            "User-Agent: Umbrix-CLI",
-            REPO_API,
-        ])
+        .args(["-fsSL", "--proto", "=https", "--max-time"])
+        .arg(timeout_secs.to_string())
+        .args(["-H", "User-Agent: Umbrix-CLI", REPO_API])
         .output()
         .map_err(|e| format!("No se pudo consultar GitHub Releases: {}", e))?;
     if !out.status.success() {
         return Err("Error consultando la API de GitHub Releases.".into());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    parse_release(&String::from_utf8_lossy(&out.stdout))
+        .ok_or_else(|| "No se pudo leer la versión más reciente desde GitHub.".to_string())
 }
 
-fn extract_json_str(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{}\"", key);
-    let idx = json.find(&needle)?;
-    let rest = &json[idx + needle.len()..];
-    let colon = rest.find(':')?;
-    let after = rest[colon + 1..].trim_start();
-    if !after.starts_with('"') {
-        return None;
+fn field(value: &Value, name: &str) -> Option<Value> {
+    match value {
+        Value::Map(m) => m.borrow().get(name).cloned(),
+        _ => None,
     }
-    let val = &after[1..];
-    let end = val.find('"')?;
-    Some(val[..end].to_string())
 }
 
-fn find_setup_download_url(json: &str) -> Option<String> {
-    let mut rest = json;
-    while let Some(idx) = rest.find("\"browser_download_url\"") {
-        rest = &rest[idx + 22..];
-        let colon = rest.find(':')?;
-        let after = rest[colon + 1..].trim_start();
-        if after.starts_with('"') {
-            let val = &after[1..];
-            if let Some(end) = val.find('"') {
-                let url = &val[..end];
-                if url.contains("Umbrix-Setup") && url.ends_with(".exe") {
-                    return Some(url.to_string());
-                }
-            }
-        }
+fn text_field(value: &Value, name: &str) -> Option<String> {
+    match field(value, name) {
+        Some(Value::Text(s)) => Some(s),
+        _ => None,
     }
-    None
+}
+
+fn parse_release(json: &str) -> Option<Release> {
+    let data = stdlib::parse_json(json, Span::default()).ok()?;
+    let tag = text_field(&data, "tag_name")?;
+    let assets = match field(&data, "assets") {
+        Some(Value::List(l)) => l.borrow().clone(),
+        _ => Vec::new(),
+    };
+    let setup = assets.iter().find_map(|a| {
+        let name = text_field(a, "name")?;
+        let url = text_field(a, "browser_download_url")?;
+        (name.starts_with("Umbrix-Setup") && name.ends_with(".exe") && url.starts_with(DOWNLOADS))
+            .then(|| Setup {
+                url,
+                sha256: text_field(a, "digest")
+                    .and_then(|d| d.strip_prefix("sha256:").map(str::to_string)),
+            })
+    });
+    Some(Release { tag, setup })
 }
 
 fn is_newer(latest: &str, current: &str) -> bool {
@@ -164,4 +210,31 @@ fn is_newer(latest: &str, current: &str) -> bool {
         )
     };
     parse(latest) > parse(current)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_setup_and_checksum_from_release() {
+        let json = r#"{"tag_name":"v1.2.0","body":"\"tag_name\": \"v9.9.9\"","assets":[
+            {"name":"umbrix_ffi.dll","digest":"sha256:aa","browser_download_url":"https://github.com/codezxmax/Umbrix/releases/download/v1.2.0/umbrix_ffi.dll"},
+            {"name":"Umbrix-Setup-v1.2.0.exe","digest":"sha256:bb","browser_download_url":"https://github.com/codezxmax/Umbrix/releases/download/v1.2.0/Umbrix-Setup-v1.2.0.exe"}]}"#;
+        let release = parse_release(json).unwrap();
+        assert_eq!(release.tag, "v1.2.0");
+        assert_eq!(release.setup.unwrap().sha256.as_deref(), Some("bb"));
+    }
+
+    #[test]
+    fn ignores_downloads_from_elsewhere() {
+        let json = r#"{"tag_name":"v1.2.0","assets":[{"name":"Umbrix-Setup-v1.2.0.exe","digest":null,"browser_download_url":"https://example.com/Umbrix-Setup-v1.2.0.exe"}]}"#;
+        assert!(parse_release(json).unwrap().setup.is_none());
+    }
+
+    #[test]
+    fn compares_versions_by_number() {
+        assert!(is_newer("1.10.0", "1.9.9"));
+        assert!(!is_newer("1.1.0", "1.1.0"));
+    }
 }

@@ -17,3 +17,8 @@ edition = "2021"
 authors = ["codezxmax"]
 description = "Umbrix (.urx) — A modern, expressive, pipeline-first programming language built from scratch in Rust"
 license = "MIT"
+
+# The interpreter does the heavy work (password hashing, deep recursion): without
+# optimizations, development builds and tests are many times slower.
+[profile.dev.package.umbrix-eval]
+opt-level = 2

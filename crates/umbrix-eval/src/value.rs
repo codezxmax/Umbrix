@@ -2,13 +2,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 use umbrix_ast::{Param, Stmt};
 
 #[derive(Debug, Clone)]
 pub struct UserAction {
     pub name: String,
     pub params: Vec<Param>,
-    pub body: Vec<Stmt>,
+    pub body: Arc<Vec<Stmt>>,
     pub closure: Rc<RefCell<Env>>,
 }
 
@@ -48,7 +49,17 @@ impl Value {
     }
 
     pub fn equals(&self, other: &Value) -> bool {
+        self.equals_at(other, 0)
+    }
+
+    fn equals_at(&self, other: &Value, depth: usize) -> bool {
+        if depth > MAX_VALUE_DEPTH {
+            return false;
+        }
         match (self, other) {
+            (Value::List(a), Value::List(b)) if Rc::ptr_eq(a, b) => true,
+            (Value::Map(a), Value::Map(b)) if Rc::ptr_eq(a, b) => true,
+            (Value::Shape(a), Value::Shape(b)) if Rc::ptr_eq(&a.fields, &b.fields) => true,
             (Value::Int(a), Value::Int(b)) => a == b,
             (Value::Float(a), Value::Float(b)) => a == b,
             (Value::Int(a), Value::Float(b)) => (*a as f64) == *b,
@@ -59,13 +70,13 @@ impl Value {
             (Value::List(a), Value::List(b)) => {
                 let a = a.borrow();
                 let b = b.borrow();
-                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.equals(y))
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.equals_at(y, depth + 1))
             }
             (Value::Map(a), Value::Map(b)) => {
                 let a = a.borrow();
                 let b = b.borrow();
                 a.len() == b.len()
-                    && a.iter().all(|(k, v)| b.get(k).is_some_and(|ov| v.equals(ov)))
+                    && a.iter().all(|(k, v)| b.get(k).is_some_and(|ov| v.equals_at(ov, depth + 1)))
             }
             (Value::Shape(a), Value::Shape(b)) => {
                 if a.name != b.name {
@@ -76,52 +87,84 @@ impl Value {
                 fa.len() == fb.len()
                     && fa
                         .iter()
-                        .all(|(k, v)| fb.get(k).is_some_and(|ov| v.equals(ov)))
+                        .all(|(k, v)| fb.get(k).is_some_and(|ov| v.equals_at(ov, depth + 1)))
             }
             _ => false,
         }
     }
 }
 
+/// Deepest nesting followed when printing, comparing or serializing a value.
+pub const MAX_VALUE_DEPTH: usize = 500;
+
+impl Value {
+    /// Identity of a container, used to detect values that contain themselves.
+    pub(crate) fn address(&self) -> Option<*const ()> {
+        match self {
+            Value::List(l) => Some(Rc::as_ptr(l).cast()),
+            Value::Map(m) => Some(Rc::as_ptr(m).cast()),
+            Value::Shape(s) => Some(Rc::as_ptr(&s.fields).cast()),
+            _ => None,
+        }
+    }
+
+    fn render(&self, parents: &mut Vec<*const ()>) -> String {
+        if let Some(ptr) = self.address() {
+            if parents.contains(&ptr) || parents.len() >= MAX_VALUE_DEPTH {
+                return "...".into();
+            }
+            parents.push(ptr);
+            let out = match self {
+                Value::List(items) => {
+                    let parts: Vec<String> =
+                        items.borrow().iter().map(|v| v.render(parents)).collect();
+                    format!("[{}]", parts.join(", "))
+                }
+                Value::Map(map) => format!("{{ {} }}", render_fields(&map.borrow(), parents)),
+                Value::Shape(s) => format!(
+                    "{} {{ {} }}",
+                    s.name,
+                    render_fields(&s.fields.borrow(), parents)
+                ),
+                _ => unreachable!("only containers have an address"),
+            };
+            parents.pop();
+            return out;
+        }
+        match self {
+            Value::Int(v) => v.to_string(),
+            Value::Float(v) => v.to_string(),
+            Value::Bool(v) => v.to_string(),
+            Value::Text(s) => s.clone(),
+            Value::Action(a) => format!("<act {}>", a.name),
+            Value::Builtin(name) => format!("<builtin {}>", name),
+            _ => "void".into(),
+        }
+    }
+}
+
+fn render_fields(fields: &HashMap<String, Value>, parents: &mut Vec<*const ()>) -> String {
+    let mut pairs: Vec<String> = fields
+        .iter()
+        .map(|(k, v)| format!("{}: {}", k, v.render(parents)))
+        .collect();
+    pairs.sort();
+    pairs.join(", ")
+}
+
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Value::Int(v) => write!(f, "{}", v),
-            Value::Float(v) => write!(f, "{}", v),
-            Value::Bool(v) => write!(f, "{}", v),
-            Value::Text(s) => write!(f, "{}", s),
-            Value::List(items) => {
-                let items = items.borrow();
-                let parts: Vec<String> = items.iter().map(|v| v.to_string()).collect();
-                write!(f, "[{}]", parts.join(", "))
-            }
-            Value::Map(map) => {
-                let map = map.borrow();
-                let mut pairs: Vec<String> =
-                    map.iter().map(|(k, v)| format!("{}: {}", k, v)).collect();
-                pairs.sort();
-                write!(f, "{{ {} }}", pairs.join(", "))
-            }
-            Value::Shape(s) => {
-                let fields = s.fields.borrow();
-                let mut pairs: Vec<String> = fields
-                    .iter()
-                    .map(|(k, v)| format!("{}: {}", k, v))
-                    .collect();
-                pairs.sort();
-                write!(f, "{} {{ {} }}", s.name, pairs.join(", "))
-            }
-            Value::Action(a) => write!(f, "<act {}>", a.name),
-            Value::Builtin(name) => write!(f, "<builtin {}>", name),
-            Value::Void => write!(f, "void"),
+            Value::Text(s) => f.write_str(s),
+            other => f.write_str(&other.render(&mut Vec::new())),
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct Env {
-    values: HashMap<String, (Value, bool)>,
-    parent: Option<Rc<RefCell<Env>>>,
+    pub(crate) values: HashMap<String, (Value, bool)>,
+    pub(crate) parent: Option<Rc<RefCell<Env>>>,
 }
 
 impl Env {

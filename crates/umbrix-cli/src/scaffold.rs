@@ -21,20 +21,22 @@ pub fn create_project(name: &str) -> Result<(), String> {
 name = "{name}"
 version = "0.1.0"
 entry = "src/main.urx"
-umbrix = "0.2"
+umbrix = "{version}"
 "#,
-        name = proj_name
+        name = proj_name,
+        version = env!("CARGO_PKG_VERSION")
     );
     fs::write(root.join("umbrix.toml"), toml)
         .map_err(|e| format!("Error creando umbrix.toml: {}", e))?;
 
     let main_urx = format!(
-        r#"# Proyecto {name} creado con Umbrix v0.2
+        r#"# Proyecto {name} creado con Umbrix v{version}
 act saludar(quien: text) -> text => "Hola {{quien}} desde {name}!"
 
 "Mundo" |> saludar |> say
 "#,
-        name = proj_name
+        name = proj_name,
+        version = env!("CARGO_PKG_VERSION")
     );
     fs::write(src_dir.join("main.urx"), main_urx)
         .map_err(|e| format!("Error creando src/main.urx: {}", e))?;
@@ -53,6 +55,9 @@ umbrix build src/main.urx -o {name}.exe
     );
     fs::write(root.join("README.md"), readme)
         .map_err(|e| format!("Error creando README.md: {}", e))?;
+
+    fs::write(root.join(".gitignore"), "/.umbrix_modules\n")
+        .map_err(|e| format!("Error creando .gitignore: {}", e))?;
 
     Ok(())
 }

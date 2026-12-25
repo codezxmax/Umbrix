@@ -40,6 +40,7 @@ use "std/session"
 use "std/cache"
 use "std/upload"
 use "std/installer"
+use "std/web"
 
 say "=== Ejecutando Suite Oficial de Umbrix (.urx) ==="
 
@@ -363,5 +364,30 @@ def inst_files = installer_copiar_carpeta(inst_dir, [
 test_verdad("installer_copiar_carpeta existe", fs.exists(inst_files[0]))
 test_igual("installer_copiar_carpeta contenido", fs.read(inst_files[0]), "Umbrix Setup OK")
 fs.remove(inst_files[0]) or false
+
+# 43. std/web.urx (respuestas, cabeceras, cookies y escape de HTML)
+def resp_web = pagina_html("<Título>", "<b>cuerpo</b>")
+test_contiene("web pagina_html escapa el título", resp_web.body, "<title>&lt;Título&gt;</title>")
+test_contiene("web pagina_html conserva el cuerpo", resp_web.body, "<b>cuerpo</b>")
+def resp_cookie = con_cookie(web.text("ok"), "sesion", "abc")
+test_contiene("web con_cookie HttpOnly", resp_cookie.headers["Set-Cookie"][0], "sesion=abc; Path=/; HttpOnly")
+test_igual("web redirigir", redirigir("/inicio").headers["Location"], "/inicio")
+
+# 44. Claves con sal, tokens impredecibles y JSON completo
+def clave_hash = auth_hash("secreto123")
+test_verdad("auth_hash usa PBKDF2", starts_with(clave_hash, "pbkdf2-sha256$"))
+test_verdad("auth_verificar acepta la clave", auth_verificar("secreto123", clave_hash))
+test_igual("auth_verificar rechaza otra", auth_verificar("secreto124", clave_hash), false)
+test_verdad("crypto.random_hex no se repite", crypto.random_hex(16) != crypto.random_hex(16))
+test_igual("json.parse unicode", json.parse("\"Jos\\u00e9 \\ud83d\\ude80\""), "José 🚀")
+
+# 45. SQL con parámetros: los datos nunca se mezclan con la consulta
+def db_par = "tests/.suite_params.sqlite"
+fs.remove(db_par) or false
+sql_exec(db_par, "CREATE TABLE personas (nombre TEXT)")
+def nombre_raro = "O'Brien \"Ñandú\"; DROP TABLE personas"
+test_igual("sql_exec_params", sql_exec_params(db_par, "INSERT INTO personas VALUES (?)", [nombre_raro]), "OK")
+test_igual("sql_query_params", sql_query_params(db_par, "SELECT nombre FROM personas WHERE nombre = ?", [nombre_raro])[0].nombre, nombre_raro)
+fs.remove(db_par) or false
 
 test_resumen()

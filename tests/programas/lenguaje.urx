@@ -1,0 +1,127 @@
+###
+  Recorre el lenguaje completo. La salida debe ser idéntica con 'umbrix run' y con
+  'umbrix build --web' (lo comprueba crates/umbrix-cli/tests/cli.rs).
+###
+usar "std/math"
+usar "std/text"
+usar "std/collections"
+usar "std/result"
+usar "std/html"
+
+# Enteros y decimales son tipos distintos
+decir "{7 / 2} {7.0 / 2} {-7 / 2} {-7 % 3} {7.5 % 2.0}"
+decir "{type_of(1)} {type_of(1.0)} {1 == 1.0} {2 + 0.5}"
+decir "{9223372036854775807 + 1} {4000000000 * 4000000000}"
+decir "{1000000.0 * 1000000.0 * 1000000.0 * 1000000.0} {1.0 / 10000000.0} {0.1 + 0.2} {20.0}"
+decir [int(3.9), int("-12") + 1, float("2.5"), int(verdadero)]
+
+# Textos
+fijo t = "Ñandú 🚀"
+decir "{len(t)} {upper(t)} {reverse(t)} {t[0]} {t[6]}"
+decir split("a,b,,c", ",")
+decir split("ab", "")
+decir [replace("a$1b", "$1", "$&"), contains(t, "dú"), starts_with(t, "Ñ"), ends_with(t, "x")]
+decir "llaves \{literales\} \"comillas\" </script> \\ fin"
+decir escapar_html("<b>'x' & \"y\"</b>")
+
+# Alcance, sombreado y clausuras
+dato n = 1
+si verdadero {
+    fijo n = n + 10
+    decir "dentro {n}"
+}
+decir "fuera {n}"
+accion contador() {
+    dato c = 0
+    accion subir() {
+        c = c + 1
+        dar c
+    }
+    dar subir
+}
+fijo sube = contador()
+sube()
+decir "contador {sube()} {contador()()}"
+accion usa_global() => mas_tarde * 2
+fijo mas_tarde = 21
+decir usa_global()
+
+# Bucles
+dato vistos = []
+bucle 5 {
+    n = n + 1
+    si n == 3 => seguir
+    si n == 5 => parar
+    push(vistos, n)
+}
+decir vistos
+bucle i en 0..10 {
+    segun i {
+        2 => seguir
+        5 => parar
+        _ => decir "i={i}"
+    }
+}
+bucle letra en "añ🚀" { decir letra }
+bucle mientras n > 3 { n = n - 1 }
+decir n
+
+# Mapas, listas compartidas y estructuras
+dato m = { b: 1, a: [1, { x: verdadero }] }
+m["c"] = 2.5
+m.b = "dos"
+fijo misma = m.a
+push(misma, 9)
+decir m
+decir [len(m), contains(m, "c"), m["z"] ?? "sin z", m.zz si_falla "sin zz"]
+fijo { b, falta } = m
+fijo [p1, p2, p3] = [1, 2]
+decir "{b} {falta} {p1} {p2} {p3}"
+estructura Punto {
+    x: int,
+    y: int,
+    accion mover(self, dx: int) {
+        self.x = self.x + dx
+        dar self
+    }
+    accion suma() -> int => self.x + self.y
+}
+fijo punto = Punto { x: 1, y: 2 }
+decir "{punto.mover(5).suma()} {punto} {type_of(punto)}"
+decir [[1, [2.0, "a"]] == [1.0, [2, "a"]], { a: 1 } == { a: 2 }]
+dato ciclo = [1]
+push(ciclo, ciclo)
+decir ciclo
+
+# Errores que se rescatan
+decir [int("x") or 1, (1 / 0) or 2, [1][5] or 3, (1 % 0) ?? 5]
+accion infinita(k: int) -> int => infinita(k + 1) + 1
+decir infinita(0) or "recursión detenida"
+
+# Funciones de orden superior y pipelines
+decir [3, 1, 2] |> map(\x => x * 1.5) |> filter(\x => x > 2.0) |> sum
+accion resta(a: int, b: int) -> int => a - b
+decir 15 |> resta(100, _)
+decir [factorial(10), promedio([1, 2, 4]), slugify("Año Nuevo"), obtener_o(err("no"), 7)]
+decir [primero([]), alguno([1, 2], \x => x > 1), math.floor(-2.5), math.sqrt(2), math.pow(2, 10)]
+
+# JSON
+fijo j = json.parse("\{\"n\": 1, \"f\": 1.5e-3, \"grande\": 99999999999999999999, \"t\": \"\\u00f1 \\ud83d\\ude80 \\/ \\\"\", \"l\": [true, null, \{\}]\}")
+decir j
+decir json.stringify({ z: "á\n\"\\", a: [1, 2.5, falso], m: { k: j.l } })
+decir json.parse("[1, 2") ?? "json roto"
+decir json.parse("[1,]") ?? "coma sobrante"
+decir json.stringify(ciclo) ?? "json cíclico"
+
+# Nativas
+decir crypto.sha256("ñ")
+decir [crypto.b64_encode("¡Hola!"), crypto.b64_decode("wqFIb2xhIQ=="), len(crypto.uuid()), len(crypto.random_hex(8))]
+decir regex.find_all("([a-z]+)[0-9]", "ab1 cd2")
+decir [path.join("a/b", "c.txt"), path.name("a/b.tar.gz"), path.ext("a/b.tar.gz"), path.parent("a/b/c")]
+fijo dividir = \a, b => a / b
+decir dividir(9, 3)
+# Al final: los hilos terminan en cualquier momento, pero siempre antes que el programa.
+paralelo {
+    n = 100
+    decir "en paralelo {n} {punto.suma()} {factorial(3)}"
+}

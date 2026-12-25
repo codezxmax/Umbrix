@@ -8,7 +8,12 @@ pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     errors: Vec<Diagnostic>,
+    depth: usize,
 }
+
+/// Nesting limit for expressions and blocks, so hostile or generated input
+/// reports an error instead of overflowing the native stack.
+const MAX_NESTING: usize = 400;
 
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
@@ -16,7 +21,20 @@ impl Parser {
             tokens,
             pos: 0,
             errors: Vec::new(),
+            depth: 0,
         }
+    }
+
+    fn enter(&mut self) -> Result<(), Diagnostic> {
+        self.depth += 1;
+        if self.depth > MAX_NESTING {
+            return Err(Diagnostic::new(
+                DiagnosticKind::ParseError,
+                format!("Código demasiado anidado (máximo {} niveles)", MAX_NESTING),
+                self.peek().span,
+            ));
+        }
+        Ok(())
     }
 
     pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
@@ -172,6 +190,13 @@ impl Parser {
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, Diagnostic> {
+        let depth = self.depth;
+        let res = self.enter().and_then(|_| self.parse_stmt_inner());
+        self.depth = depth;
+        res
+    }
+
+    fn parse_stmt_inner(&mut self) -> Result<Stmt, Diagnostic> {
         match self.peek().kind {
             TokenKind::Def => self.parse_binding_stmt(false),
             TokenKind::Var => self.parse_binding_stmt(true),
@@ -668,6 +693,13 @@ impl Parser {
     }
 
     fn parse_expr(&mut self, min_prec: u8) -> Result<Expr, Diagnostic> {
+        let depth = self.depth;
+        let res = self.enter().and_then(|_| self.parse_expr_inner(min_prec));
+        self.depth = depth;
+        res
+    }
+
+    fn parse_expr_inner(&mut self, min_prec: u8) -> Result<Expr, Diagnostic> {
         let mut left = self.parse_prefix()?;
 
         loop {
@@ -912,8 +944,14 @@ impl Parser {
             }
             self.expect(&TokenKind::RParen, "')'")?;
         } else {
-            let (p, _) = self.expect_ident("para el parámetro de la lambda")?;
-            params.push(p);
+            // `\x => ...` or `\a, b => ...`
+            loop {
+                let (p, _) = self.expect_ident("para el parámetro de la lambda")?;
+                params.push(p);
+                if !self.match_kind(&TokenKind::Comma) {
+                    break;
+                }
+            }
         }
 
         self.expect(&TokenKind::FatArrow, "'=>'")?;
@@ -1050,16 +1088,21 @@ fn parse_template_parts(raw: &str, span: Span) -> Result<Vec<TemplatePart>, Diag
                     span,
                 ));
             }
-            let inner_tokens = Lexer::tokenize(&expr_src).map_err(|mut errs| {
-                errs.pop().unwrap_or_else(|| {
-                    Diagnostic::new(DiagnosticKind::ParseError, "Error en interpolación", span)
-                })
-            })?;
-            let expr = Parser::parse_single_expr(inner_tokens).map_err(|mut errs| {
-                errs.pop().unwrap_or_else(|| {
-                    Diagnostic::new(DiagnosticKind::ParseError, "Expresión inválida en '{...}'", span)
-                })
-            })?;
+            // The inner lexer counts from 1:1, so report everything at the string itself.
+            let relocate = |errs: Vec<Diagnostic>, fallback: &str| {
+                let mut d = errs.into_iter().next().unwrap_or_else(|| {
+                    Diagnostic::new(DiagnosticKind::ParseError, fallback, span)
+                });
+                d.span = span;
+                d.with_hint("Si '{' es texto literal (CSS, JSON...), escríbelo como '\\{' y '\\}'")
+            };
+            let mut inner_tokens = Lexer::tokenize(&expr_src)
+                .map_err(|errs| relocate(errs, "Error en interpolación"))?;
+            for tok in &mut inner_tokens {
+                tok.span = span;
+            }
+            let expr = Parser::parse_single_expr(inner_tokens)
+                .map_err(|errs| relocate(errs, "Expresión inválida en '{...}'"))?;
             parts.push(TemplatePart::Expr(expr));
         } else {
             literal.push(c);

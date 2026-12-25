@@ -3,7 +3,10 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
-use umbrix_ast::{Program, StmtKind};
+use umbrix_ast::visit::prune_unused_acts;
+use umbrix_ast::StmtKind;
+use umbrix_eval::modules::{Project, PACKAGES_DIR};
+use umbrix_eval::stdlib::escape_html;
 use umbrix_eval::Interpreter;
 use umbrix_lexer::Lexer;
 use umbrix_parser::Parser;
@@ -57,8 +60,8 @@ pub fn generate_docs(dir: &Path, output_html: &Path) -> Result<usize, String> {
                         acts_html.push_str(&format!(
                             "<li><code>act {}({}){}</code></li>",
                             fn_name,
-                            p_list.join(", "),
-                            ret
+                            escape_html(&p_list.join(", ")),
+                            escape_html(&ret)
                         ));
                     }
                 }
@@ -67,7 +70,9 @@ pub fn generate_docs(dir: &Path, output_html: &Path) -> Result<usize, String> {
 
         cards.push_str(&format!(
             r#"<div class="card"><h2>{}</h2><p class="desc">{}</p><ul>{}</ul></div>"#,
-            name, summary, acts_html
+            escape_html(&name),
+            escape_html(&summary),
+            acts_html
         ));
     }
 
@@ -133,13 +138,16 @@ fn extract_doc_header(src: &str) -> String {
 
 /// `umbrix bench <archivo.urx>`
 /// Benchmarks AST Interpreter vs Bytecode VM vs Native `.exe` side by side!
-pub fn run_benchmark(path: &str, program: &Program) {
+pub fn run_benchmark(path: &str, project: &Project) {
     println!("=== Umbrix Benchmark: '{}' ===", path);
 
     // 1. AST Interpreter
     let t1 = Instant::now();
     let mut interp = Interpreter::with_captured_output();
-    let ast_ok = interp.eval_program(program).is_ok();
+    if let Some(dir) = Path::new(path).parent() {
+        interp.set_base_dir(dir);
+    }
+    let ast_ok = interp.eval_program(&project.main).is_ok();
     let ast_ms = t1.elapsed().as_secs_f64() * 1000.0;
     if ast_ok {
         println!("  [1] Intérprete AST   : {:8.3} ms", ast_ms);
@@ -147,10 +155,12 @@ pub fn run_benchmark(path: &str, program: &Program) {
         println!("  [1] Intérprete AST   : (error)");
     }
 
+    let flat = project.flatten().map(|p| prune_unused_acts(&p)).ok();
+
     // 2. Bytecode VM
     let t2 = Instant::now();
     let mut vm = Vm::with_captured_output();
-    let vm_ok = vm.run_program(program).is_ok();
+    let vm_ok = flat.as_ref().is_some_and(|p| vm.run_program(p).is_ok());
     let vm_ms = t2.elapsed().as_secs_f64() * 1000.0;
     if vm_ok {
         println!("  [2] VM de Bytecode   : {:8.3} ms", vm_ms);
@@ -159,9 +169,8 @@ pub fn run_benchmark(path: &str, program: &Program) {
     }
 
     // 3. Native .exe
-    let tmp_exe = std::env::temp_dir().join("umbrix_bench_native.exe");
-    let base_dir = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
-    if codegen::build_native_exe(program, base_dir, &tmp_exe).is_ok() {
+    let tmp_exe = std::env::temp_dir().join(format!("umbrix_bench_{}.exe", std::process::id()));
+    if flat.is_some_and(|p| codegen::build_native_exe(&p, &tmp_exe).is_ok()) {
         let t3 = Instant::now();
         let _ = Command::new(&tmp_exe).output();
         let native_ms = t3.elapsed().as_secs_f64() * 1000.0;
@@ -206,112 +215,141 @@ pub fn run_dev_watcher(path: &str) {
     }
 }
 
-/// `umbrix add <paquete>` — adds a dependency entry to `umbrix.toml`.
-/// Supports remote GitHub packages via `umbrix add github:usuario/repo` (clones into `.umbrix_modules/`).
-pub fn add_package(pkg: &str) -> Result<(), String> {
-    let mut pkg_name = pkg.to_string();
-    let mut pkg_spec = "\"1.0\"".to_string();
-
-    if let Some(repo) = pkg.strip_prefix("github:") {
-        let short_name = repo.split('/').last().unwrap_or(repo);
-        let modules_dir = Path::new(".umbrix_modules");
-        fs::create_dir_all(modules_dir)
-            .map_err(|e| format!("No se pudo crear .umbrix_modules: {}", e))?;
-        let dest = modules_dir.join(short_name);
-        if !dest.exists() {
-            let url = format!("https://github.com/{}.git", repo);
-            let out = Command::new("git")
-                .args(["clone", "--depth", "1", &url, &dest.to_string_lossy()])
-                .output()
-                .map_err(|e| format!("No se pudo ejecutar git clone: {}", e))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "Error descargando '{}': {}",
-                    url,
-                    String::from_utf8_lossy(&out.stderr)
-                ));
-            }
-        }
-        pkg_name = short_name.to_string();
-        pkg_spec = format!("\"github:{}\"", repo);
-    }
+/// `umbrix add github:usuario/repo` clones a package into `.umbrix_modules/` and records
+/// it in `umbrix.toml`. Returns the name to import it with.
+pub fn add_package(spec: &str) -> Result<String, String> {
+    let (repo, name) = parse_package_spec(spec)?;
+    fetch_package(repo, name)?;
 
     let manifest = Path::new("umbrix.toml");
-    let mut content = if manifest.exists() {
+    let content = if manifest.exists() {
         fs::read_to_string(manifest).map_err(|e| format!("No se pudo leer umbrix.toml: {}", e))?
     } else {
-        "[project]\nname = \"mi_app\"\nversion = \"0.1.0\"\nentry = \"src/main.urx\"\numbrix = \"1.0\"\n".to_string()
+        format!(
+            "[project]\nname = \"mi_app\"\nversion = \"0.1.0\"\nentry = \"src/main.urx\"\numbrix = \"{}\"\n",
+            env!("CARGO_PKG_VERSION")
+        )
     };
-
-    if !content.contains("[dependencies]") {
-        content.push_str("\n[dependencies]\n");
-    }
-    let entry = format!("{} = {}\n", pkg_name, pkg_spec);
-    if !content.contains(&format!("{} =", pkg_name)) {
-        content.push_str(&entry);
-        fs::write(manifest, content).map_err(|e| format!("No se pudo actualizar umbrix.toml: {}", e))?;
-    }
-    Ok(())
+    fs::write(manifest, with_dependency(&content, name, repo))
+        .map_err(|e| format!("No se pudo actualizar umbrix.toml: {}", e))?;
+    Ok(name.to_string())
 }
 
-/// `umbrix build --web <archivo.urx> [-o salida.html]`
-/// Transpiles a `.urx` program into a standalone browser HTML+JS bundle!
-pub fn build_web_bundle(src_path: &str, out_html: &Path) -> Result<(), String> {
-    let source = fs::read_to_string(src_path)
-        .map_err(|e| format!("No se pudo leer '{}': {}", src_path, e))?;
-
-    let mut js_lines = Vec::new();
-    for raw in source.lines() {
-        let t = raw.trim();
-        if t.is_empty() || t.starts_with('#') || t.starts_with("use ") || t.starts_with("usar ") {
-            continue;
+/// `umbrix install`: downloads the packages listed in `umbrix.toml` that are missing.
+pub fn install_packages() -> Result<usize, String> {
+    let content = fs::read_to_string("umbrix.toml")
+        .map_err(|e| format!("No se pudo leer umbrix.toml: {}", e))?;
+    let mut installed = 0;
+    for (_, value) in dependencies(&content) {
+        let (repo, name) = parse_package_spec(value)?;
+        if fetch_package(repo, name)? {
+            println!("Instalado: {}", name);
+            installed += 1;
         }
-        if let Some(rest) = t.strip_prefix("def ").or_else(|| t.strip_prefix("fijo ")) {
-            js_lines.push(format!("const {};", rest));
-        } else if let Some(rest) = t.strip_prefix("var ").or_else(|| t.strip_prefix("dato ")) {
-            js_lines.push(format!("let {};", rest));
-        } else if let Some(rest) = t.strip_prefix("say ").or_else(|| t.strip_prefix("decir ")) {
-            js_lines.push(format!("__ux_say({});", rest));
+    }
+    Ok(installed)
+}
+
+fn parse_package_spec(spec: &str) -> Result<(&str, &str), String> {
+    let valid = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with(['.', '-'])
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    let repo = spec.strip_prefix("github:").ok_or_else(|| {
+        format!(
+            "'{}' no es un paquete válido: Umbrix todavía no tiene un registro central. Usa 'github:usuario/repositorio'.",
+            spec
+        )
+    })?;
+    match repo.split_once('/') {
+        Some((owner, name)) if valid(owner) && valid(name) => Ok((repo, name)),
+        _ => Err(format!(
+            "'{}' no es válido. Usa 'github:usuario/repositorio'.",
+            spec
+        )),
+    }
+}
+
+/// Returns false when the package was already there.
+fn fetch_package(repo: &str, name: &str) -> Result<bool, String> {
+    let dest = Path::new(PACKAGES_DIR).join(name);
+    if dest.exists() {
+        return Ok(false);
+    }
+    fs::create_dir_all(PACKAGES_DIR)
+        .map_err(|e| format!("No se pudo crear {}: {}", PACKAGES_DIR, e))?;
+    let url = format!("https://github.com/{}.git", repo);
+    let out = Command::new("git")
+        .args(["clone", "--depth", "1", "--", &url])
+        .arg(&dest)
+        .output()
+        .map_err(|e| format!("No se pudo ejecutar git clone: {}", e))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Error descargando '{}': {}",
+            url,
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(true)
+}
+
+/// Entries of the `[dependencies]` table as (name, value without quotes).
+fn dependencies(toml: &str) -> Vec<(&str, &str)> {
+    toml.lines()
+        .map(str::trim)
+        .skip_while(|l| *l != "[dependencies]")
+        .skip(1)
+        .take_while(|l| !l.starts_with('['))
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim(), v.trim().trim_matches('"')))
+        .collect()
+}
+
+fn with_dependency(toml: &str, name: &str, repo: &str) -> String {
+    if dependencies(toml).iter().any(|(k, _)| *k == name) {
+        return toml.to_string();
+    }
+    let entry = format!("{} = \"github:{}\"", name, repo);
+    let mut lines: Vec<&str> = toml.lines().collect();
+    match lines.iter().position(|l| l.trim() == "[dependencies]") {
+        Some(at) => lines.insert(at + 1, &entry),
+        None => lines.extend(["", "[dependencies]", &entry]),
+    }
+    lines.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_specs_cannot_escape_the_packages_folder() {
+        assert_eq!(
+            parse_package_spec("github:ana/util"),
+            Ok(("ana/util", "util"))
+        );
+        for bad in [
+            "util",
+            "github:util",
+            "github:ana/..",
+            "github:ana/a/b",
+            "github:-x/util",
+            "github:ana/a b",
+        ] {
+            assert!(parse_package_spec(bad).is_err(), "{} debería fallar", bad);
         }
     }
 
-    let html = format!(
-        r#"<!DOCTYPE html>
-<html lang="es">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1.0" />
-<title>Umbrix Web App — {}</title>
-<style>
-  body {{ font-family: 'Segoe UI', system-ui, sans-serif; background: #070a12; color: #ebf1fb; padding: 32px; }}
-  .box {{ max-width: 820px; margin: 0 auto; background: #101626; border: 1px solid #24304d; border-radius: 16px; padding: 24px; }}
-  h1 {{ font-size: 22px; color: #22d3ee; margin: 0 0 12px; }}
-  pre {{ background: #070a12; border: 1px solid #1e293b; padding: 16px; border-radius: 10px; font-family: Consolas, monospace; font-size: 14px; line-height: 1.6; }}
-</style>
-</head>
-<body>
-<div class="box">
-  <h1>Umbrix v1.0 Web Bundle — {}</h1>
-  <pre id="out"></pre>
-</div>
-<script>
-const __out = document.getElementById('out');
-function __ux_say(v) {{ __out.textContent += String(v) + "\n"; }}
-{}
-</script>
-</body>
-</html>"#,
-        src_path,
-        src_path,
-        js_lines.join("\n")
-    );
-
-    if let Some(parent) = out_html.parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = fs::create_dir_all(parent);
-        }
+    #[test]
+    fn dependencies_stay_in_their_table() {
+        let toml = "[project]\nutil = 1\n[dependencies]\n[otra]\nx = 1\n";
+        let out = with_dependency(toml, "util", "ana/util");
+        assert_eq!(dependencies(&out), vec![("util", "github:ana/util")]);
+        assert_eq!(with_dependency(&out, "util", "ana/util"), out);
+        assert!(with_dependency("[project]", "u", "a/u").contains("[dependencies]\nu = "));
     }
-    fs::write(out_html, html)
-        .map_err(|e| format!("No se pudo escribir '{}': {}", out_html.display(), e))?;
-    Ok(())
 }

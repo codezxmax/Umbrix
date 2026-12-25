@@ -1,16 +1,28 @@
 use crate::bytecode::{Chunk, OpCode, VmFunction, VmValue};
 use std::rc::Rc;
 use umbrix_ast::{
-    AssignTarget, BinaryOp, Diagnostic, DiagnosticKind, Expr, ExprKind, Program, Span, Stmt,
-    StmtKind, TemplatePart, UnaryOp,
+    AssignTarget, BinaryOp, Diagnostic, DiagnosticKind, Expr, ExprKind, MatchPattern, Program,
+    Stmt, StmtKind, TemplatePart, UnaryOp,
 };
 
+/// Loop being compiled: where `stop` and `skip` have to land.
+struct Loop {
+    /// Locals alive outside the body; jumps out of it must discard the rest.
+    locals: usize,
+    stops: Vec<usize>,
+    skips: Vec<usize>,
+}
+
+/// Compiles the subset of Umbrix that the VM runs. Variables of the main program are
+/// globals; everything declared inside an act or a block lives in a stack slot.
 pub struct BytecodeCompiler {
     chunk: Chunk,
     locals: Vec<String>,
+    /// Locals of the code around this act, which it cannot reach.
+    outer_locals: Vec<String>,
     is_function: bool,
-    break_jumps: Vec<Vec<usize>>,
-    continue_targets: Vec<usize>,
+    block_depth: usize,
+    loops: Vec<Loop>,
 }
 
 impl BytecodeCompiler {
@@ -18,9 +30,10 @@ impl BytecodeCompiler {
         let mut compiler = Self {
             chunk: Chunk::new(),
             locals: Vec::new(),
+            outer_locals: Vec::new(),
             is_function: false,
-            break_jumps: Vec::new(),
-            continue_targets: Vec::new(),
+            block_depth: 0,
+            loops: Vec::new(),
         };
         for stmt in &program.stmts {
             compiler.compile_stmt(stmt)?;
@@ -33,12 +46,92 @@ impl BytecodeCompiler {
         self.locals.iter().rposition(|n| n == name)
     }
 
+    fn uses_slots(&self) -> bool {
+        self.is_function || self.block_depth > 0
+    }
+
+    /// Declares a local whose value is already on top of the stack. Names starting with
+    /// '%' cannot be written in Umbrix, so they never clash with the program's own.
+    fn push_local(&mut self, name: &str) -> usize {
+        self.locals.push(name.to_string());
+        self.locals.len() - 1
+    }
+
+    /// Compiles a block and discards the variables it declared.
+    fn compile_block(&mut self, stmts: &[Stmt]) -> Result<(), Diagnostic> {
+        let before = self.locals.len();
+        self.block_depth += 1;
+        for s in stmts {
+            self.compile_stmt(s)?;
+        }
+        self.block_depth -= 1;
+        self.drop_locals(before);
+        Ok(())
+    }
+
+    fn drop_locals(&mut self, keep: usize) {
+        if self.locals.len() > keep {
+            self.chunk.emit(OpCode::PopN(self.locals.len() - keep));
+            self.locals.truncate(keep);
+        }
+    }
+
+    fn emit_const(&mut self, val: VmValue) {
+        let idx = self.chunk.add_const(val);
+        self.chunk.emit(OpCode::LoadConst(idx));
+    }
+
+    /// Points the jump emitted at `at` to the next instruction.
+    fn patch(&mut self, at: usize) {
+        let here = self.chunk.code.len();
+        match &mut self.chunk.code[at] {
+            OpCode::Jump(t) | OpCode::JumpIfFalse(t) => *t = here,
+            other => unreachable!("not a jump: {:?}", other),
+        }
+    }
+
+    /// Counting loop `for slot in from..limit`, with both already stored in locals.
+    fn compile_counted(
+        &mut self,
+        counter: usize,
+        limit: usize,
+        body: impl FnOnce(&mut Self) -> Result<(), Diagnostic>,
+    ) -> Result<(), Diagnostic> {
+        let start = self.chunk.code.len();
+        self.chunk.emit(OpCode::LoadLocal(counter));
+        self.chunk.emit(OpCode::LoadLocal(limit));
+        self.chunk.emit(OpCode::Lt);
+        let exit = self.chunk.emit(OpCode::JumpIfFalse(0));
+        self.loops.push(Loop {
+            locals: self.locals.len(),
+            stops: Vec::new(),
+            skips: Vec::new(),
+        });
+        body(self)?;
+        let ctx = self.loops.pop().expect("loop pushed above");
+        // `skip` lands on the increment, not on the condition.
+        for j in ctx.skips {
+            self.patch(j);
+        }
+        self.chunk.emit(OpCode::LoadLocal(counter));
+        self.emit_const(VmValue::Int(1));
+        self.chunk.emit(OpCode::Add);
+        self.chunk.emit(OpCode::StoreLocal(counter));
+        self.chunk.emit(OpCode::Jump(start));
+        self.patch(exit);
+        for j in ctx.stops {
+            self.patch(j);
+        }
+        Ok(())
+    }
+
     fn compile_stmt(&mut self, stmt: &Stmt) -> Result<(), Diagnostic> {
+        self.chunk.span = stmt.span;
         match &stmt.kind {
             StmtKind::Binding { name, value, .. } => {
                 self.compile_expr(value)?;
-                if self.is_function {
-                    self.locals.push(name.clone());
+                if self.uses_slots() {
+                    self.push_local(name);
                 } else {
                     let idx = self.chunk.add_name(name);
                     self.chunk.emit(OpCode::StoreGlobal(idx));
@@ -59,7 +152,7 @@ impl BytecodeCompiler {
                     }
                     _ => Err(Diagnostic::new(
                         DiagnosticKind::RuntimeError,
-                        "La VM de bytecode v0.1 solo soporta asignación a variables (usa 'umbrix run' para mapas/shapes)",
+                        "La VM de bytecode solo admite asignar a variables (usa 'umbrix run' para mapas, listas y shapes)",
                         stmt.span,
                     )),
                 }
@@ -70,9 +163,10 @@ impl BytecodeCompiler {
                 let mut fn_comp = BytecodeCompiler {
                     chunk: Chunk::new(),
                     locals: params.iter().map(|p| p.name.clone()).collect(),
+                    outer_locals: [self.outer_locals.as_slice(), self.locals.as_slice()].concat(),
                     is_function: true,
-                    break_jumps: Vec::new(),
-                    continue_targets: Vec::new(),
+                    block_depth: 0,
+                    loops: Vec::new(),
                 };
                 for s in body {
                     fn_comp.compile_stmt(s)?;
@@ -114,100 +208,149 @@ impl BytecodeCompiler {
             } => {
                 self.compile_expr(condition)?;
                 let jmp_else = self.chunk.emit(OpCode::JumpIfFalse(0));
-                for s in then_branch {
-                    self.compile_stmt(s)?;
-                }
+                self.compile_block(then_branch)?;
                 if let Some(else_stmts) = else_branch {
                     let jmp_end = self.chunk.emit(OpCode::Jump(0));
-                    let else_start = self.chunk.code.len();
-                    self.chunk.code[jmp_else] = OpCode::JumpIfFalse(else_start);
-                    for s in else_stmts {
-                        self.compile_stmt(s)?;
-                    }
-                    let end = self.chunk.code.len();
-                    self.chunk.code[jmp_end] = OpCode::Jump(end);
+                    self.patch(jmp_else);
+                    self.compile_block(else_stmts)?;
+                    self.patch(jmp_end);
                 } else {
-                    let end = self.chunk.code.len();
-                    self.chunk.code[jmp_else] = OpCode::JumpIfFalse(end);
+                    self.patch(jmp_else);
                 }
+                Ok(())
+            }
+            StmtKind::Match { subject, arms } => {
+                let before = self.locals.len();
+                self.compile_expr(subject)?;
+                let slot = self.push_local("%match");
+                let mut ends = Vec::new();
+                for arm in arms {
+                    let next = match &arm.pattern {
+                        MatchPattern::Wildcard => None,
+                        MatchPattern::Expr(e) => {
+                            self.chunk.emit(OpCode::LoadLocal(slot));
+                            self.compile_expr(e)?;
+                            self.chunk.emit(OpCode::Eq);
+                            Some(self.chunk.emit(OpCode::JumpIfFalse(0)))
+                        }
+                    };
+                    self.compile_block(&arm.body)?;
+                    ends.push(self.chunk.emit(OpCode::Jump(0)));
+                    if let Some(j) = next {
+                        self.patch(j);
+                    }
+                }
+                for j in ends {
+                    self.patch(j);
+                }
+                self.drop_locals(before);
                 Ok(())
             }
             StmtKind::LoopWhile { condition, body } => {
-                let loop_start = self.chunk.code.len();
-                self.continue_targets.push(loop_start);
-                self.break_jumps.push(Vec::new());
-
+                let start = self.chunk.code.len();
                 self.compile_expr(condition)?;
-                let exit_jmp = self.chunk.emit(OpCode::JumpIfFalse(0));
-                for s in body {
-                    self.compile_stmt(s)?;
+                let exit = self.chunk.emit(OpCode::JumpIfFalse(0));
+                self.loops.push(Loop {
+                    locals: self.locals.len(),
+                    stops: Vec::new(),
+                    skips: Vec::new(),
+                });
+                self.compile_block(body)?;
+                let ctx = self.loops.pop().expect("loop pushed above");
+                for j in ctx.skips {
+                    self.patch(j);
                 }
-                self.chunk.emit(OpCode::Jump(loop_start));
-                let end = self.chunk.code.len();
-                self.chunk.code[exit_jmp] = OpCode::JumpIfFalse(end);
-
-                if let Some(breaks) = self.break_jumps.pop() {
-                    for b in breaks {
-                        self.chunk.code[b] = OpCode::Jump(end);
-                    }
+                self.chunk.emit(OpCode::Jump(start));
+                self.patch(exit);
+                for j in ctx.stops {
+                    self.patch(j);
                 }
-                self.continue_targets.pop();
                 Ok(())
             }
             StmtKind::LoopTimes { count, body } => {
-                // Desugar into counter loop using synthetic variable
-                let counter_name = format!("__loop_i_{}", self.chunk.code.len());
-                let limit_name = format!("__loop_n_{}", self.chunk.code.len());
-                let zero_c = self.chunk.add_const(VmValue::Int(0));
-                self.chunk.emit(OpCode::LoadConst(zero_c));
-                let c_idx = self.chunk.add_name(&counter_name);
-                self.chunk.emit(OpCode::StoreGlobal(c_idx));
-
+                let before = self.locals.len();
                 self.compile_expr(count)?;
-                let l_idx = self.chunk.add_name(&limit_name);
-                self.chunk.emit(OpCode::StoreGlobal(l_idx));
-
-                let loop_start = self.chunk.code.len();
-                self.continue_targets.push(loop_start);
-                self.break_jumps.push(Vec::new());
-
-                self.chunk.emit(OpCode::LoadGlobal(c_idx));
-                self.chunk.emit(OpCode::LoadGlobal(l_idx));
-                self.chunk.emit(OpCode::Lt);
-                let exit_jmp = self.chunk.emit(OpCode::JumpIfFalse(0));
-
-                for s in body {
-                    self.compile_stmt(s)?;
+                let limit = self.push_local("%limit");
+                self.emit_const(VmValue::Int(0));
+                let counter = self.push_local("%counter");
+                self.compile_counted(counter, limit, |c| c.compile_block(body))?;
+                self.drop_locals(before);
+                Ok(())
+            }
+            StmtKind::LoopIn {
+                var,
+                iterable,
+                body,
+            } => {
+                let before = self.locals.len();
+                let mut source = iterable;
+                while let ExprKind::Grouping(inner) = &source.kind {
+                    source = inner;
                 }
-
-                // increment counter
-                self.chunk.emit(OpCode::LoadGlobal(c_idx));
-                let one_c = self.chunk.add_const(VmValue::Int(1));
-                self.chunk.emit(OpCode::LoadConst(one_c));
-                self.chunk.emit(OpCode::Add);
-                self.chunk.emit(OpCode::StoreGlobal(c_idx));
-                self.chunk.emit(OpCode::Jump(loop_start));
-
-                let end = self.chunk.code.len();
-                self.chunk.code[exit_jmp] = OpCode::JumpIfFalse(end);
-                if let Some(breaks) = self.break_jumps.pop() {
-                    for b in breaks {
-                        self.chunk.code[b] = OpCode::Jump(end);
+                // A range only needs its bounds; anything else is walked by position.
+                let items = if let ExprKind::Binary {
+                    left,
+                    op: BinaryOp::Range,
+                    right,
+                } = &source.kind
+                {
+                    self.compile_expr(left)?;
+                    self.push_local("%counter");
+                    self.compile_expr(right)?;
+                    self.push_local("%limit");
+                    None
+                } else {
+                    self.compile_expr(source)?;
+                    self.chunk.emit(OpCode::IterItems);
+                    let items = self.push_local("%items");
+                    self.emit_const(VmValue::Int(0));
+                    self.push_local("%counter");
+                    let len = self.chunk.add_const(VmValue::Builtin("len".into()));
+                    self.chunk.emit(OpCode::LoadConst(len));
+                    self.chunk.emit(OpCode::LoadLocal(items));
+                    self.chunk.emit(OpCode::Call(1));
+                    self.push_local("%limit");
+                    Some(items)
+                };
+                let limit = self.locals.len() - 1;
+                let counter = limit - 1;
+                self.compile_counted(counter, limit, |c| {
+                    let inside = c.locals.len();
+                    if let Some(items) = items {
+                        c.chunk.emit(OpCode::LoadLocal(items));
+                        c.chunk.emit(OpCode::LoadLocal(counter));
+                        c.chunk.emit(OpCode::IndexGet);
+                    } else {
+                        c.chunk.emit(OpCode::LoadLocal(counter));
                     }
-                }
-                self.continue_targets.pop();
+                    c.push_local(var);
+                    c.compile_block(body)?;
+                    c.drop_locals(inside);
+                    Ok(())
+                })?;
+                self.drop_locals(before);
                 Ok(())
             }
-            StmtKind::Stop => {
-                let jmp = self.chunk.emit(OpCode::Jump(0));
-                if let Some(top) = self.break_jumps.last_mut() {
-                    top.push(jmp);
+            StmtKind::Stop | StmtKind::Skip => {
+                let Some(ctx) = self.loops.last() else {
+                    return Err(Diagnostic::new(
+                        DiagnosticKind::RuntimeError,
+                        "'stop'/'skip' fuera de un 'loop'",
+                        stmt.span,
+                    ));
+                };
+                // Code after the jump still sees these locals, so they are discarded at
+                // run time only.
+                let extra = self.locals.len() - ctx.locals;
+                if extra > 0 {
+                    self.chunk.emit(OpCode::PopN(extra));
                 }
-                Ok(())
-            }
-            StmtKind::Skip => {
-                if let Some(&target) = self.continue_targets.last() {
-                    self.chunk.emit(OpCode::Jump(target));
+                let jump = self.chunk.emit(OpCode::Jump(0));
+                let ctx = self.loops.last_mut().expect("checked above");
+                if matches!(stmt.kind, StmtKind::Stop) {
+                    ctx.stops.push(jump);
+                } else {
+                    ctx.skips.push(jump);
                 }
                 Ok(())
             }
@@ -218,13 +361,20 @@ impl BytecodeCompiler {
             }
             _ => Err(Diagnostic::new(
                 DiagnosticKind::RuntimeError,
-                "Construcción aún no soportada por la VM de bytecode v0.1 (usa 'umbrix run' para el intérprete completo)",
+                "La VM de bytecode aún no admite esta construcción (usa 'umbrix run')",
                 stmt.span,
             )),
         }
     }
 
     fn compile_expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
+        let outer_span = std::mem::replace(&mut self.chunk.span, expr.span);
+        let res = self.compile_expr_inner(expr);
+        self.chunk.span = outer_span;
+        res
+    }
+
+    fn compile_expr_inner(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
             ExprKind::Int(v) => {
                 let idx = self.chunk.add_const(VmValue::Int(*v));
@@ -262,6 +412,15 @@ impl BytecodeCompiler {
             ExprKind::Ident(name) => {
                 if let Some(slot) = self.resolve_local(name) {
                     self.chunk.emit(OpCode::LoadLocal(slot));
+                } else if self.outer_locals.contains(name) {
+                    return Err(Diagnostic::new(
+                        DiagnosticKind::RuntimeError,
+                        format!(
+                            "La VM de bytecode no admite usar '{}' desde una acción interna (usa 'umbrix run')",
+                            name
+                        ),
+                        expr.span,
+                    ));
                 } else {
                     let idx = self.chunk.add_name(name);
                     self.chunk.emit(OpCode::LoadGlobal(idx));
@@ -284,6 +443,32 @@ impl BytecodeCompiler {
                 };
                 Ok(())
             }
+            ExprKind::Binary {
+                left,
+                op: op @ (BinaryOp::And | BinaryOp::Or),
+                right,
+            } => {
+                // The right side only runs when the left one does not decide the result.
+                self.compile_expr(left)?;
+                let left_false = self.chunk.emit(OpCode::JumpIfFalse(0));
+                let end = if *op == BinaryOp::And {
+                    self.compile_expr(right)?;
+                    self.chunk.emit(OpCode::AssertBool);
+                    let end = self.chunk.emit(OpCode::Jump(0));
+                    self.patch(left_false);
+                    self.emit_const(VmValue::Bool(false));
+                    end
+                } else {
+                    self.emit_const(VmValue::Bool(true));
+                    let end = self.chunk.emit(OpCode::Jump(0));
+                    self.patch(left_false);
+                    self.compile_expr(right)?;
+                    self.chunk.emit(OpCode::AssertBool);
+                    end
+                };
+                self.patch(end);
+                Ok(())
+            }
             ExprKind::Binary { left, op, right } => {
                 self.compile_expr(left)?;
                 self.compile_expr(right)?;
@@ -300,13 +485,7 @@ impl BytecodeCompiler {
                     BinaryOp::Gt => OpCode::Gt,
                     BinaryOp::Gte => OpCode::Gte,
                     BinaryOp::Range => OpCode::Range,
-                    BinaryOp::And | BinaryOp::Or => {
-                        return Err(Diagnostic::new(
-                            DiagnosticKind::RuntimeError,
-                            "Operador lógico aún no soportado en VM v0.1",
-                            Span::default(),
-                        ));
-                    }
+                    BinaryOp::And | BinaryOp::Or => unreachable!("handled above"),
                 };
                 self.chunk.emit(code);
                 Ok(())
@@ -327,7 +506,7 @@ impl BytecodeCompiler {
             }
             _ => Err(Diagnostic::new(
                 DiagnosticKind::RuntimeError,
-                "Expresión aún no soportada en la VM de bytecode v0.1 (usa 'umbrix run')",
+                "La VM de bytecode aún no admite esta expresión (usa 'umbrix run')",
                 expr.span,
             )),
         }

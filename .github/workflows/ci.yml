@@ -6,11 +6,15 @@ on:
   pull_request:
     branches: [ main, master ]
 
+permissions:
+  contents: read
+
 jobs:
   test-and-build:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ windows-latest, ubuntu-latest ]
+        os: [ windows-latest, ubuntu-latest, macos-latest ]
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -20,18 +24,26 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # Incluye crates/umbrix-cli/tests: todos los módulos std, los ejemplos, el manual y
+      # la comparación entre intérprete, VM y web.
       - name: Run Rust workspace tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       - name: Build release binaries (umbrix + umbrix-ffi)
-        run: |
-          cargo build --release -p umbrix-cli
-          cargo build --release -p umbrix-ffi
+        run: cargo build --release --locked -p umbrix-cli -p umbrix-ffi
 
-      - name: Run 120 pure .urx tests (Windows)
-        if: runner.os == 'Windows'
-        run: .\target\release\umbrix.exe run tests/suite.urx
-
-      - name: Run 120 pure .urx tests (Linux)
-        if: runner.os == 'Linux'
+      # Termina con error si falla alguna prueba.
+      - name: Run pure .urx test suite
         run: ./target/release/umbrix run tests/suite.urx
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Versión fija: cada Rust nuevo trae reglas nuevas de clippy y, con -D warnings,
+      # rompería el CI de cambios que no tienen relación. Súbela en un cambio propio.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.101.0
+          components: clippy
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings

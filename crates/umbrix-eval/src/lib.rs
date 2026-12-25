@@ -1,30 +1,78 @@
 pub mod native_crypto;
 pub mod native_regex;
+pub mod modules;
+pub mod server;
+mod snapshot;
 pub mod stdlib;
 pub mod value;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use umbrix_ast::{
     AssignTarget, BinaryOp, Diagnostic, DiagnosticKind, Expr, ExprKind, MatchPattern, MethodDef,
     Param, Program, Span, Stmt, StmtKind, TemplatePart, UnaryOp,
 };
-use umbrix_lexer::Lexer;
-use umbrix_parser::Parser;
+use modules::Sources;
+use server::Response;
+use snapshot::Snapshot;
 pub use value::{AssignError, Env, ShapeInstance, UserAction, Value};
+
+enum Iterable {
+    Range(std::ops::Range<i64>),
+    Value(Value),
+}
 
 enum ControlFlow {
     None,
     Give(Value),
     Stop,
     Skip,
+}
+
+/// Stack reserved for running Umbrix code; the system only commits what is used.
+const LARGE_STACK: usize = 256 * 1024 * 1024;
+const SPAWN_STACK: usize = 64 * 1024 * 1024;
+/// Part of the stack kept free for native code called by the interpreter.
+const STACK_RESERVE: usize = 2 * 1024 * 1024;
+/// Budget on threads of unknown size: Windows gives the main one only 1 MB.
+const DEFAULT_STACK_BUDGET: usize = 512 * 1024;
+
+thread_local! {
+    static STACK_BUDGET: Cell<usize> = const { Cell::new(DEFAULT_STACK_BUDGET) };
+}
+
+/// Runs `f` on a thread with room for deep recursion and returns its result.
+pub fn with_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    thread::scope(|s| {
+        let worker = thread::Builder::new()
+            .name("umbrix".into())
+            .stack_size(LARGE_STACK)
+            .spawn_scoped(s, || {
+                STACK_BUDGET.set(LARGE_STACK - STACK_RESERVE);
+                f()
+            })
+            .expect("no se pudo crear el hilo principal de Umbrix");
+        match worker.join() {
+            Ok(v) => v,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
+type ExitHook = Box<dyn Fn() + Send + Sync>;
+static EXIT_HOOK: OnceLock<ExitHook> = OnceLock::new();
+
+/// Registers cleanup to run when a program ends through `os.exit`.
+pub fn set_exit_hook(hook: impl Fn() + Send + Sync + 'static) {
+    let _ = EXIT_HOOK.set(Box::new(hook));
 }
 
 pub struct Interpreter {
@@ -34,6 +82,9 @@ pub struct Interpreter {
     loaded_modules: HashSet<PathBuf>,
     spawned_threads: Vec<JoinHandle<Vec<String>>>,
     shape_methods: HashMap<String, HashMap<String, MethodDef>>,
+    sources: Sources,
+    stack_base: usize,
+    stack_budget: usize,
 }
 
 impl Interpreter {
@@ -48,7 +99,24 @@ impl Interpreter {
             loaded_modules: HashSet::new(),
             spawned_threads: Vec::new(),
             shape_methods: HashMap::new(),
+            sources: Sources::new("<programa>", ""),
+            stack_base: 0,
+            stack_budget: STACK_BUDGET.get(),
         }
+    }
+
+    /// Name and text of the entry file, used to show where an error happened.
+    pub fn set_main_source(&mut self, name: &str, text: &str) {
+        self.sources.set_main(name, text);
+        // A module that imports the entry file back must not run it again.
+        if let Ok(path) = Path::new(name).canonicalize() {
+            self.loaded_modules.insert(path);
+        }
+    }
+
+    /// Formats an error against the file it belongs to, be it the program or a module.
+    pub fn format_error(&self, err: &Diagnostic) -> String {
+        self.sources.format(err)
     }
 
     pub fn set_base_dir(&mut self, dir: impl AsRef<Path>) {
@@ -70,9 +138,14 @@ impl Interpreter {
 
     pub fn eval_program(&mut self, program: &Program) -> Result<Value, Diagnostic> {
         let env = Rc::clone(&self.global_env);
+        self.eval_in(&program.stmts, &env)
+    }
+
+    fn eval_in(&mut self, stmts: &[Stmt], env: &Rc<RefCell<Env>>) -> Result<Value, Diagnostic> {
+        self.stack_base = stack_position();
         let mut last = Value::Void;
-        for stmt in &program.stmts {
-            match self.exec_stmt(stmt, &env)? {
+        for stmt in stmts {
+            match self.exec_stmt(stmt, env)? {
                 (ControlFlow::None, val) => last = val,
                 (ControlFlow::Give(v), _) => return Ok(v),
                 (ControlFlow::Stop, _) => {
@@ -101,6 +174,19 @@ impl Interpreter {
             }
         }
         Ok(last)
+    }
+
+    /// Turns runaway recursion into an error before it exhausts the native stack.
+    fn check_stack(&self, span: Span) -> Result<(), Diagnostic> {
+        if self.stack_base.abs_diff(stack_position()) > self.stack_budget {
+            return Err(Diagnostic::new(
+                DiagnosticKind::RuntimeError,
+                "Recursión demasiado profunda",
+                span,
+            )
+            .with_hint("Revisa que la acción recursiva tenga un caso que la detenga"));
+        }
+        Ok(())
     }
 
     fn exec_block(
@@ -304,21 +390,39 @@ impl Interpreter {
             }
             StmtKind::Spawn { body } => {
                 let stmts = body.clone();
+                let snapshot = Snapshot::capture(env, &self.global_env);
                 let base_dir = self.base_dir.clone();
+                let loaded_modules = self.loaded_modules.clone();
+                let shape_methods = self.shape_methods.clone();
+                let sources = self.sources.clone();
                 let capture = self.captured_output.is_some();
-                let handle = thread::spawn(move || {
-                    let mut worker = if capture {
-                        Interpreter::with_captured_output()
-                    } else {
-                        Interpreter::new()
-                    };
-                    worker.set_base_dir(base_dir);
-                    let prog = Program { stmts };
-                    if let Err(err) = worker.eval_program(&prog) {
-                        eprintln!("[spawn error] {}", err);
-                    }
-                    worker.take_output()
-                });
+                let handle = thread::Builder::new()
+                    .stack_size(SPAWN_STACK)
+                    .spawn(move || {
+                        STACK_BUDGET.set(SPAWN_STACK - STACK_RESERVE);
+                        let mut worker = if capture {
+                            Interpreter::with_captured_output()
+                        } else {
+                            Interpreter::new()
+                        };
+                        let (env, globals) = snapshot.restore();
+                        worker.global_env = globals;
+                        worker.base_dir = base_dir;
+                        worker.loaded_modules = loaded_modules;
+                        worker.shape_methods = shape_methods;
+                        worker.sources = sources;
+                        if let Err(err) = worker.eval_in(&stmts, &Env::extend(env)) {
+                            eprintln!("[spawn] {}", worker.format_error(&err));
+                        }
+                        worker.take_output()
+                    })
+                    .map_err(|e| {
+                        Diagnostic::new(
+                            DiagnosticKind::RuntimeError,
+                            format!("No se pudo iniciar el hilo de 'spawn': {}", e),
+                            stmt.span,
+                        )
+                    })?;
                 self.spawned_threads.push(handle);
                 Ok((ControlFlow::None, Value::Void))
             }
@@ -328,7 +432,7 @@ impl Interpreter {
                 let action = Rc::new(UserAction {
                     name: name.clone(),
                     params: params.clone(),
-                    body: body.clone(),
+                    body: Arc::new(body.clone()),
                     closure: Rc::clone(env),
                 });
                 env.borrow_mut()
@@ -441,11 +545,21 @@ impl Interpreter {
                 iterable,
                 body,
             } => {
-                let iter_val = self.eval_expr(iterable, env)?;
-                let items: Vec<Value> = match iter_val {
-                    Value::List(list) => list.borrow().clone(),
-                    Value::Text(s) => s.chars().map(|c| Value::Text(c.to_string())).collect(),
-                    other => {
+                let items: Box<dyn Iterator<Item = Value>> = match self
+                    .eval_iterable(iterable, env)?
+                {
+                    Iterable::Range(range) => Box::new(range.map(Value::Int)),
+                    Iterable::Value(Value::List(list)) => {
+                        let items = list.borrow().clone();
+                        Box::new(items.into_iter())
+                    }
+                    Iterable::Value(Value::Text(s)) => Box::new(
+                        s.chars()
+                            .map(|c| Value::Text(c.to_string()))
+                            .collect::<Vec<_>>()
+                            .into_iter(),
+                    ),
+                    Iterable::Value(other) => {
                         return Err(Diagnostic::new(
                             DiagnosticKind::RuntimeError,
                             format!("No se puede iterar sobre '{}'", other.type_name()),
@@ -474,7 +588,33 @@ impl Interpreter {
         }
     }
 
+    /// Evaluates what a `loop x in ...` walks over. A range is not turned into a list,
+    /// so long loops do not need memory for every number.
+    fn eval_iterable(
+        &mut self,
+        expr: &Expr,
+        env: &Rc<RefCell<Env>>,
+    ) -> Result<Iterable, Diagnostic> {
+        match &expr.kind {
+            ExprKind::Grouping(inner) => self.eval_iterable(inner, env),
+            ExprKind::Binary {
+                left,
+                op: BinaryOp::Range,
+                right,
+            } => {
+                let start = self.eval_expr(left, env)?;
+                let end = self.eval_expr(right, env)?;
+                match (start, end) {
+                    (Value::Int(a), Value::Int(b)) => Ok(Iterable::Range(a..b)),
+                    (a, b) => eval_binary(BinaryOp::Range, a, b, expr.span).map(Iterable::Value),
+                }
+            }
+            _ => self.eval_expr(expr, env).map(Iterable::Value),
+        }
+    }
+
     fn eval_expr(&mut self, expr: &Expr, env: &Rc<RefCell<Env>>) -> Result<Value, Diagnostic> {
+        self.check_stack(expr.span)?;
         match &expr.kind {
             ExprKind::Int(v) => Ok(Value::Int(*v)),
             ExprKind::Float(v) => Ok(Value::Float(*v)),
@@ -532,7 +672,10 @@ impl Interpreter {
                 let action = Rc::new(UserAction {
                     name: "<lambda>".to_string(),
                     params: param_defs,
-                    body: vec![Stmt::new(StmtKind::Give(Some((**body).clone())), body.span)],
+                    body: Arc::new(vec![Stmt::new(
+                        StmtKind::Give(Some((**body).clone())),
+                        body.span,
+                    )]),
                     closure: Rc::clone(env),
                 });
                 Ok(Value::Action(action))
@@ -574,7 +717,7 @@ impl Interpreter {
                             let action = Rc::new(UserAction {
                                 name: method.name,
                                 params,
-                                body: method.body,
+                                body: Arc::new(method.body),
                                 closure: method_env,
                             });
                             return Ok(Value::Action(action));
@@ -628,7 +771,7 @@ impl Interpreter {
             ExprKind::Unary { op, operand } => {
                 let val = self.eval_expr(operand, env)?;
                 match (op, val) {
-                    (UnaryOp::Neg, Value::Int(v)) => Ok(Value::Int(-v)),
+                    (UnaryOp::Neg, Value::Int(v)) => Ok(Value::Int(v.wrapping_neg())),
                     (UnaryOp::Neg, Value::Float(v)) => Ok(Value::Float(-v)),
                     (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
                     (_, other) => Err(Diagnostic::new(
@@ -791,7 +934,7 @@ impl Interpreter {
                     ));
                 }
                 let call_env = Env::extend(Rc::clone(&action.closure));
-                for (param, val) in action.params.iter().zip(arg_vals.into_iter()) {
+                for (param, val) in action.params.iter().zip(arg_vals) {
                     call_env.borrow_mut().define(param.name.clone(), val, false);
                 }
                 let (cf, _) = self.exec_block(&action.body, &call_env)?;
@@ -814,11 +957,32 @@ impl Interpreter {
         }
     }
 
+    fn exit(&mut self, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+        let code = match args.first() {
+            None => 0,
+            Some(_) => stdlib::num_arg(args, 0, "os.exit", span)? as i32,
+        };
+        // An embedded interpreter must never take its host process down.
+        if self.captured_output.is_some() {
+            return Err(Diagnostic::new(
+                DiagnosticKind::RuntimeError,
+                format!("El programa terminó con código {}", code),
+                span,
+            ));
+        }
+        let _ = io::stdout().flush();
+        if let Some(hook) = EXIT_HOOK.get() {
+            hook();
+        }
+        std::process::exit(code)
+    }
+
     fn emit_line(&mut self, text: &str) {
         if let Some(buf) = &mut self.captured_output {
             buf.push(text.to_string());
         } else {
-            println!("{}", text);
+            // Unlike println!, a closed pipe (`umbrix run x.urx | head`) is not a crash.
+            let _ = writeln!(io::stdout(), "{}", text);
         }
     }
 
@@ -828,19 +992,17 @@ impl Interpreter {
         span: Span,
         env: &Rc<RefCell<Env>>,
     ) -> Result<(), Diagnostic> {
-        let mut target = if rel_path.starts_with("std/") {
-            resolve_std_path(rel_path, &self.base_dir)
-        } else {
-            self.base_dir.join(rel_path)
-        };
-        if target.extension().is_none() {
-            target.set_extension("urx");
-        }
-        let canonical = target.canonicalize().unwrap_or(target.clone());
-        if self.loaded_modules.contains(&canonical) {
+        let target = modules::resolve_module(rel_path, &self.base_dir).ok_or_else(|| {
+            Diagnostic::new(
+                DiagnosticKind::RuntimeError,
+                modules::not_found_message(rel_path),
+                span,
+            )
+        })?;
+        let canonical = target.canonicalize().unwrap_or(target);
+        if !self.loaded_modules.insert(canonical.clone()) {
             return Ok(());
         }
-        self.loaded_modules.insert(canonical.clone());
 
         let source = fs::read_to_string(&canonical).map_err(|e| {
             Diagnostic::new(
@@ -849,21 +1011,12 @@ impl Interpreter {
                 span,
             )
         })?;
-
-        let tokens = Lexer::tokenize(&source).map_err(|mut errs| {
-            errs.pop().unwrap_or_else(|| {
+        let file = self.sources.add(canonical.display().to_string(), &source);
+        let program = modules::parse_file(&source, file).map_err(|errs| {
+            errs.into_iter().next().unwrap_or_else(|| {
                 Diagnostic::new(
-                    DiagnosticKind::RuntimeError,
-                    format!("Error léxico en módulo '{}'", rel_path),
-                    span,
-                )
-            })
-        })?;
-        let program = Parser::parse(tokens).map_err(|mut errs| {
-            errs.pop().unwrap_or_else(|| {
-                Diagnostic::new(
-                    DiagnosticKind::RuntimeError,
-                    format!("Error de sintaxis en módulo '{}'", rel_path),
+                    DiagnosticKind::ParseError,
+                    format!("Error en el módulo '{}'", rel_path),
                     span,
                 )
             })
@@ -905,123 +1058,103 @@ impl Interpreter {
         })?;
         self.emit_line(&format!("Servidor Umbrix escuchando en http://{}", addr));
 
-        for stream in listener.incoming().flatten() {
-            let mut reader = BufReader::new(&stream);
-            let mut first_line = String::new();
-            if reader.read_line(&mut first_line).is_err() {
-                continue;
-            }
-            let mut parts = first_line.split_whitespace();
-            let method = parts.next().unwrap_or("GET").to_string();
-            let raw_target = parts.next().unwrap_or("/").to_string();
-
-            // Read headers for Content-Length
-            let mut content_length = 0usize;
-            loop {
-                let mut hline = String::new();
-                if reader.read_line(&mut hline).is_err() || hline.trim().is_empty() {
-                    break;
+        let cors = server::Cors {
+            origins: match args.get(2) {
+                None => Vec::new(),
+                Some(Value::Map(options)) => match options.borrow().get("cors") {
+                    None => Vec::new(),
+                    Some(Value::List(l)) => l.borrow().iter().map(|v| v.to_string()).collect(),
+                    Some(v) => vec![v.to_string()],
+                },
+                Some(_) => {
+                    return Err(Diagnostic::new(
+                        DiagnosticKind::RuntimeError,
+                        "Las opciones de web.serve() deben ser un mapa, por ejemplo { cors: \"*\" }",
+                        span,
+                    ));
                 }
-                if let Some((k, v)) = hline.split_once(':') {
-                    if k.trim().eq_ignore_ascii_case("content-length") {
-                        content_length = v.trim().parse().unwrap_or(0);
-                    }
-                }
-            }
+            },
+        };
 
-            let mut body_buf = vec![0u8; content_length.min(10 * 1024 * 1024)];
-            if content_length > 0 {
-                let _ = reader.read_exact(&mut body_buf);
-            }
-            let req_body = String::from_utf8_lossy(&body_buf).to_string();
-
-            // Split path and query string
-            let (path, query_map) = parse_path_and_query(&raw_target);
-
-            // Handle CORS preflight OPTIONS automatically for SPA/mobile frontends
-            if method == "OPTIONS" {
-                let preflight = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                let mut writer = stream;
-                let _ = writer.write_all(preflight.as_bytes());
-                let _ = writer.flush();
-                continue;
-            }
-
-            let mut req_map = HashMap::new();
-            req_map.insert("method".to_string(), Value::Text(method.clone()));
-            req_map.insert("path".to_string(), Value::Text(path.clone()));
-            req_map.insert("query".to_string(), Value::Map(Rc::new(RefCell::new(query_map))));
-            req_map.insert("body".to_string(), Value::Text(req_body));
-            let req_val = Value::Map(Rc::new(RefCell::new(req_map)));
-
-            let result_val = match &handler_or_routes {
-                Value::Map(routes) => {
-                    let route_key = format!("{} {}", method, path);
-                    let route_handler = {
-                        let rmap = routes.borrow();
-                        rmap.get(&route_key)
-                            .or_else(|| rmap.get(&path))
-                            .or_else(|| rmap.get("*"))
-                            .cloned()
-                    };
-                    match route_handler {
-                        Some(h) => self.invoke_value(h, vec![req_val], span),
-                        None => {
-                            let mut nf = HashMap::new();
-                            nf.insert("__web_response".into(), Value::Bool(true));
-                            nf.insert("status".into(), Value::Int(404));
-                            nf.insert("content_type".into(), Value::Text("text/plain; charset=utf-8".into()));
-                            nf.insert("body".into(), Value::Text(format!("404 Ruta no encontrada: {}", route_key)));
-                            Ok(Value::Map(Rc::new(RefCell::new(nf))))
-                        }
-                    }
-                }
-                other => self.invoke_value(other.clone(), vec![req_val], span),
-            };
-
-            let (status, content_type, body) = match result_val {
-                Ok(Value::Map(m)) if m.borrow().contains_key("__web_response") => {
-                    let bm = m.borrow();
-                    let st = match bm.get("status") {
-                        Some(Value::Int(c)) => *c,
-                        _ => 200,
-                    };
-                    let ct = bm
-                        .get("content_type")
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "text/plain; charset=utf-8".to_string());
-                    let bd = bm.get("body").map(|v| v.to_string()).unwrap_or_default();
-                    (st, ct, bd)
-                }
-                Ok(v) => (200, "text/plain; charset=utf-8".to_string(), v.to_string()),
-                Err(e) => (
-                    500,
-                    "text/plain; charset=utf-8".to_string(),
-                    format!("Error interno de Umbrix: {}", e),
-                ),
-            };
-
-            let status_text = match status {
-                200 => "OK",
-                201 => "Created",
-                400 => "Bad Request",
-                404 => "Not Found",
-                _ => "OK",
-            };
-
-            let response = format!(
-                "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                status,
-                status_text,
-                content_type,
-                body.len(),
-                body
-            );
-            let mut writer = stream;
-            let _ = writer.write_all(response.as_bytes());
-            let _ = writer.flush();
-        }
+        server::serve(listener, cors, |req| {
+            self.handle_request(&handler_or_routes, req, span)
+        });
         Ok(Value::Void)
+    }
+
+    fn handle_request(&mut self, target: &Value, req: server::Request, span: Span) -> Response {
+        let (path, query) = parse_path_and_query(&req.target);
+        let mut headers: HashMap<String, Value> = HashMap::new();
+        for (name, value) in &req.headers {
+            match headers.get_mut(name) {
+                Some(Value::Text(prev)) => {
+                    let sep = if name == "cookie" { "; " } else { ", " };
+                    prev.push_str(sep);
+                    prev.push_str(value);
+                }
+                _ => {
+                    headers.insert(name.clone(), Value::Text(value.clone()));
+                }
+            }
+        }
+        let cookies: HashMap<String, Value> = headers
+            .get("cookie")
+            .map(|v| v.to_string())
+            .unwrap_or_default()
+            .split(';')
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(k, v)| (k.trim().to_string(), Value::Text(v.trim().to_string())))
+            .collect();
+
+        let map = |m: HashMap<String, Value>| Value::Map(Rc::new(RefCell::new(m)));
+        let req_val = map(HashMap::from([
+            ("method".to_string(), Value::Text(req.method.clone())),
+            ("path".to_string(), Value::Text(path.clone())),
+            ("query".to_string(), map(query)),
+            ("headers".to_string(), map(headers)),
+            ("cookies".to_string(), map(cookies)),
+            (
+                "body".to_string(),
+                Value::Text(String::from_utf8_lossy(&req.body).to_string()),
+            ),
+        ]));
+
+        let result = match target {
+            Value::Map(routes) => {
+                let route_key = format!("{} {}", req.method, path);
+                let handler = {
+                    let routes = routes.borrow();
+                    let as_get = (req.method == "HEAD").then(|| format!("GET {}", path));
+                    routes
+                        .get(&route_key)
+                        .or_else(|| routes.get(&as_get?))
+                        .or_else(|| routes.get(&path))
+                        .or_else(|| routes.get("*"))
+                        .cloned()
+                };
+                match handler {
+                    Some(h) => self.invoke_value(h, vec![req_val], span),
+                    None => {
+                        return Response::text(
+                            404,
+                            format!("404 Ruta no encontrada: {}", route_key),
+                        )
+                    }
+                }
+            }
+            other => self.invoke_value(other.clone(), vec![req_val], span),
+        };
+
+        match result {
+            Ok(Value::Map(m)) if m.borrow().contains_key("__web_response") => {
+                build_response(&m.borrow())
+            }
+            Ok(v) => Response::text(200, v.to_string()),
+            Err(e) => {
+                eprint!("{}", self.format_error(&e));
+                Response::text(500, format!("Error interno de Umbrix: {}", e.message))
+            }
+        }
     }
 
     fn call_builtin(
@@ -1032,6 +1165,9 @@ impl Interpreter {
     ) -> Result<Value, Diagnostic> {
         if name == "http.serve" || name == "web.serve" {
             return self.serve_http(args, span);
+        }
+        if name == "os.exit" {
+            return self.exit(&args, span);
         }
         if let Some(res) = stdlib::call_stdlib(name, &args, span) {
             return res;
@@ -1263,7 +1399,7 @@ impl Interpreter {
                 for item in items.iter() {
                     match item {
                         Value::Int(v) => {
-                            int_sum += *v;
+                            int_sum = int_sum.wrapping_add(*v);
                             float_sum += *v as f64;
                         }
                         Value::Float(v) => {
@@ -1472,36 +1608,59 @@ fn register_builtins(env: &Rc<RefCell<Env>>) {
     }
 }
 
-fn resolve_std_path(rel_path: &str, base_dir: &Path) -> PathBuf {
-    let rel_urx = if Path::new(rel_path).extension().is_none() {
-        format!("{}.urx", rel_path)
-    } else {
-        rel_path.to_string()
+#[inline(always)]
+fn stack_position() -> usize {
+    let marker = 0u8;
+    std::hint::black_box(&marker) as *const u8 as usize
+}
+
+/// Turns the map returned by `web.html`, `web.json`, etc. into an HTTP response.
+fn build_response(m: &HashMap<String, Value>) -> Response {
+    let mut status = match m.get("status") {
+        Some(Value::Int(c)) => *c,
+        _ => 200,
     };
-
-    // 1. Current working directory
-    let cwd_candidate = PathBuf::from(&rel_urx);
-    if cwd_candidate.exists() {
-        return cwd_candidate;
-    }
-
-    // 2. Walk up ancestors from the script's directory
-    for ancestor in base_dir.ancestors() {
-        let cand = ancestor.join(&rel_urx);
-        if cand.exists() {
-            return cand;
+    let mut content_type = m
+        .get("content_type")
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "text/plain; charset=utf-8".to_string());
+    let body = match m.get("file") {
+        Some(path) => fs::read(path.to_string()).unwrap_or_else(|_| {
+            status = 404;
+            content_type = "text/plain; charset=utf-8".to_string();
+            b"404 Archivo no disponible".to_vec()
+        }),
+        None => m
+            .get("body")
+            .map(|v| v.to_string())
+            .unwrap_or_default()
+            .into_bytes(),
+    };
+    let mut headers = Vec::new();
+    if let Some(Value::Map(extra)) = m.get("headers") {
+        for (k, v) in extra.borrow().iter() {
+            match v {
+                Value::List(items) => headers.extend(
+                    items
+                        .borrow()
+                        .iter()
+                        .map(|item| (k.clone(), item.to_string())),
+                ),
+                single => headers.push((k.clone(), single.to_string())),
+            }
         }
     }
-
-    // 3. Global Umbrix stdlib in %USERPROFILE%\.umbrix\std\ (or $HOME/.umbrix/std/)
-    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
-        let global_cand = PathBuf::from(home).join(".umbrix").join(&rel_urx);
-        if global_cand.exists() {
-            return global_cand;
-        }
+    if !headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+    {
+        headers.push(("Content-Type".to_string(), content_type));
     }
-
-    PathBuf::from(rel_urx)
+    Response {
+        status,
+        headers,
+        body,
+    }
 }
 
 fn parse_path_and_query(raw: &str) -> (String, HashMap<String, Value>) {
@@ -1546,13 +1705,26 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// Runs `script` with the first runtime that is installed, and only with that one.
+fn run_first_available(runtimes: &[&str], script: &str) -> io::Result<std::process::Output> {
+    let mut last = io::Error::from(io::ErrorKind::NotFound);
+    for exe in runtimes {
+        let mut cmd = Command::new(exe);
+        cmd.arg("-").env("PYTHONIOENCODING", "utf-8");
+        match stdlib::run_with_input(&mut cmd, script) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => last = e,
+            other => return other,
+        }
+    }
+    Err(last)
+}
+
 fn exec_bridge(lang: &str, script: &str, span: Span) -> Result<Value, Diagnostic> {
     let output = match lang.to_lowercase().as_str() {
-        "python" | "py" => Command::new("python")
-            .args(["-c", script])
-            .output()
-            .or_else(|_| Command::new("py").args(["-c", script]).output()),
-        "js" | "javascript" | "node" => Command::new("node").args(["-e", script]).output(),
+        // Scripts travel through standard input: unlike arguments they have no size
+        // limit and other users cannot read them in the process list.
+        "python" | "py" => run_first_available(&["python", "python3", "py"], script),
+        "js" | "javascript" | "node" => run_first_available(&["node"], script),
         other => {
             return Err(Diagnostic::new(
                 DiagnosticKind::RuntimeError,
@@ -1585,6 +1757,9 @@ fn exec_bridge(lang: &str, script: &str, span: Span) -> Result<Value, Diagnostic
         )),
     }
 }
+
+/// Longest range that may become a list (about 2 GB of memory).
+const MAX_RANGE_LIST: i64 = 50_000_000;
 
 fn eval_binary(op: BinaryOp, lv: Value, rv: Value, span: Span) -> Result<Value, Diagnostic> {
     match op {
@@ -1632,7 +1807,7 @@ fn eval_binary(op: BinaryOp, lv: Value, rv: Value, span: Span) -> Result<Value, 
                 "División por cero",
                 span,
             )),
-            (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a / b)),
+            (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a.wrapping_div(b))),
             (Value::Float(a), Value::Float(b)) => {
                 if b == 0.0 {
                     return Err(Diagnostic::new(
@@ -1675,7 +1850,7 @@ fn eval_binary(op: BinaryOp, lv: Value, rv: Value, span: Span) -> Result<Value, 
                 "Módulo por cero",
                 span,
             )),
-            (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a % b)),
+            (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a.wrapping_rem(b))),
             (Value::Float(a), Value::Float(b)) => Ok(Value::Float(a % b)),
             (a, b) => Err(Diagnostic::new(
                 DiagnosticKind::RuntimeError,
@@ -1717,6 +1892,17 @@ fn eval_binary(op: BinaryOp, lv: Value, rv: Value, span: Span) -> Result<Value, 
         }
         BinaryOp::Range => match (lv, rv) {
             (Value::Int(start), Value::Int(end)) => {
+                if end.saturating_sub(start) > MAX_RANGE_LIST {
+                    return Err(Diagnostic::new(
+                        DiagnosticKind::RuntimeError,
+                        format!(
+                            "El rango {}..{} es demasiado grande para guardarlo en una lista",
+                            start, end
+                        ),
+                        span,
+                    )
+                    .with_hint("Recórrelo directamente con 'loop i in a..b'"));
+                }
                 let items: Vec<Value> = (start..end).map(Value::Int).collect();
                 Ok(Value::List(Rc::new(RefCell::new(items))))
             }
