@@ -1,0 +1,26 @@
+###
+  std/interop.urx — Capa de Compatibilidad Multi-Lenguaje en puro Umbrix (.urx)
+  Permite invocar Python y JavaScript/Node.js con rescate automático de errores.
+###
+
+act py_run(codigo: text) -> text => (bridge python codigo) or "[Error o Python no disponible]"
+
+act py_eval_json(expresion: text) {
+    def script = "import json; print(json.dumps(" + expresion + "))"
+    def raw = (bridge python script) or "null"
+    give json.parse(raw) or raw
+}
+
+act js_run(codigo: text) -> text => (bridge js codigo) or "[Error o Node.js no disponible]"
+
+act js_eval_json(expresion: text) {
+    def script = "console.log(JSON.stringify(" + expresion + "))"
+    def raw = (bridge js script) or "null"
+    give json.parse(raw) or raw
+}
+
+act php_run(codigo: text) -> text {
+    def c_j = replace(json.stringify(codigo), "'", "\\'")
+    def script = "import subprocess, json; r = subprocess.run(['php', '-r', json.loads('" + c_j + "')], capture_output=True, text=True); print((r.stdout or r.stderr or '').strip())"
+    give py_run(script)
+}

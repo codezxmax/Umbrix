@@ -1,0 +1,9 @@
+###
+  std/datetime.urx — Fechas y horas reales en Umbrix (.urx)
+###
+
+usar "std/interop"
+
+accion fecha_hoy() -> text => py_run("import datetime; print(datetime.date.today().isoformat())")
+accion fecha_iso() -> text => py_run("import datetime; print(datetime.datetime.now().isoformat(timespec='seconds'))")
+accion hora_actual() -> text => py_run("import datetime; print(datetime.datetime.now().strftime('%H:%M:%S'))")

@@ -1,0 +1,27 @@
+###
+  std/components.urx — Componentes UI Avanzados (Modales, Alertas, Toasts, Tablas, Pricing) en puro .urx
+###
+
+accion ui_alerta(tipo: text, mensaje: text) -> text {
+    dato color = "#22d3ee"
+    si tipo == "error" { color = "#f43f5e" }
+    si tipo == "ok" { color = "#10b981" }
+    si tipo == "warn" { color = "#f59e0b" }
+    dar "<div style=\"padding:12px 16px;border-radius:12px;border:1px solid {color};background:rgba(15,23,42,.6);margin-bottom:12px;font-size:14px;\"><strong style=\"color:{color};\">[{upper(tipo)}]</strong> {mensaje}</div>"
+}
+
+accion ui_modal(id: text, titulo: text, cuerpo: text) -> text =>
+    "<div id=\"{id}\" style=\"display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);backdrop-filter:blur(6px);place-items:center;z-index:999;\"><div class=\"ux-glass\" style=\"max-width:520px;width:92%;\"><div style=\"display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;\"><strong>{titulo}</strong><button class=\"ux-btn ux-btn-ghost\" onclick=\"document.getElementById('{id}').style.display='none'\">✕</button></div><div>{cuerpo}</div></div></div>"
+
+accion ui_precio_card(plan: text, precio: text, beneficios, destacado: bool) -> text {
+    dato borde = "var(--border)"
+    si destacado { borde = "var(--accent)" }
+    dato lista = ""
+    bucle b en beneficios {
+        lista = lista + "<li style=\"margin:6px 0;color:var(--muted);\">✓ {b}</li>"
+    }
+    dar "<div class=\"ux-glass\" style=\"border-color:{borde};\"><div style=\"font-size:14px;color:var(--muted);\">{plan}</div><div style=\"font-size:32px;font-weight:800;margin:8px 0;\">{precio}</div><ul style=\"list-style:none;margin:14px 0;\">{lista}</ul></div>"
+}
+
+accion ui_toast_js() -> text =>
+    "function uxToast(msg)\{const t=document.createElement('div');t.textContent=msg;t.style='position:fixed;bottom:24px;right:24px;background:#7c5cff;color:#fff;padding:12px 18px;border-radius:12px;font-weight:600;box-shadow:0 10px 30px rgba(0,0,0,.4);z-index:1000;';document.body.appendChild(t);setTimeout(()=>t.remove(),2600);\}"

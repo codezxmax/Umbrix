@@ -1,0 +1,18 @@
+###
+  std/image.urx — Procesamiento de Imágenes (info, redimensionar, convertir) desde Umbrix (.urx)
+###
+
+usar "std/interop"
+
+accion img_info(ruta: text) -> text {
+    fijo p = replace(json.stringify(ruta), "'", "\\'")
+    fijo script = "from PIL import Image; import json; im = Image.open(json.loads('" + p + "')); print(str(im.width) + 'x' + str(im.height) + ' ' + str(im.format))"
+    dar py_run(script)
+}
+
+accion img_redimensionar(entrada: text, salida: text, ancho: int, alto: int) -> text {
+    fijo e = replace(json.stringify(entrada), "'", "\\'")
+    fijo s = replace(json.stringify(salida), "'", "\\'")
+    fijo script = "from PIL import Image; import json; im = Image.open(json.loads('" + e + "')).resize((" + text(ancho) + "," + text(alto) + ")); im.save(json.loads('" + s + "')); print('OK')"
+    dar py_run(script)
+}

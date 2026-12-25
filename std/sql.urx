@@ -1,0 +1,21 @@
+###
+  std/sql.urx — Motor de Base de Datos SQLite real desde Umbrix (.urx)
+  Ejecuta SQL real (CREATE TABLE, INSERT, SELECT, UPDATE, DELETE) y devuelve listas de mapas.
+###
+
+usar "std/interop"
+
+accion sql_exec(archivo_db: text, consulta: text) -> text {
+    fijo db_j = replace(json.stringify(archivo_db), "'", "\\'")
+    fijo q_j = replace(json.stringify(consulta), "'", "\\'")
+    fijo script = "import sqlite3, json; c = sqlite3.connect(json.loads('" + db_j + "')); c.executescript(json.loads('" + q_j + "')); c.commit(); c.close(); print('OK')"
+    dar py_run(script)
+}
+
+accion sql_query(archivo_db: text, consulta: text) {
+    fijo db_j = replace(json.stringify(archivo_db), "'", "\\'")
+    fijo q_j = replace(json.stringify(consulta), "'", "\\'")
+    fijo script = "import sqlite3, json; c = sqlite3.connect(json.loads('" + db_j + "')); c.row_factory = sqlite3.Row; rows = [dict(r) for r in c.execute(json.loads('" + q_j + "')).fetchall()]; c.close(); print(json.dumps(rows))"
+    fijo raw = py_run(script)
+    dar json.parse(raw) si_falla []
+}

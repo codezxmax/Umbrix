@@ -1,0 +1,28 @@
+###
+  std/regex.urx — Expresiones Regulares reales en Umbrix (.urx)
+###
+
+usar "std/interop"
+
+accion regex_coincide(patron: text, texto: text) -> bool {
+    fijo p_j = json.stringify(patron)
+    fijo t_j = json.stringify(texto)
+    fijo script = "import re, json; print('true' if re.search(json.loads(r'" + p_j + "'), json.loads(r'" + t_j + "')) else 'false')"
+    dar py_run(script) == "true"
+}
+
+accion regex_buscar_todos(patron: text, texto: text) {
+    fijo p_j = json.stringify(patron)
+    fijo t_j = json.stringify(texto)
+    fijo script = "import re, json; print(json.dumps(re.findall(json.loads(r'" + p_j + "'), json.loads(r'" + t_j + "'))))"
+    fijo raw = py_run(script)
+    dar json.parse(raw) si_falla []
+}
+
+accion regex_reemplazar(patron: text, reemplazo: text, texto: text) -> text {
+    fijo p_j = json.stringify(patron)
+    fijo r_j = json.stringify(reemplazo)
+    fijo t_j = json.stringify(texto)
+    fijo script = "import re, json; print(re.sub(json.loads(r'" + p_j + "'), json.loads(r'" + r_j + "'), json.loads(r'" + t_j + "')))"
+    dar py_run(script)
+}

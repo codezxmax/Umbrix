@@ -1,0 +1,28 @@
+###
+  std/math.urx — Librería matemática escrita 100% en Umbrix (.urx)
+###
+
+act es_par(n: int) -> bool => n % 2 == 0
+act es_impar(n: int) -> bool => n % 2 != 0
+
+act clamp(valor, minimo, maximo) {
+    when valor < minimo => give minimo
+    when valor > maximo => give maximo
+    give valor
+}
+
+act lerp(a: float, b: float, t: float) -> float => a + (b - a) * t
+
+act factorial(n: int) -> int {
+    when n <= 1 => give 1
+    give n * factorial(n - 1)
+}
+
+act promedio(lista) {
+    def total = len(lista)
+    when total == 0 => give 0.0
+    give float(sum(lista)) / float(total)
+}
+
+act grados_a_rad(grados: float) -> float => grados * math.pi / 180.0
+act rad_a_grados(rad: float) -> float => rad * 180.0 / math.pi

@@ -1,0 +1,40 @@
+###
+  ia_entrenamiento.urx — Machine Learning e IA 100% en Umbrix (.urx) + PyTorch Bridge
+  Entrena un modelo lineal para aprender la relación y = 2x + 1 usando descenso de gradiente puro!
+###
+
+usar "std/tensor"
+usar "std/pytorch"
+usar "std/result"
+
+decir "=== Entrenamiento de Machine Learning en puro Umbrix (.urx) ==="
+
+fijo xs = [1.0, 2.0, 3.0, 4.0, 5.0]
+fijo ys = [3.0, 5.0, 7.0, 9.0, 11.0]
+
+fijo inicio = time.now()
+fijo red = entrenar_lineal(xs, ys, 0.05, 400)
+fijo tiempo_ms = time.now() - inicio
+
+fijo pred_10 = predecir_lineal(red, 10.0)
+decir "Modelo aprendido en {tiempo_ms} ms:"
+decir "  w = {red.w} (objetivo: 2.0)"
+decir "  b = {red.b} (objetivo: 1.0)"
+decir "  Predicción para x = 10 => y = {pred_10} (objetivo: 21.0)"
+
+# Activaciones y álgebra lineal
+decir "Producto punto [1,2,3]·[4,5,6] = {dot([1, 2, 3], [4, 5, 6])}"
+decir "ReLU(-3.5) = {relu(-3.5)} | Sigmoid(0.0) = {sigmoid(0.0)}"
+
+# Manejo de errores seguro estilo Rust Result<T, E>
+accion dividir_seguro(a: float, b: float) {
+    si b == 0.0 => dar err("División por cero prohibida")
+    dar ok(a / b)
+}
+
+fijo r1 = dividir_seguro(10.0, 2.0)
+fijo r2 = dividir_seguro(10.0, 0.0)
+decir "Result ok: {obtener_o(r1, 0.0)} | Result err seguro: {obtener_o(r2, -1.0)} ({r2.error})"
+
+# Estado de PyTorch / GPU
+decir "PyTorch Bridge => {torch_info()}"

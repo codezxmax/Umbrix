@@ -1,0 +1,48 @@
+###
+  std/selfhost.urx — Primer paso hacia Umbrix Self-Hosted (escrito 100% en .urx!)
+  Analizador léxico y métricas de código fuente Umbrix escrito en el propio lenguaje Umbrix.
+###
+
+usar "std/text"
+
+fijo __UMBRIX_KEYWORDS = [
+    "def", "fijo", "var", "dato", "act", "accion", "give", "dar",
+    "say", "decir", "when", "si", "else", "sino", "loop", "bucle",
+    "in", "en", "while", "mientras", "stop", "parar", "skip", "seguir",
+    "use", "usar", "shape", "estructura", "match", "segun", "spawn", "paralelo",
+    "or", "si_falla", "bridge", "puente"
+]
+
+accion selfhost_es_keyword(palabra: text) -> bool => contains(__UMBRIX_KEYWORDS, palabra)
+
+accion selfhost_analizar_codigo(codigo: text) {
+    fijo ls = lineas(codigo)
+    dato total_lineas = len(ls)
+    dato comentarios = 0
+    dato acciones = 0
+    dato keywords_encontradas = 0
+
+    bucle l en ls {
+        fijo t = trim(l)
+        si starts_with(t, "#") {
+            comentarios = comentarios + 1
+            seguir
+        }
+        si starts_with(t, "act ") || starts_with(t, "accion ") {
+            acciones = acciones + 1
+        }
+        fijo pals = palabras(replace(replace(t, "(", " "), ")", " "))
+        bucle p en pals {
+            si selfhost_es_keyword(p) {
+                keywords_encontradas = keywords_encontradas + 1
+            }
+        }
+    }
+
+    dar {
+        lineas: total_lineas,
+        comentarios: comentarios,
+        acciones: acciones,
+        keywords: keywords_encontradas
+    }
+}

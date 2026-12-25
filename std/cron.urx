@@ -1,0 +1,14 @@
+###
+  std/cron.urx — Programador de Tareas Periódicas en puro Umbrix (.urx)
+###
+
+accion cron_cada(intervalo_ms: int, repeticiones: int, tarea) {
+    dato i = 1
+    bucle while i <= repeticiones {
+        tarea(i)
+        si i < repeticiones {
+            time.sleep(intervalo_ms)
+        }
+        i = i + 1
+    }
+}

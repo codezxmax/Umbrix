@@ -1,0 +1,9 @@
+[package]
+name = "umbrix-eval"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+umbrix-ast = { path = "../umbrix-ast" }
+umbrix-lexer = { path = "../umbrix-lexer" }
+umbrix-parser = { path = "../umbrix-parser" }

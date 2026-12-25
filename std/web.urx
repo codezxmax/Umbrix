@@ -1,0 +1,22 @@
+###
+  std/web.urx — Helpers web escritos 100% en Umbrix (.urx)
+###
+
+act ok_json(datos) => web.json({
+    ok: true,
+    data: datos
+})
+
+act error_json(mensaje: text) => web.json({
+    ok: false,
+    error: mensaje
+})
+
+act pagina_html(titulo: text, contenido: text) {
+    def doc = "<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"UTF-8\"><title>"
+        + titulo
+        + "</title><style>body{font-family:system-ui;background:#0b0f19;color:#e6edf7;padding:32px;}</style></head><body>"
+        + contenido
+        + "</body></html>"
+    give web.html(doc)
+}

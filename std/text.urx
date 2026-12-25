@@ -1,0 +1,34 @@
+###
+  std/text.urx — Utilidades de texto escritas 100% en Umbrix (.urx)
+###
+
+act es_vacio(s: text) -> bool => len(trim(s)) == 0
+
+act palabras(s: text) => trim(s) |> split(" ") |> filter(\p => len(p) > 0)
+
+act lineas(s: text) => split(s, "\n")
+
+act repetir(s: text, veces: int) -> text {
+    var out = ""
+    loop veces {
+        out = out + s
+    }
+    give out
+}
+
+act envolver(s: text, izq: text, der: text) -> text => izq + s + der
+
+act slugify(titulo: text) -> text {
+    def limpio = titulo
+        |> trim
+        |> lower
+        |> replace(" ", "-")
+        |> replace("_", "-")
+        |> replace("á", "a")
+        |> replace("é", "e")
+        |> replace("í", "i")
+        |> replace("ó", "o")
+        |> replace("ú", "u")
+        |> replace("ñ", "n")
+    give limpio
+}

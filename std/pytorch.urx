@@ -1,0 +1,23 @@
+###
+  std/pytorch.urx — Compatibilidad directa con PyTorch / NumPy / GPU desde Umbrix (.urx)
+###
+
+use "std/interop"
+
+act torch_info() -> text {
+    def code = "import torch; print('PyTorch ' + torch.__version__ + ' | CUDA GPU: ' + str(torch.cuda.is_available()))"
+    def res = py_run(code)
+    when contains(res, "Error") || contains(res, "No module") =>
+        give "PyTorch no instalado (instala con: pip install torch) — puedes usar std/tensor.urx nativo!"
+    give res
+}
+
+act torch_matmul_demo() -> text {
+    def code = "import torch; a=torch.tensor([[1.,2.],[3.,4.]]); b=torch.tensor([[5.,6.],[7.,8.]]); print((a@b).tolist())"
+    give py_run(code)
+}
+
+act torch_entrenar_mlp(epocas: int) -> text {
+    def code = "import torch, torch.nn as nn; x=torch.tensor([[1.],[2.],[3.],[4.]]); y=2*x+1; m=nn.Linear(1,1); opt=torch.optim.SGD(m.parameters(),lr=0.05); loss_fn=nn.MSELoss()\nfor _ in range(" + text(epocas) + "): opt.zero_grad(); loss=loss_fn(m(x),y); loss.backward(); opt.step()\nprint('PyTorch w=' + str(round(m.weight.item(),3)) + ', b=' + str(round(m.bias.item(),3)) + ', loss=' + str(round(loss.item(),6)))"
+    give py_run(code)
+}

@@ -1,0 +1,14 @@
+###
+  std/email.urx — Envío de correos SMTP desde Umbrix (.urx)
+###
+
+usar "std/interop"
+
+accion email_enviar_smtp(host: text, puerto: int, usuario: text, clave: text, destino: text, asunto: text, cuerpo: text) -> text {
+    fijo payload = replace(json.stringify({
+        host: host, puerto: puerto, usuario: usuario, clave: clave,
+        destino: destino, asunto: asunto, cuerpo: cuerpo
+    }), "'", "\\'")
+    fijo script = "import json, smtplib; from email.message import EmailMessage; d = json.loads('" + payload + "'); m = EmailMessage(); m['Subject']=d['asunto']; m['From']=d['usuario']; m['To']=d['destino']; m.set_content(d['cuerpo']); s=smtplib.SMTP_SSL(d['host'], d['puerto']); s.login(d['usuario'], d['clave']); s.send_message(m); s.quit(); print('OK')"
+    dar py_run(script)
+}

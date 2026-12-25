@@ -1,0 +1,33 @@
+###
+  std/auth.urx — Gestión simple de usuarios y sesiones escrita 100% en Umbrix (.urx)
+###
+
+use "std/db"
+
+act auth_hash_simple(clave: text) -> text {
+    def rev = reverse(clave)
+    give "ux$" + text(len(clave)) + "$" + rev
+}
+
+act auth_registrar(ruta_db: text, usuario: text, clave: text) {
+    var db = db_abrir(ruta_db)
+    def existentes = db_buscar(db, "usuario", usuario)
+    when len(existentes) > 0 => give { ok: false, error: "El usuario ya existe" }
+    db = db_insertar(db, {
+        usuario: usuario,
+        hash: auth_hash_simple(clave),
+        creado: time.now()
+    })
+    give { ok: true, usuario: usuario }
+}
+
+act auth_login(ruta_db: text, usuario: text, clave: text) {
+    def db = db_abrir(ruta_db)
+    def objetivo = auth_hash_simple(clave)
+    def match_user = filter(db.registros, \u => u.usuario == usuario && u.hash == objetivo)
+    when len(match_user) > 0 {
+        def token = "ux_tok_{usuario}_{time.now()}"
+        give { ok: true, usuario: usuario, token: token }
+    }
+    give { ok: false, error: "Credenciales inválidas" }
+}

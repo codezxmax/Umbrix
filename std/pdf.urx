@@ -1,0 +1,22 @@
+###
+  std/pdf.urx — Utilidades de PDF en puro Umbrix (.urx) vía std/interop.urx
+  Inspirado en Stirling-PDF: extrae texto, cuenta páginas y une PDFs (requiere pypdf en Python).
+###
+
+use "std/interop"
+
+act pdf_info(ruta: text) -> text {
+    def script = "import pypdf; r = pypdf.PdfReader(r'" + ruta + "'); print(f'Paginas: {len(r.pages)}')"
+    give py_run(script)
+}
+
+act pdf_extraer_texto(ruta: text) -> text {
+    def script = "import pypdf; r = pypdf.PdfReader(r'" + ruta + "'); print('\\n'.join((p.extract_text() or '') for p in r.pages))"
+    give py_run(script)
+}
+
+act pdf_unir(rutas, salida: text) -> text {
+    def lista_json = json.stringify(rutas)
+    def script = "import json, pypdf; w = pypdf.PdfWriter(); [w.append(p) for p in json.loads(r'" + lista_json + "')]; w.write(r'" + salida + "'); print('OK: PDF generado')"
+    give py_run(script)
+}

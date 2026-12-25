@@ -1,0 +1,23 @@
+###
+  std/site.urx — Generador de Sitios Web Estáticos escrito 100% en Umbrix (.urx)
+  Exporta sitios completos HTML + CSS listos para desplegar en Vercel, Netlify o Cloudflare.
+###
+
+use "std/ui"
+
+act site_exportar(carpeta_salida: text, nombre_sitio: text, paginas) {
+    fs.mkdir(carpeta_salida)
+    var generados = []
+    loop pag in paginas {
+        def archivo = path.join(carpeta_salida, pag.archivo)
+        def html = ui_pagina(
+            "{pag.titulo} · {nombre_sitio}",
+            ui_navbar(nombre_sitio, pag.subtitulo or "Generado con Umbrix (.urx)", ui_badge("Umbrix Site"))
+            + pag.contenido,
+            pag.script or ""
+        )
+        fs.write(archivo, html)
+        push(generados, archivo)
+    }
+    give generados
+}

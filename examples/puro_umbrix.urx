@@ -1,0 +1,42 @@
+###
+  Demostración 100% en Umbrix (.urx) usando la librería estándar escrita en .urx!
+###
+
+use "std/math"
+use "std/collections"
+use "std/text"
+use "std/db"
+
+say "=== Umbrix Stdlib 100% en .urx ==="
+
+# 1. std/math.urx
+say "factorial(6) = {factorial(6)}"
+say "clamp(150, 0, 100) = {clamp(150, 0, 100)}"
+say "promedio([10, 20, 30, 40]) = {promedio([10, 20, 30, 40])}"
+
+# 2. std/collections.urx + pipelines
+def pares = [1, 2, 3, 4, 5, 6, 7, 8]
+    |> filter(es_par)
+    |> tomar(3)
+say "Primeros 3 pares: {pares}"
+say "¿Todos son pares?: {todos(pares, es_par)}"
+
+# 3. std/text.urx
+def slug = "Contraloría General de la República" |> slugify
+say "Slug generado: {slug}"
+def dec = "Umbrix" |> envolver("<< ", " >>")
+say "Decorado: {dec}"
+
+# 4. std/db.urx (Base de datos documental en puro .urx!)
+def db_path = "examples/.docs_demo.json"
+var db = db_abrir(db_path)
+db = db_insertar(db, { id: 1, titulo: "Informe Anual 2026", etiqueta: "finanzas" })
+db = db_insertar(db, { id: 2, titulo: "Manual de Umbrix", etiqueta: "tecnologia" })
+db = db_insertar(db, { id: 3, titulo: "Resolución Contraloría", etiqueta: "legal" })
+
+def encontrados = db_buscar(db, "titulo", "umbrix")
+say "Documentos totales: {db_contar(db)}"
+say "Búsqueda 'umbrix': {json.stringify(encontrados)}"
+
+# Limpieza del archivo temporal
+fs.remove(db_path)

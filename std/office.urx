@@ -1,0 +1,52 @@
+###
+  std/office.urx — Documentos y Hojas de Cálculo estilo LibreOffice en puro Umbrix (.urx)
+###
+
+usar "std/csv"
+
+# --- Documentos de texto estructurados ---
+accion doc_crear(titulo: text) => { titulo: titulo, secciones: [] }
+
+accion doc_agregar_seccion(doc, subtitulo: text, parrafo: text) {
+    push(doc.secciones, { subtitulo: subtitulo, parrafo: parrafo })
+    dar doc
+}
+
+accion doc_a_markdown(doc) -> text {
+    dato out = "# {doc.titulo}\n\n"
+    bucle sec en doc.secciones {
+        out = out + "## {sec.subtitulo}\n{sec.parrafo}\n\n"
+    }
+    dar out
+}
+
+accion doc_a_html(doc) -> text {
+    dato body = "<h1>{doc.titulo}</h1>"
+    bucle sec en doc.secciones {
+        body = body + "<h2>{sec.subtitulo}</h2><p>{sec.parrafo}</p>"
+    }
+    dar "<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"UTF-8\"><title>{doc.titulo}</title><style>body\{font-family:Georgia,serif;max-width:800px;margin:40px auto;line-height:1.7;color:#111;\}</style></head><body>{body}</body></html>"
+}
+
+# --- Hojas de cálculo ---
+accion hoja_crear(nombre: text, columnas) => { nombre: nombre, columnas: columnas, filas: [] }
+
+accion hoja_agregar_fila(hoja, fila) {
+    push(hoja.filas, fila)
+    dar hoja
+}
+
+accion hoja_sumar_columna(hoja, col: text) -> float {
+    dato total = 0.0
+    bucle fila en hoja.filas {
+        fijo val = float(fila[col] si_falla 0.0) si_falla 0.0
+        total = total + val
+    }
+    dar total
+}
+
+accion hoja_exportar_csv(hoja, ruta: text) -> text {
+    fijo raw = csv_stringify(hoja.columnas, hoja.filas)
+    fs.write(ruta, raw)
+    dar ruta
+}

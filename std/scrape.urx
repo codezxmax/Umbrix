@@ -1,0 +1,29 @@
+###
+  std/scrape.urx — Web Scraping y Extracción de HTML real desde Umbrix (.urx)
+###
+
+usar "std/regex"
+
+accion scrape_titulo(html: text) -> text {
+    fijo matches = regex_buscar_todos("<title[^>]*>(.*?)</title>", html)
+    si len(matches) > 0 => dar trim(matches[0])
+    dar ""
+}
+
+accion scrape_enlaces(html: text) =>
+    regex_buscar_todos("href=\"([^\"]+)\"", html)
+
+accion scrape_texto_limpio(html: text) -> text {
+    fijo sin_tags = regex_reemplazar("<[^>]+>", " ", html)
+    dar trim(regex_reemplazar("\\s+", " ", sin_tags))
+}
+
+accion scrape_url(url: text) {
+    fijo html = http.get(url) si_falla ""
+    dar {
+        url: url,
+        titulo: scrape_titulo(html),
+        enlaces: scrape_enlaces(html),
+        texto: scrape_texto_limpio(html)
+    }
+}

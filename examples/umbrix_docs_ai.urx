@@ -1,0 +1,89 @@
+###
+  Umbrix Docs AI — Gestor Documental Inteligente de Escritorio (100% en .urx)
+  Combina:
+   - Base de datos SQLite real (std/sql.urx)
+   - Búsqueda Semántica RAG (std/embeddings.urx)
+   - Gráficos SVG en tiempo real (std/charts.urx)
+   - Exportación a Excel/CSV y Reportes HTML (std/excel.urx, std/office.urx)
+   - Interfaz moderna en ventana nativa (std/ui.urx + std/desktop.urx)
+
+  Ejecuta: umbrix run examples/umbrix_docs_ai.urx
+###
+
+usar "std/ui"
+usar "std/desktop"
+usar "std/sql"
+usar "std/embeddings"
+usar "std/charts"
+usar "std/excel"
+usar "std/office"
+usar "std/datetime"
+
+fijo DB = "umbrix_docs_ai.sqlite"
+
+# Inicializar tabla SQLite y datos semilla si está vacía
+sql_exec(DB, "CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, titulo TEXT, categoria TEXT, texto TEXT, fecha TEXT);")
+si len(sql_query(DB, "SELECT id FROM docs")) == 0 {
+    sql_exec(DB, "INSERT INTO docs (titulo, categoria, texto, fecha) VALUES ('Manual de Umbrix', 'Tecnologia', 'Umbrix es un lenguaje rapido compilado en Rust para escritorio web e IA', '2026-12-24');")
+    sql_exec(DB, "INSERT INTO docs (titulo, categoria, texto, fecha) VALUES ('Informe Financiero 2026', 'Finanzas', 'Presupuesto anual auditoria gastos ingresos y balance general', '2026-12-24');")
+    sql_exec(DB, "INSERT INTO docs (titulo, categoria, texto, fecha) VALUES ('Resolucion Contraloria', 'Legal', 'Normativa publica transparencia fiscalizacion y resoluciones administrativas', '2026-12-24');")
+}
+
+accion vista_inicio(req) {
+    fijo todos = sql_query(DB, "SELECT * FROM docs ORDER BY id DESC")
+    fijo n_tec = len(filter(todos, \d => d.categoria == "Tecnologia"))
+    fijo n_fin = len(filter(todos, \d => d.categoria == "Finanzas"))
+    fijo n_leg = len(filter(todos, \d => d.categoria == "Legal"))
+
+    fijo nav = ui_navbar("Umbrix Docs AI", "SQLite + Búsqueda Semántica RAG + Reportes (100% .urx)", ui_badge("Hoy: {fecha_hoy()}"))
+    fijo grafico = chart_barras("Documentos por Categoría", ["Tecnología", "Finanzas", "Legal"], [n_tec, n_fin, n_leg])
+
+    fijo form_nuevo = ui_card(
+        "Agregar Documento a SQLite",
+        "<input id=\"d-tit\" placeholder=\"Título del documento\">"
+        + "<select id=\"d-cat\"><option>Tecnologia</option><option>Finanzas</option><option>Legal</option></select>"
+        + "<textarea id=\"d-txt\" rows=\"3\" placeholder=\"Contenido o resumen del documento...\"></textarea>"
+        + ui_btn("Guardar en SQLite", "guardarDoc()")
+        + " " + ui_btn_ghost("Exportar Excel/CSV", "exportarExcel()")
+    )
+
+    fijo panel_rag = ui_card(
+        "Búsqueda Semántica RAG (std/embeddings.urx)",
+        "<div style=\"display:flex;gap:8px;margin-bottom:10px;\"><input id=\"rag-q\" placeholder=\"Pregunta por significado (ej: lenguaje rapido para IA)...\" style=\"margin:0;\">"
+        + ui_btn("Buscar RAG", "buscarRag()") + "</div>"
+        + "<pre id=\"rag-out\">Escribe una consulta semántica arriba...</pre>"
+    )
+
+    fijo js = "async function guardarDoc()\{const titulo=document.getElementById('d-tit').value;const categoria=document.getElementById('d-cat').value;const texto=document.getElementById('d-txt').value;await fetch('/api/add',\{method:'POST',body:JSON.stringify(\{titulo,categoria,texto\})\});location.reload();\}async function buscarRag()\{const q=document.getElementById('rag-q').value;const r=await fetch('/api/rag?q='+encodeURIComponent(q));const d=await r.json();document.getElementById('rag-out').textContent=d.hits.length?d.hits.map(h=>'[score '+h.score.toFixed(2)+'] '+h.titulo+'\\n  '+h.texto).join('\\n\\n'):'Sin coincidencias relevantes.';\}async function exportarExcel()\{const r=await fetch('/api/export');const d=await r.json();alert('Exportado: '+d.resultado);\}"
+
+    dar web.html(ui_pagina("Umbrix Docs AI (.urx)", nav + ui_grid(2, grafico + form_nuevo) + panel_rag, js))
+}
+
+accion api_add(req) {
+    fijo { titulo, categoria, texto } = json.parse(req.body) ?? { titulo: "Sin título", categoria: "Tecnologia", texto: "" }
+    fijo t = replace(text(titulo), "'", "")
+    fijo c = replace(text(categoria), "'", "")
+    fijo x = replace(text(texto), "'", "")
+    sql_exec(DB, "INSERT INTO docs (titulo, categoria, texto, fecha) VALUES ('{t}', '{c}', '{x}', '{fecha_hoy()}');")
+    dar web.json({ ok: true })
+}
+
+accion api_rag(req) {
+    fijo q = req.query["q"] ?? ""
+    fijo todos = sql_query(DB, "SELECT titulo, texto FROM docs")
+    fijo hits = rag_buscar(todos, q, 0.15)
+    dar web.json({ hits: hits })
+}
+
+accion api_export(req) {
+    fijo todos = sql_query(DB, "SELECT id, titulo, categoria, fecha FROM docs")
+    fijo res = excel_exportar(["id", "titulo", "categoria", "fecha"], todos, "reporte_documentos.xlsx")
+    dar web.json({ resultado: res })
+}
+
+desktop_app("Umbrix Docs AI", 8098, 1180, 780, {
+    "GET /": vista_inicio,
+    "POST /api/add": api_add,
+    "GET /api/rag": api_rag,
+    "GET /api/export": api_export
+})

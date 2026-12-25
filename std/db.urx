@@ -1,0 +1,33 @@
+###
+  std/db.urx — Base de datos documental persistente escrita 100% en Umbrix (.urx)
+  Ideal para apps estilo Paperless-ngx, gestores de notas y APIs rápidas.
+###
+
+act db_abrir(ruta: text) {
+    when fs.exists(ruta) {
+        def contenido = fs.read(ruta) or "[]"
+        def registros = json.parse(contenido) or []
+        give { ruta: ruta, registros: registros }
+    }
+    give { ruta: ruta, registros: [] }
+}
+
+act db_guardar(db) {
+    def raw = json.stringify(db.registros)
+    fs.write(db.ruta, raw)
+    give db
+}
+
+act db_insertar(db, documento) {
+    push(db.registros, documento)
+    give db_guardar(db)
+}
+
+act db_todos(db) => db.registros
+
+act db_buscar(db, campo: text, consulta: text) {
+    def q = lower(consulta)
+    give filter(db.registros, \doc => contains(lower(text(doc[campo] or "")), q))
+}
+
+act db_contar(db) => len(db.registros)

@@ -1,0 +1,4 @@
+# Servidor Web en 4 líneas de Umbrix (.urx)!
+# Ejecútalo con: umbrix run examples/servidor_web.urx
+# Luego abre http://127.0.0.1:8080/hola en tu navegador.
+http.serve(8080, \req => "Hola desde Umbrix v0.2! Método: {req.method}, Ruta: {req.path}")

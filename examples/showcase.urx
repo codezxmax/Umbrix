@@ -1,0 +1,50 @@
+###
+  Showcase completo de Umbrix v0.1 (.urx)
+  Demuestra: def/var, act =>, interpolación, lambdas, pipelines |>,
+  comodín _, rescate or, shape, match, loop y bridge!
+###
+
+# 1. Interpolación y acciones de una línea
+def lenguaje = "Umbrix"
+act restar(a: int, b: int) -> int => a - b
+say "=== Bienvenido a {lenguaje} v0.1 ==="
+
+# 2. Pipelines nativos con lambdas y comodín _
+def total = [1, 2, 3, 4, 5]
+    |> map(\x => x * 10)
+    |> filter(\x => x > 20)
+    |> sum
+
+say "Total del pipeline: {total}"
+say "Con comodín (_): {10 |> restar(100, _)}"
+
+# 3. Rescate de errores en una sola línea con 'or'
+def edad = int("no_es_numero") or 18
+def seguro = (100 / 0) or -1
+say "Rescate con 'or': edad={edad}, division={seguro}"
+
+# 4. Modelos con 'shape' y 'match'
+shape Jugador {
+    nombre: text,
+    puntos: int
+}
+
+var j = Jugador { nombre: "Nova", puntos: 100 }
+say "Jugador creado: {j.nombre} ({j.puntos} pts)"
+
+match j.puntos {
+    0 => say "Rango: Novato"
+    100 => say "Rango: Leyenda de {lenguaje}!"
+    _ => say "Rango: Activo ({j.puntos} pts)"
+}
+
+# 5. Bucle expresivo
+loop 3 {
+    say "Umbrix listo!"
+}
+
+# 6. Bridge real con rescate automático si Python/Node no están instalados
+def desde_py = (bridge python "print(21 * 2)") or "Python no disponible"
+def desde_js = (bridge js "console.log('Hola desde Node.js')") or "Node.js no disponible"
+say "Bridge Python => {desde_py}"
+say "Bridge JS     => {desde_js}"

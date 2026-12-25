@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/umbrix-ast",
+    "crates/umbrix-lexer",
+    "crates/umbrix-parser",
+    "crates/umbrix-typecheck",
+    "crates/umbrix-eval",
+    "crates/umbrix-vm",
+    "crates/umbrix-ffi",
+    "crates/umbrix-cli",
+]
+
+[workspace.package]
+version = "0.4.0"
+edition = "2021"
+authors = ["Umbrix Contributors"]
+description = "Umbrix (.urx) — A modern, expressive, pipeline-first programming language built from scratch in Rust"
+license = "MIT"

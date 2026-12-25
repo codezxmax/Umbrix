@@ -1,0 +1,25 @@
+###
+  std/validate.urx — Validador declarativo de datos (estilo Zod / Pydantic) en puro Umbrix (.urx)
+###
+
+accion es_email(s: text) -> bool =>
+    contains(s, "@") && contains(s, ".") && len(trim(s)) >= 5
+
+accion es_url(s: text) -> bool =>
+    starts_with(s, "http://") || starts_with(s, "https://")
+
+accion tiene_minimo(s: text, minimo: int) -> bool => len(trim(s)) >= minimo
+
+accion en_rango(valor: float, min: float, max: float) -> bool =>
+    valor >= min && valor <= max
+
+accion validar_requeridos(datos, campos) {
+    dato errores = []
+    bucle campo en campos {
+        fijo val = trim(text(datos[campo] si_falla ""))
+        si len(val) == 0 {
+            push(errores, "El campo '{campo}' es obligatorio")
+        }
+    }
+    dar { ok: len(errores) == 0, errores: errores }
+}

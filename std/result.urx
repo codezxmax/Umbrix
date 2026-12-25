@@ -1,0 +1,19 @@
+###
+  std/result.urx — Manejo de errores explícito estilo Result<T, E> de Rust en puro .urx
+###
+
+act ok(valor) => { ok: true, valor: valor, error: "" }
+act err(mensaje: text) => { ok: false, valor: 0, error: mensaje }
+
+act es_ok(res) -> bool => res.ok == true
+act es_err(res) -> bool => res.ok == false
+
+act obtener_o(res, defecto) {
+    when res.ok => give res.valor
+    give defecto
+}
+
+act map_ok(res, transformacion) {
+    when res.ok => give ok(transformacion(res.valor))
+    give res
+}

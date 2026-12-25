@@ -1,0 +1,34 @@
+###
+  std/session.urx — Sesiones Web Persistentes y Tokens CSRF (estilo PHP/Laravel) en puro .urx
+###
+
+usar "std/db"
+usar "std/crypto"
+
+accion csrf_nuevo() -> text => sha256(uuid_nuevo() + text(time.now()))
+
+accion session_crear(ruta_db: text, usuario: text, rol: text) {
+    dato db = db_abrir(ruta_db)
+    fijo token = "uxs_" + uuid_nuevo()
+    db = db_insertar(db, {
+        token: token,
+        usuario: usuario,
+        rol: rol,
+        creado: time.now()
+    })
+    dar { ok: true, token: token, usuario: usuario, rol: rol }
+}
+
+accion session_leer(ruta_db: text, token: text) {
+    fijo db = db_abrir(ruta_db)
+    fijo encontradas = filter(db.registros, \s => s.token == token)
+    si len(encontradas) > 0 => dar { ok: true, sesion: encontradas[0] }
+    dar { ok: false, error: "Sesión no válida o expirada" }
+}
+
+accion session_destruir(ruta_db: text, token: text) {
+    dato db = db_abrir(ruta_db)
+    db.registros = filter(db.registros, \s => s.token != token)
+    db_guardar(db)
+    dar true
+}

@@ -1,0 +1,35 @@
+###
+  std/forms.urx — Constructor Visual de Formularios estilo VB6 en puro Umbrix (.urx)
+  Crea apps de escritorio y formularios interactivos en pocas líneas de código.
+###
+
+usar "std/ui"
+
+accion form_texto(id: text, etiqueta: text, placeholder: text) -> text =>
+    "<label style=\"display:block;font-size:13px;color:var(--muted);margin-bottom:4px;\">{etiqueta}</label><input id=\"{id}\" name=\"{id}\" placeholder=\"{placeholder}\">"
+
+accion form_numero(id: text, etiqueta: text, valor: int) -> text =>
+    "<label style=\"display:block;font-size:13px;color:var(--muted);margin-bottom:4px;\">{etiqueta}</label><input type=\"number\" id=\"{id}\" name=\"{id}\" value=\"{valor}\">"
+
+accion form_area(id: text, etiqueta: text, filas: int) -> text =>
+    "<label style=\"display:block;font-size:13px;color:var(--muted);margin-bottom:4px;\">{etiqueta}</label><textarea id=\"{id}\" name=\"{id}\" rows=\"{filas}\"></textarea>"
+
+accion form_select(id: text, etiqueta: text, opciones) -> text {
+    dato opts = ""
+    bucle op en opciones {
+        opts = opts + "<option value=\"{op}\">{op}</option>"
+    }
+    dar "<label style=\"display:block;font-size:13px;color:var(--muted);margin-bottom:4px;\">{etiqueta}</label><select id=\"{id}\" name=\"{id}\">{opts}</select>"
+}
+
+accion form_ventana(titulo: text, campos_html: text, texto_boton: text, ruta_envio: text) -> text {
+    fijo cuerpo = ui_navbar(titulo, "Formulario Visual Umbrix (estilo VB6)", ui_badge("std/forms.urx"))
+        + ui_card(
+            titulo,
+            "<form id=\"ux-form\" onsubmit=\"enviarForm(event)\">{campos_html}"
+            + "<div style=\"margin-top:12px;\"><button class=\"ux-btn\" type=\"submit\">{texto_boton}</button></div></form>"
+            + "<pre id=\"ux-form-res\" style=\"margin-top:14px;\">Listo para enviar...</pre>"
+        )
+    fijo js = "async function enviarForm(e)\{e.preventDefault();const fd=new FormData(e.target);const obj=Object.fromEntries(fd.entries());const r=await fetch('" + ruta_envio + "',\{method:'POST',body:JSON.stringify(obj)\});document.getElementById('ux-form-res').textContent=await r.text();\}"
+    dar ui_pagina(titulo, cuerpo, js)
+}

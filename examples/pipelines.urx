@@ -1,0 +1,15 @@
+# Pipelines nativos en Umbrix (.urx)
+act doble(x: int) -> int => x * 2
+act sumar(a: int, b: int) -> int => a + b
+act es_mayor_que_cinco(x: int) -> bool => x > 5
+
+# Flujo directo con |>
+4 |> doble |> sumar(2) |> say
+
+# Procesamiento de listas con pipelines
+def numeros = [1, 2, 3, 4, 5]
+
+numeros
+    |> map(doble)
+    |> filter(es_mayor_que_cinco)
+    |> say

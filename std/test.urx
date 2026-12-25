@@ -1,0 +1,33 @@
+###
+  std/test.urx — Framework oficial de pruebas unitarias escrito 100% en Umbrix (.urx)
+###
+
+var __umbrix_tests_ok = 0
+var __umbrix_tests_fail = 0
+
+act test_igual(nombre: text, actual, esperado) {
+    when actual == esperado {
+        __umbrix_tests_ok = __umbrix_tests_ok + 1
+        say "  [OK] {nombre}"
+    } else {
+        __umbrix_tests_fail = __umbrix_tests_fail + 1
+        say "  [FAIL] {nombre} => esperado: '{esperado}', obtenido: '{actual}'"
+    }
+}
+
+act test_verdad(nombre: text, condicion: bool) {
+    test_igual(nombre, condicion, true)
+}
+
+act test_contiene(nombre: text, texto: text, sub: text) {
+    test_verdad(nombre, contains(texto, sub))
+}
+
+act test_resumen() {
+    def total = __umbrix_tests_ok + __umbrix_tests_fail
+    say "----------------------------------------"
+    say "Resumen Umbrix Test (.urx): {__umbrix_tests_ok}/{total} pasaron, {__umbrix_tests_fail} fallaron."
+    when __umbrix_tests_fail == 0 {
+        say "ESTADO: TODOS LOS TESTS PASARON!"
+    }
+}

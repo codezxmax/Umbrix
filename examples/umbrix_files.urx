@@ -1,0 +1,39 @@
+###
+  UmbrixFiles — Explorador de archivos web moderno (inspirado en RustyFiles)
+  Escrito 100% en Umbrix v0.3 (.urx)
+  Ejecuta: umbrix run examples/umbrix_files.urx
+  Abre en tu navegador: http://127.0.0.1:8090
+###
+
+act listar_directorio(req) {
+    def dir = req.query["dir"] or "."
+    def items = fs.list(dir) or []
+    def parent = path.parent(dir)
+    give web.json({
+        dir: dir,
+        parent: parent,
+        total: len(items),
+        items: items
+    })
+}
+
+act leer_archivo(req) {
+    def ruta = req.query["path"] or ""
+    when ruta == "" => give web.status(400, "Falta parámetro ?path=")
+    def contenido = fs.read(ruta) or "[Archivo binario o demasiado grande]"
+    def info = fs.stat(ruta)
+    give web.json({
+        path: ruta,
+        name: info.name,
+        size: info.size,
+        content: contenido
+    })
+}
+
+say "Iniciando UmbrixFiles (.urx) en http://127.0.0.1:8090 ..."
+
+web.serve(8090, {
+    "GET /": \req => web.file("examples/umbrix_files.html"),
+    "GET /api/files": listar_directorio,
+    "GET /api/read": leer_archivo
+})

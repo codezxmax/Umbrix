@@ -1,0 +1,34 @@
+###
+  std/ai.urx — Cliente de IA escrito 100% en Umbrix (.urx)
+  Compatible con Ollama local y endpoints REST compatibles con OpenAI.
+###
+
+act ai_ollama(modelo: text, prompt: text) -> text {
+    def payload = json.stringify({
+        model: modelo,
+        prompt: prompt,
+        stream: false
+    })
+    def raw = http.post("http://127.0.0.1:11434/api/generate", payload) or ""
+    when len(raw) == 0 => give "[Ollama no disponible en 127.0.0.1:11434]"
+    def parsed = json.parse(raw) or { response: raw }
+    give text(parsed.response or raw)
+}
+
+act ai_chat_payload(modelo: text, sistema: text, usuario: text) -> text {
+    give json.stringify({
+        model: modelo,
+        messages: [
+            { role: "system", content: sistema },
+            { role: "user", content: usuario }
+        ]
+    })
+}
+
+act ai_openai_chat(endpoint: text, api_key: text, modelo: text, prompt: text) -> text {
+    def body = ai_chat_payload(modelo, "Eres un asistente experto en Umbrix.", prompt)
+    def headers = { Authorization: "Bearer " + api_key }
+    def raw = http.post(endpoint, body, headers) or ""
+    when len(raw) == 0 => give "[No se pudo conectar al endpoint de IA]"
+    give raw
+}

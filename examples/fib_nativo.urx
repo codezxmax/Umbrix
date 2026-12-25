@@ -1,0 +1,8 @@
+# Ejemplo listo para VM de Bytecode (`umbrix vm`) y compilación nativa (`umbrix build`)
+act fib(n: int) -> int {
+    when n <= 1 => give n
+    give fib(n - 1) + fib(n - 2)
+}
+
+def resultado = fib(20)
+say "Umbrix Nativo/VM => fib(20) = {resultado}"

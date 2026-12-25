@@ -1,0 +1,47 @@
+###
+  std/collections.urx — Operaciones funcionales sobre listas en puro Umbrix (.urx)
+###
+
+act primero(lista) => lista[0] or 0
+act ultimo(lista) => lista[len(lista) - 1] or 0
+
+act tomar(lista, n: int) {
+    var out = []
+    var i = 0
+    loop item in lista {
+        when i >= n => stop
+        push(out, item)
+        i = i + 1
+    }
+    give out
+}
+
+act saltar(lista, n: int) {
+    var out = []
+    var i = 0
+    loop item in lista {
+        when i >= n {
+            push(out, item)
+        }
+        i = i + 1
+    }
+    give out
+}
+
+act contar_si(lista, predicado) {
+    def filtrados = filter(lista, predicado)
+    give len(filtrados)
+}
+
+act alguno(lista, predicado) => contar_si(lista, predicado) > 0
+act todos(lista, predicado) => contar_si(lista, predicado) == len(lista)
+
+act aplanar(listas) {
+    var out = []
+    loop sub in listas {
+        loop item in sub {
+            push(out, item)
+        }
+    }
+    give out
+}

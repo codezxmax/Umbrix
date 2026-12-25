@@ -1,0 +1,16 @@
+# Ejemplo de concurrencia ('spawn') y módulo 'time' en Umbrix v0.2
+def inicio = time.now()
+
+spawn {
+    time.sleep(30)
+    say "[Hilo A] Trabajo en paralelo terminado!"
+}
+
+spawn {
+    time.sleep(15)
+    say "[Hilo B] Segundo hilo completado!"
+}
+
+say "[Principal] Lanzados ambos hilos en paralelo"
+def transcurrido = time.now() - inicio
+say "[Principal] Tiempo de lanzamiento: {transcurrido} ms"

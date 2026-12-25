@@ -1,0 +1,57 @@
+{
+  "name": "umbrix-lang",
+  "displayName": "Umbrix (.urx)",
+  "description": "Soporte oficial para Umbrix (.urx): resaltado de sintaxis, botón Ejecutar, diagnósticos en vivo y autocompletado",
+  "version": "0.2.0",
+  "publisher": "umbrix",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": ["Programming Languages"],
+  "activationEvents": [
+    "onLanguage:umbrix"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "umbrix",
+        "aliases": ["Umbrix", "umbrix"],
+        "extensions": [".urx"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "umbrix",
+        "scopeName": "source.umbrix",
+        "path": "./syntaxes/umbrix.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "umbrix.runFile",
+        "title": "Umbrix: Ejecutar archivo (.urx)",
+        "icon": "$(play)"
+      },
+      {
+        "command": "umbrix.buildFile",
+        "title": "Umbrix: Compilar a .exe nativo",
+        "icon": "$(package)"
+      },
+      {
+        "command": "umbrix.formatFile",
+        "title": "Umbrix: Formatear archivo (.urx)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "umbrix.runFile",
+          "when": "editorLangId == umbrix",
+          "group": "navigation"
+        }
+      ]
+    }
+  }
+}

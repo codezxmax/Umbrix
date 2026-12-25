@@ -1,0 +1,13 @@
+[package]
+name = "umbrix-ffi"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+umbrix-lexer = { path = "../umbrix-lexer" }
+umbrix-parser = { path = "../umbrix-parser" }
+umbrix-typecheck = { path = "../umbrix-typecheck" }
+umbrix-eval = { path = "../umbrix-eval" }

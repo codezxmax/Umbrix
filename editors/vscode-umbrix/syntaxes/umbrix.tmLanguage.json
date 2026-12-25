@@ -1,0 +1,86 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Umbrix",
+  "scopeName": "source.umbrix",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#numbers" },
+    { "include": "#operators" },
+    { "include": "#functions" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.umbrix",
+          "begin": "###",
+          "end": "###"
+        },
+        {
+          "name": "comment.line.number-sign.umbrix",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.umbrix",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.umbrix",
+          "match": "\\\\."
+        },
+        {
+          "name": "meta.interpolation.umbrix",
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.umbrix" } },
+          "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.umbrix" } },
+          "patterns": [
+            { "include": "$self" }
+          ]
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.umbrix",
+          "match": "\\b(when|si|else|sino|match|segun|loop|bucle|in|en|while|mientras|stop|parar|skip|seguir|give|dar|or|si_falla|bridge|puente|use|usar|spawn|paralelo)\\b"
+        },
+        {
+          "name": "storage.type.umbrix",
+          "match": "\\b(def|fijo|var|dato|act|accion|shape|estructura)\\b"
+        },
+        {
+          "name": "support.function.builtin.umbrix",
+          "match": "\\b(say|decir|print|map|filter|sum|len|text|int|float|type_of|push|pop|upper|lower|reverse|trim|split|join|replace|contains|starts_with|ends_with|input|math|fs|path|json|http|web|time|os)\\b"
+        },
+        {
+          "name": "constant.language.boolean.umbrix",
+          "match": "\\b(true|verdadero|false|falso)\\b"
+        }
+      ]
+    },
+    "types": {
+      "name": "entity.name.type.umbrix",
+      "match": "\\b(int|float|bool|text|void|any|[A-Z][A-Za-z0-9_]*)\\b"
+    },
+    "numbers": {
+      "name": "constant.numeric.umbrix",
+      "match": "\\b[0-9][0-9_]*(\\.[0-9_]+)?\\b"
+    },
+    "operators": {
+      "name": "keyword.operator.umbrix",
+      "match": "(\\|>|\\|\\||=>|->|\\.\\.|==|!=|<=|>=|&&|[+\\-*/%=<>!\\\\])"
+    },
+    "functions": {
+      "name": "entity.name.function.umbrix",
+      "match": "\\b([a-z_][A-Za-z0-9_]*)(?=\\s*\\()"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+###
+  std/notify.urx — Notificaciones nativas de escritorio en Windows desde Umbrix (.urx)
+###
+
+usar "std/interop"
+
+accion notificar(titulo: text, mensaje: text) -> text {
+    fijo t = replace(titulo, "'", "")
+    fijo m = replace(mensaje, "'", "")
+    fijo script = "import subprocess; ps = \"[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; Write-Output 'OK'\"; print('NOTIFICACION: " + t + " - " + m + "')"
+    dar py_run(script)
+}

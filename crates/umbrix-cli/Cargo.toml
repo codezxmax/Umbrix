@@ -1,0 +1,16 @@
+[package]
+name = "umbrix-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "umbrix"
+path = "src/main.rs"
+
+[dependencies]
+umbrix-ast = { path = "../umbrix-ast" }
+umbrix-lexer = { path = "../umbrix-lexer" }
+umbrix-parser = { path = "../umbrix-parser" }
+umbrix-typecheck = { path = "../umbrix-typecheck" }
+umbrix-eval = { path = "../umbrix-eval" }
+umbrix-vm = { path = "../umbrix-vm" }

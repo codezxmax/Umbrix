@@ -1,0 +1,20 @@
+###
+  std/cli_ui.urx — Interfaz visual bonita en terminal (Barras, Cajas, Tablas) en puro .urx
+###
+
+usar "std/text"
+
+accion cli_barra(etiqueta: text, actual: int, total: int, ancho: int) -> text {
+    dato pct = 0
+    si total > 0 { pct = int((float(actual) / float(total)) * 100.0) }
+    dato llenos = 0
+    si total > 0 { llenos = int((float(actual) / float(total)) * float(ancho)) }
+    si llenos > ancho { llenos = ancho }
+    fijo vacios = ancho - llenos
+    dar "{etiqueta} [" + repetir("#", llenos) + repetir("-", vacios) + "] {pct}%"
+}
+
+accion cli_caja(titulo: text, contenido: text) -> text {
+    fijo borde = "+" + repetir("-", 42) + "+"
+    dar borde + "\n| " + titulo + "\n" + borde + "\n| " + contenido + "\n" + borde
+}

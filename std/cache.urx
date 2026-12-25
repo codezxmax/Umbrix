@@ -1,0 +1,20 @@
+###
+  std/cache.urx — Caché en Memoria con Expiración TTL (estilo APCu/Redis ligero) en puro .urx
+###
+
+accion cache_nuevo() => {}
+
+accion cache_poner(c, clave: text, valor, ttl_ms: int) {
+    c[clave] = {
+        valor: valor,
+        expira: time.now() + ttl_ms
+    }
+    dar c
+}
+
+accion cache_obtener(c, clave: text, defecto) {
+    si !contains(c, clave) => dar defecto
+    fijo entrada = c[clave]
+    si time.now() > entrada.expira => dar defecto
+    dar entrada.valor
+}

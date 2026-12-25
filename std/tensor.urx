@@ -1,0 +1,74 @@
+###
+  std/tensor.urx — Álgebra Lineal y Machine Learning puro en Umbrix (.urx)
+  Vectores, producto punto, funciones de activación (ReLU, Sigmoid) y descenso de gradiente.
+###
+
+act vec_suma(a, b) {
+    var out = []
+    var i = 0
+    loop while i < len(a) {
+        push(out, float(a[i]) + float(b[i]))
+        i = i + 1
+    }
+    give out
+}
+
+act vec_escala(v, k: float) => map(v, \x => float(x) * k)
+
+act dot(a, b) -> float {
+    var acc = 0.0
+    var i = 0
+    loop while i < len(a) {
+        acc = acc + float(a[i]) * float(b[i])
+        i = i + 1
+    }
+    give acc
+}
+
+act relu(x: float) -> float {
+    when x > 0.0 => give x
+    give 0.0
+}
+
+act sigmoid(x: float) -> float => 1.0 / (1.0 + math.pow(math.e, -x))
+
+act mse(predicciones, reales) -> float {
+    var acc = 0.0
+    var i = 0
+    def n = len(predicciones)
+    when n == 0 => give 0.0
+    loop while i < n {
+        def diff = float(predicciones[i]) - float(reales[i])
+        acc = acc + diff * diff
+        i = i + 1
+    }
+    give acc / float(n)
+}
+
+# Entrena una neurona lineal y = w*x + b usando descenso de gradiente puro en .urx!
+act entrenar_lineal(xs, ys, lr: float, epocas: int) {
+    var w = 0.0
+    var b = 0.0
+    def n = float(len(xs))
+
+    loop epocas {
+        var dw = 0.0
+        var db = 0.0
+        var i = 0
+        loop while i < len(xs) {
+            def x = float(xs[i])
+            def y = float(ys[i])
+            def pred = w * x + b
+            def err = pred - y
+            dw = dw + (2.0 * err * x) / n
+            db = db + (2.0 * err) / n
+            i = i + 1
+        }
+        w = w - lr * dw
+        b = b - lr * db
+    }
+
+    give { w: w, b: b }
+}
+
+act predecir_lineal(modelo_ml, x: float) -> float => modelo_ml.w * x + modelo_ml.b

@@ -1,0 +1,19 @@
+###
+  std/router.urx — Enrutador Web extensible escrito 100% en Umbrix (.urx)
+###
+
+accion router_nuevo() => {}
+
+accion router_get(r, ruta: text, handler) {
+    r["GET " + ruta] = handler
+    dar r
+}
+
+accion router_post(r, ruta: text, handler) {
+    r["POST " + ruta] = handler
+    dar r
+}
+
+accion router_iniciar(r, puerto: int) {
+    web.serve(puerto, r)
+}

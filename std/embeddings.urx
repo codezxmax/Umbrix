@@ -1,0 +1,58 @@
+###
+  std/embeddings.urx — Motor RAG y Búsqueda Semántica por Similitud Coseno en 100% .urx
+  Permite buscar documentos por significado/vocabulario compartido sin dependencias externas.
+###
+
+usar "std/text"
+usar "std/tensor"
+
+accion __norm_palabras(texto: text) =>
+    lower(texto)
+        |> replace(",", " ")
+        |> replace(".", " ")
+        |> replace(";", " ")
+        |> replace(":", " ")
+        |> palabras
+
+accion similitud_texto(a: text, b: text) -> float {
+    fijo pa = __norm_palabras(a)
+    fijo pb = __norm_palabras(b)
+    si len(pa) == 0 || len(pb) == 0 => dar 0.0
+
+    # Vocabulario combinado
+    dato vocab = []
+    bucle w en pa {
+        si !contains(vocab, w) { push(vocab, w) }
+    }
+    bucle w en pb {
+        si !contains(vocab, w) { push(vocab, w) }
+    }
+
+    dato va = []
+    dato vb = []
+    bucle w en vocab {
+        dato ca = 0.0
+        bucle x en pa { si x == w { ca = ca + 1.0 } }
+        dato cb = 0.0
+        bucle y en pb { si y == w { cb = cb + 1.0 } }
+        push(va, ca)
+        push(vb, cb)
+    }
+
+    fijo num = dot(va, vb)
+    fijo den = math.sqrt(dot(va, va)) * math.sqrt(dot(vb, vb))
+    si den == 0.0 => dar 0.0
+    dar num / den
+}
+
+accion rag_buscar(documentos, pregunta: text, umbral: float) {
+    dato resultados = []
+    bucle doc en documentos {
+        fijo texto = text(doc.texto si_falla "")
+        fijo score = similitud_texto(texto, pregunta)
+        si score >= umbral {
+            push(resultados, { titulo: doc.titulo si_falla "doc", score: score, texto: texto })
+        }
+    }
+    dar resultados
+}

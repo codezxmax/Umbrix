@@ -1,0 +1,61 @@
+###
+  guia_facil.urx — Estructura ordenada y 100% entendible sin saber inglés
+  Todo archivo Umbrix sigue este orden limpio de 4 bloques:
+    1. USAR      (qué librerías necesitas)
+    2. DATOS     (tus modelos y valores)
+    3. ACCIONES  (qué sabe hacer tu programa)
+    4. EJECUTAR  (el paso a paso principal)
+###
+
+# ==========================================
+# 1. USAR — Librerías que necesita el programa
+# ==========================================
+usar "std/math"
+usar "std/text"
+
+# ==========================================
+# 2. DATOS — Modelos y variables
+# ==========================================
+estructura Producto {
+    nombre: text,
+    precio: int
+}
+
+fijo tienda = "Tienda Umbrix"
+dato descuento = 10
+
+# ==========================================
+# 3. ACCIONES — Lo que el programa sabe hacer
+# ==========================================
+accion precio_final(precio: int) -> int => precio - descuento
+
+accion mostrar_producto(p) {
+    fijo final = precio_final(p.precio)
+    decir "Producto: {p.nombre} | Antes: ${p.precio} | Ahora: ${final}"
+}
+
+# ==========================================
+# 4. EJECUTAR — Flujo principal del programa
+# ==========================================
+decir "=== Bienvenido a {tienda} ==="
+
+fijo catalogo = [
+    Producto { nombre: "Teclado Mecánico", precio: 80 },
+    Producto { nombre: "Mouse Gamer", precio: 50 },
+    Producto { nombre: "Monitor 4K", precio: 300 }
+]
+
+bucle item en catalogo {
+    si item.precio >= 80 {
+        mostrar_producto(item)
+    } sino {
+        decir "Oferta económica: {item.nombre} (${item.precio})"
+    }
+}
+
+# Flujo visual con flecha |> (pasa el valor de izquierda a derecha)
+"Mi Primera App en Umbrix" |> slugify |> decir
+
+# Rescate seguro si algo falla (sin que el programa se caiga)
+fijo edad = int("texto_invalido") si_falla 18
+decir "Edad segura: {edad}"

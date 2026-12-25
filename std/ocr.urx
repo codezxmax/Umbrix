@@ -1,0 +1,16 @@
+###
+  std/ocr.urx — Reconocimiento Óptico de Texto (estilo RapidOCR) desde Umbrix (.urx)
+###
+
+usar "std/interop"
+
+accion ocr_disponible() -> text {
+    fijo res = py_run("import rapidocr_onnxruntime; print('RapidOCR listo')")
+    si contains(res, "RapidOCR listo") => dar "RapidOCR listo"
+    dar "RapidOCR no instalado (instala con: pip install rapidocr-onnxruntime)"
+}
+
+accion ocr_leer_imagen(ruta_imagen: text) -> text {
+    fijo script = "from rapidocr_onnxruntime import RapidOCR; ocr = RapidOCR(); res, _ = ocr(r'" + ruta_imagen + "'); print('\\n'.join([r[1] for r in (res or [])]))"
+    dar py_run(script)
+}

@@ -1,0 +1,19 @@
+###
+  std/desktop.urx — Framework de Aplicaciones de Escritorio en puro Umbrix (.urx)
+  Estilo Tauri: levanta tu backend Umbrix y abre una ventana nativa de escritorio sin barra de navegador.
+###
+
+act desktop_app(titulo: text, puerto: int, ancho: int, alto: int, rutas) {
+    def url = "http://127.0.0.1:{puerto}"
+    say "=========================================="
+    say "  Iniciando App de Escritorio: {titulo}"
+    say "  Motor: Umbrix (.urx) en {url}"
+    say "=========================================="
+
+    spawn {
+        time.sleep(350)
+        os.launch_window(url, ancho, alto) or false
+    }
+
+    web.serve(puerto, rutas)
+}

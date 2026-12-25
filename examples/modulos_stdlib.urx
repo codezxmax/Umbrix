@@ -1,0 +1,26 @@
+# Demostración de Hito 2: módulos 'use', mapas y librería estándar (math, fs, json)
+use "./util.urx"
+
+say saludo_pro("Umbrix")
+say "Hipotenusa(3, 4) = {hipotenusa(3.0, 4.0)}"
+say "PI = {math.pi}"
+
+# Mapas / Diccionarios mutables
+var perfil = {
+    lenguaje: "Umbrix",
+    extension: ".urx",
+    rapido: true
+}
+perfil["version"] = 2
+
+def json_str = json.stringify(perfil)
+say "JSON generado: {json_str}"
+
+# Lectura/escritura de archivos con fs
+def archivo_tmp = "examples/.umbrix_demo.json"
+fs.write(archivo_tmp, json_str)
+when fs.exists(archivo_tmp) {
+    def leido = fs.read(archivo_tmp) |> json.parse
+    say "Leído desde disco: {leido.lenguaje} ({leido.extension}) v{leido.version}"
+    fs.remove(archivo_tmp)
+}

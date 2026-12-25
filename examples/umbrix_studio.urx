@@ -1,0 +1,194 @@
+###
+  Umbrix Studio v2 — App de Escritorio + Web ultra-moderna escrita 100% en Umbrix (.urx)
+  Incluye:
+   - Sidebar estilo Linear/Open-WebUI + Tema Oscuro/Claro
+   - Explorador de archivos con vista previa (estilo RustyFiles)
+   - Buscador documental en vivo (estilo Paperless-ngx)
+   - Consola de Puentes Multi-Lenguaje (Python + Node.js en vivo)
+   - Chat IA listo para Ollama (estilo Open-WebUI)
+
+  Ejecuta: umbrix run examples/umbrix_studio.urx
+###
+
+use "std/ui"
+use "std/desktop"
+use "std/docs"
+use "std/ai"
+use "std/interop"
+
+def usuario = os.env("USERNAME") or "Desarrollador"
+
+act vista_principal(req) {
+    def sidebar = "<div class=\"ux-brand\" style=\"padding:8px 6px 16px;\"><div class=\"ux-logo\">UX</div><div><div class=\"ux-brand-title\">Umbrix Studio</div><div class=\"ux-brand-sub\">v0.3 · 100% .urx</div></div></div>"
+        + ui_nav_item("dash", "⚡", "Dashboard", true)
+        + ui_nav_item("vb6", "🎨", "Constructor VB6", false)
+        + ui_nav_item("play", "💻", "Playground .urx", false)
+        + ui_nav_item("files", "📁", "Archivos (RustyFiles)", false)
+        + ui_nav_item("docs", "🔍", "Documentos (Paperless)", false)
+        + ui_nav_item("interop", "🌉", "Puentes (Py / JS)", false)
+        + ui_nav_item("ai", "🤖", "IA Chat (Open-WebUI)", false)
+        + "<div style=\"margin-top:auto;padding-top:16px;\">"
+        + ui_btn_ghost("🌙 / ☀️ Cambiar tema", "uxTheme()")
+        + "</div>"
+
+    def topbar = ui_navbar(
+        "Panel Principal",
+        "Motor nativo Umbrix (.urx) · Escritorio y Web",
+        ui_badge("Usuario: {usuario}") + ui_badge("std/*.urx")
+    )
+
+    def tab_dash = "<div id=\"tab-dash\" class=\"ux-tab-panel active\">"
+        + ui_hero(
+            "UMBRIX STUDIO v2 · 100% .URX",
+            "Construye apps de escritorio, webs modernas e IA con un solo lenguaje",
+            "Diseño glassmorphism, explorador local rápido, búsqueda documental, puentes Python/JS y chat IA — todo orquestado desde Umbrix (.urx).",
+            ui_btn("Constructor Visual VB6", "uxTab('vb6')")
+            + ui_btn_ghost("Abrir Playground .urx", "uxTab('play')")
+            + ui_btn_ghost("Abrir Archivos", "uxTab('files');cargarArchivos()")
+        )
+        + ui_grid(3,
+            ui_stat("43", "Módulos en std/*.urx")
+            + ui_stat("90+", "Pruebas en puro .urx")
+            + ui_stat("0 MB", "Sin Electron · Ventana nativa")
+        )
+        + "</div>"
+
+    def tab_vb6 = "<div id=\"tab-vb6\" class=\"ux-tab-panel\">"
+        + ui_grid(2,
+            ui_card(
+                "Paleta Visual estilo VB6 (clic para agregar)",
+                "<div style=\"display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;\">"
+                + ui_btn("+ Hero", "vbAdd('hero')")
+                + ui_btn("+ Tarjeta", "vbAdd('card')")
+                + ui_btn("+ Gráfico SVG", "vbAdd('chart')")
+                + ui_btn("+ Formulario", "vbAdd('form')")
+                + ui_btn_ghost("Limpiar", "vbClear()")
+                + "</div>"
+                + "<div id=\"vb-preview\" style=\"padding:12px;border:1px dashed var(--border);border-radius:12px;min-height:220px;\">Haz clic en un bloque arriba para diseñar tu app visualmente...</div>"
+            )
+            + ui_card(
+                "Código Umbrix (.urx) Generado Automáticamente",
+                "<pre id=\"vb-code\"># Agrega bloques a la izquierda para generar código .urx...</pre>"
+                + "<div style=\"margin-top:10px;\">" + ui_btn("Enviar al Playground ▶", "vbToPlay()") + "</div>"
+            )
+        )
+        + "</div>"
+
+    def tab_play = "<div id=\"tab-play\" class=\"ux-tab-panel\">"
+        + ui_card(
+            "Playground Umbrix (.urx) en Vivo",
+            "<textarea id=\"urx-code\" rows=\"8\"># Escribe código Umbrix (.urx) y dale a Ejecutar!\nact doble(x: int) -> int => x * 2\ndef total = [1, 2, 3, 4, 5] |> map(doble) |> sum\nsay \"Resultado en vivo: {total}\"</textarea>"
+            + ui_btn("▶ Ejecutar .urx", "runUrx()")
+            + "<pre id=\"urx-out\" style=\"margin-top:12px;\">Pulsa Ejecutar para correr tu código .urx...</pre>"
+        )
+        + "</div>"
+
+    def tab_files = "<div id=\"tab-files\" class=\"ux-tab-panel\">"
+        + ui_grid(2,
+            ui_card(
+                "Explorador de Archivos",
+                "<div style=\"display:flex;gap:8px;margin-bottom:8px;\"><input id=\"dir\" value=\".\" style=\"margin:0;\">"
+                + ui_btn("Ir", "cargarArchivos()") + "</div>"
+                + "<div id=\"files-list\" style=\"max-height:380px;overflow:auto;\">Cargando...</div>"
+            )
+            + ui_card(
+                "Vista Previa de Archivo",
+                "<div id=\"preview-name\" style=\"font-size:12px;color:var(--muted);margin-bottom:8px;\">Haz clic en un archivo...</div>"
+                + "<pre id=\"preview-body\">Selecciona cualquier archivo .urx, .md, .json o .txt.</pre>"
+            )
+        )
+        + "</div>"
+
+    def tab_docs = "<div id=\"tab-docs\" class=\"ux-tab-panel\">"
+        + ui_card(
+            "Buscador Documental Full-Text (std/docs.urx)",
+            "<div style=\"display:flex;gap:8px;margin-bottom:10px;\"><input id=\"doc-dir\" value=\".\" placeholder=\"Carpeta a indexar\" style=\"max-width:220px;margin:0;\"><input id=\"q\" value=\"Umbrix\" placeholder=\"Buscar texto...\" style=\"margin:0;\">"
+            + ui_btn("Buscar", "buscarDocs()") + "</div>"
+            + "<pre id=\"out_docs\">Presiona Buscar para escanear documentos .urx, .md y .txt.</pre>"
+        )
+        + "</div>"
+
+    def tab_interop = "<div id=\"tab-interop\" class=\"ux-tab-panel\">"
+        + ui_card(
+            "Consola de Puentes Multi-Lenguaje (std/interop.urx)",
+            "<select id=\"bridge-lang\"><option value=\"python\">Python</option><option value=\"js\">JavaScript (Node.js)</option></select>"
+            + "<textarea id=\"bridge-code\" rows=\"4\">print('Hola desde Python ejecutado dentro de Umbrix Studio! 2^10 =', 2**10)</textarea>"
+            + ui_btn("▶ Ejecutar puente", "runBridge()")
+            + "<pre id=\"bridge-out\" style=\"margin-top:12px;\">Salida del puente aparecerá aquí...</pre>"
+        )
+        + "</div>"
+
+    def tab_ai = "<div id=\"tab-ai\" class=\"ux-tab-panel\">"
+        + ui_card(
+            "Chat IA Local (Ollama · std/ai.urx)",
+            "<input id=\"ai-model\" value=\"llama3\" placeholder=\"Modelo Ollama (ej. llama3, qwen2.5)\">"
+            + "<textarea id=\"ai-prompt\" rows=\"3\" placeholder=\"Escribe tu pregunta...\"></textarea>"
+            + ui_btn("Enviar a IA", "sendAI()")
+            + "<pre id=\"ai-out\" style=\"margin-top:12px;\">Conecta Ollama en 127.0.0.1:11434 para chatear en vivo.</pre>"
+        )
+        + "</div>"
+
+    def js = "let vbBlocks=[];function vbRender()\{const p=document.getElementById('vb-preview');const c=document.getElementById('vb-code');p.innerHTML=vbBlocks.map(b=>b.html).join('');const lines=['usar \"std/ui\"','usar \"std/charts\"','usar \"std/forms\"','usar \"std/desktop\"','','accion inicio(req) \{','    fijo cuerpo = '+ (vbBlocks.length?vbBlocks.map(b=>b.urx).join('\\n        + '):'ui_hero(\"APP\",\"Mi App\",\"Hecha en .urx\",\"\")'),'    dar web.html(ui_pagina(\"Mi App Umbrix\", cuerpo, \"\"))','\}','','desktop_app(\"Mi App\", 8100, 1100, 740, \{ \"GET /\": inicio \})'];c.textContent=lines.join('\\n');\}function vbAdd(t)\{if(t==='hero')vbBlocks.push(\{html:'<div class=\"ux-hero\" style=\"padding:14px;\"><h3>Mi App Umbrix</h3><p style=\"color:var(--muted);font-size:13px;\">Diseñada visualmente</p></div>',urx:'ui_hero(\"NUEVO\", \"Mi App Umbrix\", \"Diseñada visualmente en .urx\", \"\")'\});if(t==='card')vbBlocks.push(\{html:'<div class=\"ux-glass\" style=\"margin:8px 0;\"><strong>Tarjeta Informativa</strong><p style=\"color:var(--muted);font-size:13px;\">Contenido moderno</p></div>',urx:'ui_card(\"Tarjeta\", \"Contenido moderno\")'\});if(t==='chart')vbBlocks.push(\{html:'<div class=\"ux-glass\" style=\"margin:8px 0;\">📊 Gráfico de Barras SVG (Umbrix 100, Rust 95)</div>',urx:'chart_barras(\"Métricas\", [\"Umbrix\", \"Rust\"], [100, 95])'\});if(t==='form')vbBlocks.push(\{html:'<div class=\"ux-glass\" style=\"margin:8px 0;\">📝 Formulario (Nombre + Botón Guardar)</div>',urx:'form_texto(\"nombre\", \"Nombre\", \"Escribe aquí\")'\});vbRender();\}function vbClear()\{vbBlocks=[];vbRender();\}function vbToPlay()\{document.getElementById('urx-code').value=document.getElementById('vb-code').textContent;uxTab('play');\}async function runUrx()\{const code=document.getElementById('urx-code').value;document.getElementById('urx-out').textContent='Ejecutando...';const r=await fetch('/api/eval_urx',\{method:'POST',body:JSON.stringify(\{code\})\});const d=await r.json();document.getElementById('urx-out').textContent=d.output;\}async function cargarArchivos()\{const d=document.getElementById('dir').value;const r=await fetch('/api/files?dir='+encodeURIComponent(d));const data=await r.json();const box=document.getElementById('files-list');box.innerHTML='';data.items.forEach(it=>\{const row=document.createElement('div');row.className='ux-file-row';row.innerHTML='<span>'+(it.is_dir?'📁 ':'📄 ')+it.name+'</span><span style=\"font-size:12px;color:var(--muted)\">'+(it.is_dir?'Carpeta':it.size+' B')+'</span>';row.onclick=()=>\{if(it.is_dir)\{document.getElementById('dir').value=it.path;cargarArchivos();\}else\{verArchivo(it.path);\}\};box.appendChild(row);\});\}async function verArchivo(p)\{const r=await fetch('/api/read?path='+encodeURIComponent(p));const d=await r.json();document.getElementById('preview-name').textContent=d.path+' ('+d.size+' B)';document.getElementById('preview-body').textContent=d.content;\}async function buscarDocs()\{const q=document.getElementById('q').value;const dir=document.getElementById('doc-dir').value;const r=await fetch('/api/search?q='+encodeURIComponent(q)+'&dir='+encodeURIComponent(dir));const d=await r.json();document.getElementById('out_docs').textContent='Coincidencias: '+d.total+'\\n\\n'+d.hits.map(h=>'- '+h.ruta+' ('+h.size+' B)').join('\\n');\}async function runBridge()\{const lang=document.getElementById('bridge-lang').value;const code=document.getElementById('bridge-code').value;const r=await fetch('/api/bridge',\{method:'POST',body:JSON.stringify(\{lang,code\})\});const d=await r.json();document.getElementById('bridge-out').textContent=d.output;\}async function sendAI()\{const model=document.getElementById('ai-model').value;const prompt=document.getElementById('ai-prompt').value;document.getElementById('ai-out').textContent='Consultando...';const r=await fetch('/api/ai',\{method:'POST',body:JSON.stringify(\{model,prompt\})\});const d=await r.json();document.getElementById('ai-out').textContent=d.reply;\}cargarArchivos();"
+
+    give web.html(ui_app_layout("Umbrix Studio v4 (.urx)", sidebar, topbar + tab_dash + tab_vb6 + tab_play + tab_files + tab_docs + tab_interop + tab_ai, js))
+}
+
+act api_files(req) {
+    def dir = req.query["dir"] or "."
+    def items = fs.list(dir) or []
+    give web.json({ dir: dir, items: items })
+}
+
+act api_read(req) {
+    def p = req.query["path"] or ""
+    def info = fs.stat(p)
+    def content = fs.read(p) or "[Archivo binario o no legible]"
+    give web.json({ path: p, size: info.size, content: content })
+}
+
+act api_search(req) {
+    def q = req.query["q"] or "Umbrix"
+    def dir = req.query["dir"] or "."
+    def tmp = ".umbrix_studio_idx.json"
+    def idx = docs_indexar_carpeta(dir, tmp)
+    def hits = docs_buscar(idx, q)
+    fs.remove(tmp) or false
+    def resumen = map(hits, \h => { ruta: h.ruta, size: h.size })
+    give web.json({ query: q, total: len(resumen), hits: resumen })
+}
+
+act api_bridge(req) {
+    def payload = json.parse(req.body) or { lang: "python", code: "" }
+    var out = ""
+    when payload.lang == "python" {
+        out = py_run(payload.code)
+    } else {
+        out = js_run(payload.code)
+    }
+    give web.json({ output: out })
+}
+
+act api_ai(req) {
+    def payload = json.parse(req.body) or { model: "llama3", prompt: "" }
+    def reply = ai_ollama(payload.model, payload.prompt)
+    give web.json({ reply: reply })
+}
+
+act api_eval_urx(req) {
+    def payload = json.parse(req.body) or { code: "" }
+    def tmp = ".umbrix_playground_tmp.urx"
+    fs.write(tmp, payload.code)
+    def out = py_run("import subprocess; r = subprocess.run(['umbrix', 'run', '.umbrix_playground_tmp.urx'], capture_output=True, text=True); print((r.stdout or '') + (r.stderr or ''))")
+    fs.remove(tmp) or false
+    give web.json({ output: out })
+}
+
+desktop_app("Umbrix Studio v3", 8095, 1280, 820, {
+    "GET /": vista_principal,
+    "GET /api/files": api_files,
+    "GET /api/read": api_read,
+    "GET /api/search": api_search,
+    "POST /api/bridge": api_bridge,
+    "POST /api/ai": api_ai,
+    "POST /api/eval_urx": api_eval_urx
+})

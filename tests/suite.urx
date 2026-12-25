@@ -1,0 +1,323 @@
+###
+  tests/suite.urx — Suite oficial de pruebas de Umbrix escrita 100% en .urx!
+###
+
+use "std/test"
+use "std/math"
+use "std/collections"
+use "std/text"
+use "std/html"
+use "std/ui"
+use "std/ai"
+use "std/docs"
+use "std/csv"
+use "std/site"
+use "std/auth"
+use "std/result"
+use "std/tensor"
+use "std/forms"
+use "std/office"
+use "std/selfhost"
+use "std/validate"
+use "std/charts"
+use "std/log"
+use "std/etl"
+use "std/router"
+use "std/sql"
+use "std/crypto"
+use "std/zip"
+use "std/regex"
+use "std/datetime"
+use "std/template"
+use "std/components"
+use "std/scrape"
+use "std/embeddings"
+use "std/cron"
+use "std/cli_ui"
+use "std/excel"
+use "std/ssr"
+use "std/session"
+use "std/cache"
+use "std/upload"
+
+say "=== Ejecutando Suite Oficial de Umbrix (.urx) ==="
+
+# 1. std/math.urx
+test_igual("factorial(5)", factorial(5), 120)
+test_igual("clamp alto", clamp(200, 0, 100), 100)
+test_igual("clamp bajo", clamp(-5, 0, 100), 0)
+test_verdad("es_par(8)", es_par(8))
+test_verdad("es_impar(7)", es_impar(7))
+test_igual("promedio", promedio([10, 20, 30]), 20.0)
+
+# 2. std/collections.urx + pipelines + lambdas
+def nums = [1, 2, 3, 4, 5, 6]
+test_igual("primero", primero(nums), 1)
+test_igual("ultimo", ultimo(nums), 6)
+test_igual("tomar(3)", len(tomar(nums, 3)), 3)
+test_igual("saltar(4)", len(saltar(nums, 4)), 2)
+test_verdad("alguno > 5", alguno(nums, \x => x > 5))
+test_verdad("todos > 0", todos(nums, \x => x > 0))
+test_igual("aplanar", len(aplanar([[1, 2], [3, 4, 5]])), 5)
+
+# 3. std/text.urx
+test_verdad("es_vacio", es_vacio("   "))
+test_igual("palabras", len(palabras("hola  mundo   umbrix")), 3)
+test_igual("repetir", repetir("ux", 3), "uxuxux")
+test_igual("slugify", slugify("Contraloría General de la República"), "contraloria-general-de-la-republica")
+
+# 4. std/html.urx
+def pagina = layout_oscuro("Mi Portal", card("Umbrix", badge("v0.3") + p("Rápido y hermoso")))
+test_contiene("html doctype", pagina, "<!DOCTYPE html>")
+test_contiene("html titulo", pagina, "<title>Mi Portal</title>")
+test_contiene("html badge", pagina, "ux-badge")
+
+# 5. std/ai.urx (construcción de payload JSON)
+def ai_body = ai_chat_payload("llama3", "sistema", "Hola")
+test_contiene("ai payload model", ai_body, "llama3")
+test_contiene("ai payload prompt", ai_body, "Hola")
+
+# 6. std/docs.urx (indexación real de la carpeta examples/)
+def tmp_idx = "tests/.suite_docs_idx.json"
+def idx = docs_indexar_carpeta("examples", tmp_idx)
+def hits = docs_buscar(idx, "UmbrixFiles")
+test_verdad("docs indexa archivos .urx", db_contar(idx) > 0)
+test_verdad("docs encuentra UmbrixFiles", len(hits) > 0)
+fs.remove(tmp_idx)
+
+# 7. std/ui.urx + os.env
+def landing = ui_pagina("Web Umbrix", ui_navbar("Umbrix", "Desktop & Web", ui_badge("v0.3")) + ui_hero("NUEVO", "Hola Web", "Creado en .urx", ui_btn("Ir", "alert(1)")), "")
+test_contiene("ui_pagina navbar", landing, "ux-nav")
+test_contiene("ui_pagina hero", landing, "ux-hero")
+test_verdad("os.env funciona", len(os.env("OS") or "ok") > 0)
+
+# 8. std/csv.urx
+def csv_raw = "nombre,lenguaje\nAna,Umbrix\nLuis,Rust"
+def filas = csv_parse(csv_raw)
+test_igual("csv_parse filas", len(filas), 2)
+test_igual("csv_parse campo", filas[0].lenguaje, "Umbrix")
+def tabla = csv_tabla_html(["nombre", "lenguaje"], filas)
+test_contiene("csv_tabla_html", tabla, "<table")
+
+# 9. std/auth.urx
+def auth_db = "tests/.suite_auth.json"
+def reg = auth_registrar(auth_db, "nova", "secreto123")
+test_verdad("auth_registrar ok", reg.ok)
+def log_ok = auth_login(auth_db, "nova", "secreto123")
+test_verdad("auth_login ok", log_ok.ok)
+def log_bad = auth_login(auth_db, "nova", "mal")
+test_igual("auth_login rechaza clave mala", log_bad.ok, false)
+fs.remove(auth_db)
+
+# 10. std/site.urx
+def out_site = "tests/.suite_site"
+def gen = site_exportar(out_site, "Portal Umbrix", [
+    { archivo: "index.html", titulo: "Inicio", contenido: ui_hero("PORTAL", "Sitio Estático", "Hecho en .urx", "") }
+])
+test_igual("site_exportar archivos", len(gen), 1)
+test_verdad("site_exportar existe index.html", fs.exists(gen[0]))
+fs.remove(gen[0])
+
+# 11. std/result.urx (estilo Rust Result<T, E>)
+def ok_val = ok(21) |> map_ok(\x => x * 2)
+def err_val = err("fallo")
+test_verdad("result es_ok", es_ok(ok_val))
+test_igual("result map_ok", obtener_o(ok_val, 0), 42)
+test_verdad("result es_err", es_err(err_val))
+test_igual("result obtener_o defecto", obtener_o(err_val, 99), 99)
+
+# 12. std/tensor.urx (Machine Learning puro en .urx)
+test_igual("tensor dot", dot([1, 2, 3], [4, 5, 6]), 32.0)
+test_igual("tensor relu negativo", relu(-5.0), 0.0)
+test_igual("tensor sigmoid(0)", sigmoid(0.0), 0.5)
+def ml = entrenar_lineal([1.0, 2.0, 3.0, 4.0], [3.0, 5.0, 7.0, 9.0], 0.05, 300)
+def p5 = predecir_lineal(ml, 5.0)
+test_verdad("tensor entrena y=2x+1 (pred(5) ~ 11)", p5 > 10.8 && p5 < 11.2)
+
+# 13. std/forms.urx (formularios visuales estilo VB6)
+def frm = form_ventana("Registro", form_texto("nombre", "Nombre", "Tu nombre") + form_numero("edad", "Edad", 25), "Guardar", "/api/guardar")
+test_contiene("form_ventana html", frm, "<form")
+test_contiene("form_texto input", frm, "id=\"nombre\"")
+
+# 14. std/office.urx (documentos y hojas de cálculo estilo LibreOffice)
+var informe = doc_crear("Reporte 2026")
+informe = doc_agregar_seccion(informe, "Resumen", "Todo en Umbrix.")
+test_contiene("office markdown", doc_a_markdown(informe), "# Reporte 2026")
+test_contiene("office html", doc_a_html(informe), "<h2>Resumen</h2>")
+
+var hoja = hoja_crear("Ventas", ["producto", "total"])
+hoja = hoja_agregar_fila(hoja, { producto: "A", total: 120 })
+hoja = hoja_agregar_fila(hoja, { producto: "B", total: 80 })
+test_igual("office hoja_sumar_columna", hoja_sumar_columna(hoja, "total"), 200.0)
+
+# 15. std/selfhost.urx (Umbrix analizándose a sí mismo en .urx!)
+def propio = fs.read("std/selfhost.urx")
+def stats_self = selfhost_analizar_codigo(propio)
+test_verdad("selfhost detecta keywords", stats_self.keywords > 10)
+test_verdad("selfhost detecta acciones", stats_self.acciones >= 2)
+test_verdad("selfhost es_keyword('accion')", selfhost_es_keyword("accion"))
+
+# 16. std/validate.urx
+test_verdad("validate email ok", es_email("hola@umbrix.dev"))
+test_igual("validate email mal", es_email("invalido"), false)
+test_verdad("validate url ok", es_url("https://umbrix.dev"))
+test_verdad("validate en_rango", en_rango(50.0, 0.0, 100.0))
+def v_res = validar_requeridos({ nombre: "Ana" }, ["nombre", "email"])
+test_igual("validate requeridos detecta faltante", v_res.ok, false)
+
+# 17. std/charts.urx
+def bar = chart_barras("Lenguajes", ["Umbrix", "Rust"], [100, 95])
+test_contiene("chart_barras html", bar, "Umbrix")
+def prog = chart_progreso("Avance", 85)
+test_contiene("chart_progreso svg", prog, "<svg")
+
+# 18. std/log.urx
+def log_tmp = "tests/.suite_log.txt"
+log_archivo(log_tmp, "INFO", "Prueba de log")
+test_contiene("log_archivo escribe", fs.read(log_tmp), "[INFO] Prueba de log")
+fs.remove(log_tmp)
+
+# 19. std/etl.urx
+def registros = [
+    { nombre: "A", area: "dev", pts: 10 },
+    { nombre: "B", area: "ia", pts: 20 },
+    { nombre: "C", area: "dev", pts: 30 }
+]
+def grupos = agrupar_por(registros, "area")
+test_igual("etl agrupar_por dev", len(grupos["dev"]), 2)
+test_igual("etl filtrar_campo ia", len(filtrar_campo(registros, "area", "ia")), 1)
+def res_etl = etl_ejecutar([1, 2, 3], [\xs => map(xs, \x => x * 2), \xs => sum(xs)])
+test_igual("etl_ejecutar pipeline", res_etl, 12)
+
+# 20. std/router.urx
+var r = router_nuevo()
+r = router_get(r, "/salud", \req => web.text("ok"))
+test_verdad("router registra GET /salud", contains(r, "GET /salud"))
+
+# 21. std/sql.urx (SQLite real!)
+def db_sql = "tests/.suite_test.sqlite"
+fs.remove(db_sql) or false
+test_igual("sql create+insert", sql_exec(db_sql, "CREATE TABLE items (id INTEGER, nombre TEXT); INSERT INTO items VALUES (1, 'Umbrix'), (2, 'Rust');"), "OK")
+def rows_sql = sql_query(db_sql, "SELECT * FROM items ORDER BY id")
+test_igual("sql query filas", len(rows_sql), 2)
+test_igual("sql query valor", rows_sql[0].nombre, "Umbrix")
+fs.remove(db_sql) or false
+
+# 22. std/crypto.urx (SHA-256, Base64, UUID v4)
+test_igual("crypto sha256 len", len(sha256("umbrix")), 64)
+def b64 = base64_codificar("Hola Umbrix!")
+test_igual("crypto base64 roundtrip", base64_decodificar(b64), "Hola Umbrix!")
+test_igual("crypto uuid v4 len", len(uuid_nuevo()), 36)
+
+# 23. std/zip.urx (compresión y lectura real de .zip)
+def tmp_zip = "tests/.suite_demo.zip"
+test_igual("zip crear", zip_crear(["examples/bienvenida.urx"], tmp_zip), "OK")
+def z_list = zip_listar(tmp_zip)
+test_igual("zip listar", z_list[0], "bienvenida.urx")
+fs.remove(tmp_zip) or false
+
+# 24. std/regex.urx
+test_verdad("regex coincide", regex_coincide("[0-9]+", "Umbrix 2026"))
+def nums_re = regex_buscar_todos("[0-9]+", "v1 y v20 y v300")
+test_igual("regex buscar_todos", len(nums_re), 3)
+test_igual("regex reemplazar", regex_reemplazar("[0-9]+", "X", "a1b2"), "aXbX")
+
+# 25. std/datetime.urx
+test_igual("datetime fecha_hoy formato", len(fecha_hoy()), 10)
+test_contiene("datetime hora_actual", hora_actual(), ":")
+
+# 26. std/template.urx
+def rendered = plantilla_render("Hola \{\{usuario\}\}, bienvenido a \{\{app\}\}!", ["usuario", "app"], ["Nova", "Umbrix"])
+test_igual("template render", rendered, "Hola Nova, bienvenido a Umbrix!")
+
+# 27. std/components.urx
+test_contiene("components alerta", ui_alerta("ok", "Listo"), "[OK]")
+test_contiene("components modal", ui_modal("m1", "Confirmar", "Seguro?"), "id=\"m1\"")
+test_contiene("components pricing", ui_precio_card("Pro", "$9", ["Rápido", "Seguro"], true), "Pro")
+
+# 28. std/scrape.urx
+def sample_html = "<html><head><title>Portal Umbrix</title></head><body><a href=\"https://umbrix.dev\">Web</a><p>Hola mundo</p></body></html>"
+test_igual("scrape titulo", scrape_titulo(sample_html), "Portal Umbrix")
+test_igual("scrape enlaces", scrape_enlaces(sample_html)[0], "https://umbrix.dev")
+test_contiene("scrape texto limpio", scrape_texto_limpio(sample_html), "Hola mundo")
+
+# 29. std/embeddings.urx (RAG / Búsqueda semántica 100% en .urx!)
+def docs_rag = [
+    { titulo: "Receta", texto: "cocinar pasta con salsa de tomate y queso" },
+    { titulo: "Umbrix", texto: "lenguaje umbrix rapido compilado en rust para ia y web" }
+]
+def rag_hits = rag_buscar(docs_rag, "lenguaje umbrix para ia", 0.3)
+test_igual("rag encuentra 1 doc relevante", len(rag_hits), 1)
+test_igual("rag doc correcto", rag_hits[0].titulo, "Umbrix")
+
+# 30. std/cron.urx
+var cron_count = 0
+accion __cron_tick(n) { cron_count = cron_count + n }
+cron_cada(1, 3, __cron_tick)
+test_igual("cron ejecuta 3 veces (1+2+3)", cron_count, 6)
+
+# 31. std/cli_ui.urx
+test_contiene("cli_barra 50%", cli_barra("Descarga", 5, 10, 10), "50%")
+test_contiene("cli_caja", cli_caja("Umbrix", "OK"), "Umbrix")
+
+# 32. std/excel.urx
+def ex_res = excel_exportar(["nombre", "nota"], [{ nombre: "Ana", nota: 10 }], "tests/.suite_hoja.xlsx")
+test_verdad("excel exporta xlsx o csv fallback", ex_res == "OK" || starts_with(ex_res, "CSV_FALLBACK:"))
+fs.remove("tests/.suite_hoja.xlsx") or false
+fs.remove("tests/.suite_hoja.csv") or false
+
+# 33. Evolución v0.4: operador ??, desestructuración y métodos en estructura/shape
+def fallback_qq = int("no_num") ?? 77
+test_igual("operador ?? rescate", fallback_qq, 77)
+
+fijo { a, b } = { a: 10, b: 25 }
+test_igual("desestructuración mapa", a + b, 35)
+
+fijo [prim, seg] = ["Umbrix", "v0.4"]
+test_igual("desestructuración lista", prim + " " + seg, "Umbrix v0.4")
+
+estructura Contador {
+    valor: int
+    accion sumar(self, n: int) -> int {
+        self.valor = self.valor + n
+        dar self.valor
+    }
+    accion leer(self) -> int => self.valor
+}
+
+dato c = Contador { valor: 5 }
+test_igual("método shape sumar", c.sumar(10), 15)
+test_igual("método shape leer", c.leer(), 15)
+
+# 34. std/ssr.urx (estilo PHP / Blade + protección XSS)
+test_igual("ssr_si true", ssr_si(true, "<b>OK</b>", "no"), "<b>OK</b>")
+test_igual("ssr_escapar_html XSS", ssr_escapar_html("<script>"), "&lt;script&gt;")
+def ssr_tbl = ssr_tabla(["nombre", "rol"], [{ nombre: "Ana", rol: "Admin" }])
+test_contiene("ssr_tabla render", ssr_tbl, "<table")
+
+# 35. std/session.urx (sesiones persistentes + CSRF)
+test_igual("csrf_nuevo sha256 len", len(csrf_nuevo()), 64)
+def ses_db = "tests/.suite_sessions.json"
+def ses = session_crear(ses_db, "nova", "admin")
+test_verdad("session_crear ok", ses.ok)
+def ses_read = session_leer(ses_db, ses.token)
+test_igual("session_leer usuario", ses_read.sesion.usuario, "nova")
+session_destruir(ses_db, ses.token)
+test_igual("session_destruir invalida token", session_leer(ses_db, ses.token).ok, false)
+fs.remove(ses_db) or false
+
+# 36. std/cache.urx (caché TTL)
+var mc = cache_nuevo()
+mc = cache_poner(mc, "clave1", "valor_rapido", 5000)
+test_igual("cache_obtener vigente", cache_obtener(mc, "clave1", "miss"), "valor_rapido")
+test_igual("cache_obtener inexistente", cache_obtener(mc, "otra", "miss"), "miss")
+
+# 37. std/upload.urx (validación y guardado seguro con UUID)
+test_verdad("upload_validar pdf ok", upload_validar("informe.PDF", ["pdf", "txt"]))
+test_igual("upload_validar exe rechazado", upload_validar("virus.exe", ["pdf", "txt"]), false)
+def up_res = upload_guardar("tests/.suite_uploads", "nota.txt", "Hola seguro", ["txt"])
+test_verdad("upload_guardar ok", up_res.ok)
+test_verdad("upload_guardar existe en disco", fs.exists(up_res.ruta))
+fs.remove(up_res.ruta) or false
+
+test_resumen()

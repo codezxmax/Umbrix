@@ -1,0 +1,22 @@
+###
+  std/upload.urx — Validación y Guardado Seguro de Archivos Web en puro Umbrix (.urx)
+###
+
+usar "std/crypto"
+
+accion upload_validar(nombre_archivo: text, extensiones_permitidas) -> bool {
+    fijo ext = lower(path.ext(nombre_archivo))
+    dar contains(extensiones_permitidas, ext)
+}
+
+accion upload_guardar(carpeta: text, nombre_original: text, contenido: text, extensiones_permitidas) {
+    si !upload_validar(nombre_original, extensiones_permitidas) {
+        dar { ok: false, error: "Extensión no permitida: " + path.ext(nombre_original) }
+    }
+    fs.mkdir(carpeta)
+    fijo ext = lower(path.ext(nombre_original))
+    fijo nombre_seguro = uuid_nuevo() + "." + ext
+    fijo destino = path.join(carpeta, nombre_seguro)
+    fs.write(destino, contenido)
+    dar { ok: true, ruta: destino, nombre: nombre_seguro }
+}

@@ -1,0 +1,19 @@
+###
+  std/excel.urx — Exportación y lectura de hojas Excel (.xlsx / CSV compatible) desde Umbrix (.urx)
+###
+
+usar "std/interop"
+usar "std/csv"
+
+accion excel_exportar(cabeceras, filas, salida_xlsx: text) -> text {
+    fijo c_j = replace(json.stringify(cabeceras), "'", "\\'")
+    fijo f_j = replace(json.stringify(filas), "'", "\\'")
+    fijo s_j = replace(json.stringify(salida_xlsx), "'", "\\'")
+    fijo script = "import json, openpyxl; wb = openpyxl.Workbook(); ws = wb.active; cols = json.loads('" + c_j + "'); ws.append(cols); [ws.append([r.get(k, '') for k in cols]) for r in json.loads('" + f_j + "')]; wb.save(json.loads('" + s_j + "')); print('OK')"
+    fijo res = py_run(script)
+    si res == "OK" => dar "OK"
+    # Respaldo automático en CSV compatible con Excel si openpyxl no está instalado
+    fijo csv_path = replace(salida_xlsx, ".xlsx", ".csv")
+    fs.write(csv_path, csv_stringify(cabeceras, filas))
+    dar "CSV_FALLBACK:" + csv_path
+}

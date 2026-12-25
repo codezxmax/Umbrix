@@ -1,0 +1,3 @@
+# Módulo reutilizable de utilidades (.urx)
+act saludo_pro(nombre: text) -> text => ">>> Hola, {nombre}! (desde util.urx)"
+act hipotenusa(a: float, b: float) -> float => math.sqrt(math.pow(a, 2) + math.pow(b, 2))

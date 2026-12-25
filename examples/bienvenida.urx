@@ -1,0 +1,16 @@
+# Programa de bienvenida en Umbrix (.urx)
+def nombre = "Umbrix"
+def version = 0.1
+
+act saludar(usuario: text) -> text => "Hola, " + usuario + "! Estás usando " + nombre + " v" + text(version)
+
+"Mundo" |> saludar |> say
+
+var pasos = 0
+loop i in 1..5 {
+    pasos = pasos + i
+    when pasos > 5 {
+        say "Superamos 5 en el paso " + text(i)
+        stop
+    }
+}

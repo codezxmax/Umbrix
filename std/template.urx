@@ -1,0 +1,15 @@
+###
+  std/template.urx — Motor de Plantillas {{variable}} (estilo Jinja2) escrito 100% en .urx
+###
+
+accion plantilla_render(plantilla: text, claves, valores) -> text {
+    dato out = plantilla
+    dato i = 0
+    bucle while i < len(claves) {
+        fijo marcador = "\{\{" + claves[i] + "\}\}"
+        fijo val = text(valores[i] si_falla "")
+        out = replace(out, marcador, val)
+        i = i + 1
+    }
+    dar out
+}
