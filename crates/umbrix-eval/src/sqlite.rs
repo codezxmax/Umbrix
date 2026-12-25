@@ -1,0 +1,373 @@
+//! SQLite through the copy that ships with the operating system: Windows 10 and later
+//! include `winsqlite3.dll`, macOS its own library, and Linux almost always has one.
+//! It is loaded when first used, so nothing has to be compiled or installed.
+
+use crate::value::Value;
+use crate::value_map::ValueMap;
+use std::cell::RefCell;
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ptr;
+use std::rc::Rc;
+use std::sync::OnceLock;
+
+const OK: c_int = 0;
+const ROW: c_int = 100;
+const DONE: c_int = 101;
+const OPEN_READWRITE_CREATE: c_int = 0x2 | 0x4;
+const BUSY_TIMEOUT_MS: c_int = 5000;
+
+type Handle = *mut c_void;
+
+/// Declares the functions taken from the library and how to look them up.
+macro_rules! api {
+    ($($name:ident = $symbol:literal: fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
+        struct Api {
+            $($name: unsafe extern "system" fn($($arg),*) $(-> $ret)?,)*
+        }
+
+        impl Api {
+            /// SAFETY: `find` must return addresses of the real SQLite functions.
+            #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+            unsafe fn load(find: impl Fn(&CStr) -> *mut c_void) -> Option<Self> {
+                Some(Self {
+                    $($name: {
+                        let address = find($symbol);
+                        if address.is_null() {
+                            return None;
+                        }
+                        std::mem::transmute::<
+                            *mut c_void,
+                            unsafe extern "system" fn($($arg),*) $(-> $ret)?,
+                        >(address)
+                    },)*
+                })
+            }
+        }
+    };
+}
+
+api! {
+    open = c"sqlite3_open_v2": fn(*const c_char, *mut Handle, c_int, *const c_char) -> c_int;
+    close = c"sqlite3_close": fn(Handle) -> c_int;
+    busy_timeout = c"sqlite3_busy_timeout": fn(Handle, c_int) -> c_int;
+    errmsg = c"sqlite3_errmsg": fn(Handle) -> *const c_char;
+    total_changes = c"sqlite3_total_changes": fn(Handle) -> c_int;
+    prepare = c"sqlite3_prepare_v2": fn(Handle, *const c_char, c_int, *mut Handle, *mut *const c_char) -> c_int;
+    step = c"sqlite3_step": fn(Handle) -> c_int;
+    finalize = c"sqlite3_finalize": fn(Handle) -> c_int;
+    parameter_count = c"sqlite3_bind_parameter_count": fn(Handle) -> c_int;
+    bind_int = c"sqlite3_bind_int64": fn(Handle, c_int, i64) -> c_int;
+    bind_double = c"sqlite3_bind_double": fn(Handle, c_int, f64) -> c_int;
+    bind_null = c"sqlite3_bind_null": fn(Handle, c_int) -> c_int;
+    bind_text = c"sqlite3_bind_text": fn(Handle, c_int, *const c_char, c_int, isize) -> c_int;
+    column_count = c"sqlite3_column_count": fn(Handle) -> c_int;
+    column_name = c"sqlite3_column_name": fn(Handle, c_int) -> *const c_char;
+    column_type = c"sqlite3_column_type": fn(Handle, c_int) -> c_int;
+    column_int = c"sqlite3_column_int64": fn(Handle, c_int) -> i64;
+    column_double = c"sqlite3_column_double": fn(Handle, c_int) -> f64;
+    column_bytes = c"sqlite3_column_bytes": fn(Handle, c_int) -> c_int;
+    column_blob = c"sqlite3_column_blob": fn(Handle, c_int) -> *const u8;
+}
+
+fn api() -> Result<&'static Api, String> {
+    static API: OnceLock<Option<Api>> = OnceLock::new();
+    API.get_or_init(system::load)
+        .as_ref()
+        .ok_or_else(|| "No se encontró la biblioteca SQLite en este sistema".to_string())
+}
+
+#[cfg(unix)]
+mod system {
+    use super::*;
+
+    extern "C" {
+        fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    const RTLD_NOW: c_int = 2;
+
+    pub fn load() -> Option<Api> {
+        [
+            c"libsqlite3.so.0",
+            c"libsqlite3.so",
+            c"/usr/lib/libsqlite3.dylib",
+        ]
+        .iter()
+        .find_map(|name| {
+            // SAFETY: both names are valid C strings and the library stays loaded for the
+            // rest of the process, so the addresses never dangle.
+            unsafe {
+                let library = dlopen(name.as_ptr(), RTLD_NOW);
+                if library.is_null() {
+                    return None;
+                }
+                Api::load(|symbol| dlsym(library, symbol.as_ptr()))
+            }
+        })
+    }
+}
+
+#[cfg(windows)]
+mod system {
+    use super::*;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryExA(name: *const c_char, reserved: *mut c_void, flags: u32) -> *mut c_void;
+        fn GetProcAddress(library: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    /// Only looks in the system folder, never next to the program or the user's files.
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+
+    pub fn load() -> Option<Api> {
+        // SAFETY: as in the Unix version.
+        unsafe {
+            let library = LoadLibraryExA(
+                c"winsqlite3.dll".as_ptr(),
+                ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
+            if library.is_null() {
+                return None;
+            }
+            Api::load(|symbol| GetProcAddress(library, symbol.as_ptr()))
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+mod system {
+    pub fn load() -> Option<super::Api> {
+        None
+    }
+}
+
+struct Connection {
+    api: &'static Api,
+    db: Handle,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        // SAFETY: `db` came from sqlite3_open_v2 and is closed only here.
+        unsafe { (self.api.close)(self.db) };
+    }
+}
+
+struct Statement<'a> {
+    conn: &'a Connection,
+    stmt: Handle,
+}
+
+impl Drop for Statement<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `stmt` came from sqlite3_prepare_v2 and is finalized only here.
+        unsafe { (self.conn.api.finalize)(self.stmt) };
+    }
+}
+
+// SAFETY (whole block): handles are valid while their wrappers live, every pointer passed
+// outlives the call (texts are copied by SQLite, see TRANSIENT) and lengths match.
+impl Connection {
+    fn open(path: &str) -> Result<Self, String> {
+        let api = api()?;
+        let c_path = CString::new(path).map_err(|_| "Ruta de base de datos inválida")?;
+        let mut db = ptr::null_mut();
+        let code = unsafe {
+            (api.open)(
+                c_path.as_ptr(),
+                &mut db,
+                OPEN_READWRITE_CREATE,
+                ptr::null(),
+            )
+        };
+        // SQLite returns a handle even on failure, to be able to ask for the message.
+        let conn = Self { api, db };
+        if code != OK {
+            return Err(format!("No se pudo abrir '{}': {}", path, conn.message()));
+        }
+        unsafe { (api.busy_timeout)(db, BUSY_TIMEOUT_MS) };
+        Ok(conn)
+    }
+
+    fn message(&self) -> String {
+        if self.db.is_null() {
+            return "memoria insuficiente".into();
+        }
+        unsafe { CStr::from_ptr((self.api.errmsg)(self.db)) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// Runs every statement in `sql` and returns the rows of the last one.
+    fn run(&self, sql: &str, params: &[Value]) -> Result<Vec<Value>, String> {
+        let mut rest = sql;
+        let mut rows = Vec::new();
+        let mut used = false;
+        loop {
+            let len = c_int::try_from(rest.len()).map_err(|_| "Consulta demasiado larga")?;
+            let mut stmt = ptr::null_mut();
+            let mut tail = ptr::null();
+            let start: *const c_char = rest.as_ptr().cast();
+            let code = unsafe { (self.api.prepare)(self.db, start, len, &mut stmt, &mut tail) };
+            if code != OK {
+                return Err(self.message());
+            }
+            let consumed = (tail as usize).saturating_sub(start as usize);
+            rest = rest.get(consumed..).unwrap_or("");
+            // Only spaces or comments were left.
+            if stmt.is_null() {
+                break;
+            }
+            let stmt = Statement { conn: self, stmt };
+            let expected = unsafe { (self.api.parameter_count)(stmt.stmt) } as usize;
+            if expected > 0 || !params.is_empty() {
+                if used {
+                    return Err("Con parámetros solo se admite una sentencia por llamada".into());
+                }
+                if expected != params.len() {
+                    return Err(format!(
+                        "La consulta tiene {} parámetro(s) '?', pero se dieron {}",
+                        expected,
+                        params.len()
+                    ));
+                }
+            }
+            used = true;
+            stmt.bind(params)?;
+            rows = stmt.rows()?;
+            if rest.trim().is_empty() {
+                break;
+            }
+        }
+        Ok(rows)
+    }
+}
+
+/// Tells SQLite to keep its own copy of the text.
+const TRANSIENT: isize = -1;
+
+impl Statement<'_> {
+    fn bind(&self, params: &[Value]) -> Result<(), String> {
+        let api = self.conn.api;
+        for (i, value) in params.iter().enumerate() {
+            let at = i as c_int + 1;
+            let code = unsafe {
+                match value {
+                    Value::Void => (api.bind_null)(self.stmt, at),
+                    Value::Int(v) => (api.bind_int)(self.stmt, at, *v),
+                    Value::Bool(v) => (api.bind_int)(self.stmt, at, i64::from(*v)),
+                    Value::Float(v) => (api.bind_double)(self.stmt, at, *v),
+                    Value::Text(_) | Value::Variant(_) => {
+                        let s = value.to_string();
+                        let len = c_int::try_from(s.len()).map_err(|_| "Texto demasiado largo")?;
+                        (api.bind_text)(self.stmt, at, s.as_ptr().cast(), len, TRANSIENT)
+                    }
+                    other => {
+                        return Err(format!(
+                            "El parámetro {} es '{}'; guarda listas y mapas con json.stringify()",
+                            at,
+                            other.type_name()
+                        ))
+                    }
+                }
+            };
+            if code != OK {
+                return Err(self.conn.message());
+            }
+        }
+        Ok(())
+    }
+
+    fn rows(&self) -> Result<Vec<Value>, String> {
+        let api = self.conn.api;
+        let columns = unsafe { (api.column_count)(self.stmt) };
+        let names: Vec<String> = (0..columns)
+            .map(|c| {
+                unsafe { CStr::from_ptr((api.column_name)(self.stmt, c)) }
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        let mut rows = Vec::new();
+        loop {
+            match unsafe { (api.step)(self.stmt) } {
+                ROW => {
+                    let row: ValueMap = names
+                        .iter()
+                        .zip(0..)
+                        .map(|(name, c)| (name.clone(), self.column(c)))
+                        .collect();
+                    rows.push(Value::Map(Rc::new(RefCell::new(row))));
+                }
+                DONE => return Ok(rows),
+                _ => return Err(self.conn.message()),
+            }
+        }
+    }
+
+    fn column(&self, c: c_int) -> Value {
+        let api = self.conn.api;
+        unsafe {
+            match (api.column_type)(self.stmt, c) {
+                1 => Value::Int((api.column_int)(self.stmt, c)),
+                2 => Value::Float((api.column_double)(self.stmt, c)),
+                kind @ (3 | 4) => {
+                    // The pointer must be requested before the length.
+                    let data = (api.column_blob)(self.stmt, c);
+                    let len = (api.column_bytes)(self.stmt, c) as usize;
+                    let bytes = if data.is_null() {
+                        &[][..]
+                    } else {
+                        std::slice::from_raw_parts(data, len)
+                    };
+                    if kind == 3 {
+                        Value::Text(String::from_utf8_lossy(bytes).into_owned())
+                    } else {
+                        let items = bytes.iter().map(|b| Value::Int(i64::from(*b))).collect();
+                        Value::List(Rc::new(RefCell::new(items)))
+                    }
+                }
+                _ => Value::Void,
+            }
+        }
+    }
+}
+
+/// Runs one or several statements and returns how many rows they changed.
+pub fn exec(path: &str, sql: &str, params: &[Value]) -> Result<i64, String> {
+    let conn = Connection::open(path)?;
+    conn.run(sql, params)?;
+    Ok(i64::from(unsafe { (conn.api.total_changes)(conn.db) }))
+}
+
+pub fn query(path: &str, sql: &str, params: &[Value]) -> Result<Vec<Value>, String> {
+    Connection::open(path)?.run(sql, params)
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stores_and_returns_every_type() {
+        let path = std::env::temp_dir().join(format!("umbrix_sqlite_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = path.to_str().unwrap();
+        let odd = Value::Text("O'Brien \"Ñandú\" 🚀\0fin".into());
+        exec(db, "CREATE TABLE t (a, b, c, d); -- fin\n", &[]).unwrap();
+        let params = [odd.clone(), Value::Int(i64::MIN), Value::Float(2.5), Value::Void];
+        assert_eq!(exec(db, "INSERT INTO t VALUES (?, ?, ?, ?)", &params), Ok(1));
+        let rows = query(db, "SELECT a, b, c, d, x'00ff' AS e FROM t WHERE a = ?", &[odd]).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].to_string(),
+            "{ a: O'Brien \"Ñandú\" 🚀\0fin, b: -9223372036854775808, c: 2.5, d: void, e: [0, 255] }"
+        );
+        assert!(query(db, "SELECT * FROM nada", &[]).unwrap_err().contains("nada"));
+        assert!(query(db, "SELECT ?", &[]).unwrap_err().contains("parámetro"));
+        assert!(exec(db, "SELECT 1; SELECT ?", &[Value::Int(1)]).is_err());
+        assert!(query("/no/existe/x.db", "SELECT 1", &[]).is_err());
+        std::fs::remove_file(&path).unwrap();
+    }
+}

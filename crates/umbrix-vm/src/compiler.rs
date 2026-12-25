@@ -85,7 +85,7 @@ impl BytecodeCompiler {
     fn patch(&mut self, at: usize) {
         let here = self.chunk.code.len();
         match &mut self.chunk.code[at] {
-            OpCode::Jump(t) | OpCode::JumpIfFalse(t) => *t = here,
+            OpCode::Jump(t) | OpCode::JumpIfFalse(t) | OpCode::JumpIfGiven(_, t) => *t = here,
             other => unreachable!("not a jump: {:?}", other),
         }
     }
@@ -168,6 +168,14 @@ impl BytecodeCompiler {
                     block_depth: 0,
                     loops: Vec::new(),
                 };
+                for (slot, p) in params.iter().enumerate() {
+                    if let Some(default) = &p.default {
+                        let given = fn_comp.chunk.emit(OpCode::JumpIfGiven(slot, 0));
+                        fn_comp.compile_expr(default)?;
+                        fn_comp.chunk.emit(OpCode::StoreLocal(slot));
+                        fn_comp.patch(given);
+                    }
+                }
                 for s in body {
                     fn_comp.compile_stmt(s)?;
                 }
@@ -178,6 +186,7 @@ impl BytecodeCompiler {
                 let func = Rc::new(VmFunction {
                     name: name.clone(),
                     arity: params.len(),
+                    required: params.iter().filter(|p| p.default.is_none()).count(),
                     chunk: Rc::new(fn_comp.chunk),
                 });
                 let cidx = self.chunk.add_const(VmValue::Function(func));
@@ -279,6 +288,7 @@ impl BytecodeCompiler {
             }
             StmtKind::LoopIn {
                 var,
+                value_var: None,
                 iterable,
                 body,
             } => {
@@ -435,6 +445,54 @@ impl BytecodeCompiler {
                 Ok(())
             }
             ExprKind::Grouping(inner) => self.compile_expr(inner),
+            ExprKind::If {
+                condition,
+                then_value,
+                else_value,
+            } => {
+                self.compile_expr(condition)?;
+                let otherwise = self.chunk.emit(OpCode::JumpIfFalse(0));
+                self.compile_expr(then_value)?;
+                let end = self.chunk.emit(OpCode::Jump(0));
+                self.patch(otherwise);
+                self.compile_expr(else_value)?;
+                self.patch(end);
+                Ok(())
+            }
+            ExprKind::Match { subject, arms } => {
+                // The subject stays on the stack until a case takes its place.
+                self.compile_expr(subject)?;
+                let mut ends = Vec::new();
+                let mut open = true;
+                for (pattern, value) in arms {
+                    let next = match pattern {
+                        MatchPattern::Wildcard => None,
+                        MatchPattern::Expr(p) => {
+                            self.chunk.emit(OpCode::Dup);
+                            self.compile_expr(p)?;
+                            self.chunk.emit(OpCode::Eq);
+                            Some(self.chunk.emit(OpCode::JumpIfFalse(0)))
+                        }
+                    };
+                    self.chunk.emit(OpCode::Pop);
+                    self.compile_expr(value)?;
+                    ends.push(self.chunk.emit(OpCode::Jump(0)));
+                    match next {
+                        Some(j) => self.patch(j),
+                        None => {
+                            open = false;
+                            break;
+                        }
+                    }
+                }
+                if open {
+                    self.chunk.emit(OpCode::NoCase);
+                }
+                for j in ends {
+                    self.patch(j);
+                }
+                Ok(())
+            }
             ExprKind::Unary { op, operand } => {
                 self.compile_expr(operand)?;
                 match op {

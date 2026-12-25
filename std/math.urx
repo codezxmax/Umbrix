@@ -26,3 +26,8 @@ act promedio(lista) {
 
 act grados_a_rad(grados: float) -> float => grados * math.pi / 180.0
 act rad_a_grados(rad: float) -> float => rad * 180.0 / math.pi
+
+# Azar para juegos y simulaciones. Para claves o tokens usa crypto.random_hex.
+act aleatorio(minimo: int, maximo: int) -> int => math.random_int(minimo, maximo)
+act elegir(lista) => lista[math.random_int(0, len(lista) - 1)]
+act mezclar(lista) => sort_by(lista, \_x => math.random())

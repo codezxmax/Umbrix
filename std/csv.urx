@@ -2,37 +2,36 @@
   std/csv.urx — Lector, generador y renderizador HTML de tablas CSV en puro Umbrix (.urx)
 ###
 
-act csv_parse(contenido: text) {
-    def filas = split(trim(contenido), "\n")
+# Una lista de mapas, uno por fila, con la primera fila como nombres de columna. Entiende
+# las celdas entre comillas de Excel. En español Excel suele separar con ";".
+act csv_parse(contenido: text, separador: text = ",") {
+    def filas = csv.parse(contenido, separador)
     when len(filas) == 0 => give []
-    def cabeceras = split(trim(filas[0]), ",") |> map(\h => trim(h))
-    var resultado = []
-    var i = 1
-    loop while i < len(filas) {
-        def linea = trim(filas[i])
-        when len(linea) > 0 {
-            def celdas = split(linea, ",") |> map(\c => trim(c))
-            var fila_map = {}
-            var j = 0
-            loop col in cabeceras {
-                fila_map[col] = celdas[j] or ""
-                j = j + 1
-            }
-            push(resultado, fila_map)
-        }
-        i = i + 1
-    }
-    give resultado
+    def cabeceras = filas[0]
+    give map(slice(filas, 1), \celdas => __csv_fila(cabeceras, celdas))
 }
 
-act csv_stringify(cabeceras, filas) -> text {
-    var lineas = [join(cabeceras, ",")]
+act __csv_fila(cabeceras, celdas) {
+    def fila = {}
+    loop i, col in cabeceras {
+        fila[col] = celdas[i] or ""
+    }
+    give fila
+}
+
+# Pone comillas solo donde hacen falta para que la celda se lea igual.
+act __csv_celda(valor: text, separador: text) -> text {
+    def especial = contains(valor, separador) || contains(valor, "\"") || contains(valor, "\n")
+        || contains(valor, "\r") || valor != trim(valor)
+    when !especial => give valor
+    give "\"" + replace(valor, "\"", "\"\"") + "\""
+}
+
+act csv_stringify(cabeceras, filas, separador: text = ",") -> text {
+    def linea = \valores => join(map(valores, \v => __csv_celda(text(v), separador)), separador)
+    var lineas = [linea(cabeceras)]
     loop fila in filas {
-        var vals = []
-        loop col in cabeceras {
-            push(vals, text(fila[col] or ""))
-        }
-        push(lineas, join(vals, ","))
+        push(lineas, linea(map(cabeceras, \col => fila[col] or "")))
     }
     give join(lineas, "\n")
 }

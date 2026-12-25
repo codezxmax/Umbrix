@@ -1,0 +1,129 @@
+@font-face { font-family: "Chivo"; src: url("fuentes/chivo.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Chivo Mono"; src: url("fuentes/chivo-mono.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+
+:root {
+  --ultramar: #1b3bc4;
+  --sombra: #142c98;
+  --cielo: #dfe9ff;
+  --tinta: #14204f;
+  --gris: #4c5880;
+  --linea: #c9d5f5;
+  --hoja: #fff;
+  --mal: #b01e3c;
+  --texto-cod: "Chivo Mono", ui-monospace, monospace;
+  --margen: clamp(1.1rem, 5vw, 4.5rem);
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--hoja); color: var(--tinta); font: 400 1.0625rem/1.55 "Chivo", system-ui, sans-serif; }
+a { color: var(--ultramar); text-underline-offset: .18em; }
+p { margin: 0 0 1rem; }
+h1, h2, h3 { text-wrap: balance; margin: 0; }
+h2 { font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.35rem); font-weight: 750; line-height: 1.12; letter-spacing: -.018em; margin-bottom: 1rem; }
+h3 { font-size: 1.0625rem; font-weight: 700; margin-bottom: .6rem; }
+code { font-family: var(--texto-cod); font-size: .92em; }
+
+:focus-visible { outline: 3px solid #ffb400; outline-offset: 2px; }
+
+button, .boton {
+  font: inherit; font-weight: 700; display: inline-block; border: 0; border-radius: 6px; padding: .55rem 1.15rem;
+  background: var(--ultramar); color: #fff; text-decoration: none; cursor: pointer;
+}
+button:hover, .boton:hover { background: var(--sombra); }
+button:disabled { opacity: .55; cursor: default; }
+.secundario { background: var(--cielo); color: var(--ultramar); }
+.secundario:hover { background: var(--linea); }
+
+/* Portada */
+.portada { background: var(--ultramar); color: #fff; padding: 0 var(--margen) clamp(3rem, 7vw, 6rem); overflow: clip; }
+.barra { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 2rem; padding: 1.1rem 0; }
+.barra a { color: #fff; }
+.marca { display: flex; align-items: center; gap: .6rem; font-weight: 800; font-size: 1.2rem; text-decoration: none; }
+.barra nav { display: flex; gap: 1.5rem; }
+.barra nav a { text-decoration-color: transparent; }
+.barra nav a:hover { text-decoration-color: currentColor; }
+.portada main { max-width: 1240px; margin: 0 auto; }
+h1 { font-size: clamp(2.5rem, 1.3rem + 5vw, 5.1rem); font-weight: 850; line-height: 1; letter-spacing: -.035em; max-width: 17ch; margin-top: clamp(1.2rem, 3vw, 2.4rem); }
+.entrada { font-size: clamp(1.1rem, 1rem + .5vw, 1.3rem); line-height: 1.45; max-width: 58ch; margin: 1.1rem 0 clamp(1.5rem, 3vw, 2.2rem); }
+
+/* Editor: una hoja que proyecta su sombra sobre el azul */
+.editor { position: relative; color: var(--tinta); }
+.editor::before {
+  content: ""; position: absolute; z-index: 0; top: 0; left: 0; width: calc(100% + 60rem); height: calc(100% + 60rem);
+  background: var(--sombra);
+  clip-path: polygon(calc(100% - 60rem) 0, 100% 60rem, 100% 100%, 60rem 100%, 0 calc(100% - 60rem - 2.4rem));
+}
+.editor > * { position: relative; }
+.controles { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem 1rem; padding: .8rem 1rem; background: var(--hoja); border-radius: 10px 10px 0 0; }
+.ejemplo { display: flex; align-items: center; gap: .6rem; }
+select { font: inherit; color: inherit; background: var(--hoja); border: 1px solid var(--linea); border-radius: 6px; padding: .5rem .6rem; }
+.idioma { border: 0; margin: 0 auto 0 0; padding: 3px; display: flex; background: var(--cielo); border-radius: 8px; }
+.idioma legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.idioma input { position: absolute; opacity: 0; }
+.idioma span { display: block; padding: .35rem .85rem; border-radius: 6px; cursor: pointer; }
+.idioma input:checked + span { background: var(--hoja); font-weight: 700; }
+.idioma input:focus-visible + span { outline: 3px solid #ffb400; }
+
+.hojas { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); min-height: 27rem; }
+.codigo { background: var(--hoja); border-top: 1px solid var(--linea); overflow: auto; }
+.capas { display: grid; min-width: 100%; width: max-content; min-height: 100%; }
+.capas > * { grid-area: 1 / 1; }
+.capas pre, .capas textarea, .salida { font: 450 .97rem/1.62 var(--texto-cod); tab-size: 4; margin: 0; padding: 1.1rem 1.25rem; }
+.capas pre { pointer-events: none; min-width: 100%; }
+.capas textarea { width: 100%; height: 100%; border: 0; resize: none; overflow: hidden; background: transparent; color: transparent; caret-color: var(--tinta); white-space: pre; outline-offset: -3px; }
+.capas textarea::selection { background: #a9c2ff; color: transparent; }
+.salida { background: var(--cielo); overflow: auto; max-height: 36rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.salida .error { color: var(--mal); }
+.salida .vacia { color: var(--gris); }
+.atajos { background: var(--hoja); border-top: 1px solid var(--linea); border-radius: 0 0 10px 10px; margin: 0; padding: .6rem 1.25rem; font-size: .9rem; color: var(--gris); }
+
+.pal { color: var(--ultramar); font-weight: 700; }
+.txt { color: #0c6b4f; }
+.num { color: #a13c06; }
+.com { color: #66719a; }
+.cambio { animation: cambio 1.1s ease-out; border-radius: 3px; }
+@keyframes cambio { from { background: #ffd666; } to { background: transparent; } }
+
+/* Secciones */
+.seccion { max-width: calc(1240px + 2 * var(--margen)); margin: 0 auto; padding: clamp(3rem, 7vw, 6rem) var(--margen) 0; }
+.seccion > div > p { max-width: 58ch; }
+.dos, .ayuda, .app { display: grid; gap: 1.5rem clamp(2rem, 6vw, 5rem); }
+.dos { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+.ayuda { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center; }
+.instalar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.8rem; }
+.instalar > div { border-left: 4px solid var(--linea); padding-left: 1.4rem; }
+.instalar > .tuyo { border-color: var(--ultramar); order: -1; }
+.instalar p:last-child { margin-bottom: 0; }
+.nota { color: var(--gris); font-size: .97rem; }
+.comando { display: flex; gap: .6rem; align-items: stretch; margin-bottom: 1rem; }
+.comando code, .orden, .mensaje { background: var(--cielo); border-radius: 6px; padding: .7rem .95rem; overflow-x: auto; white-space: nowrap; }
+.comando code { flex: 1; min-width: 0; }
+.orden, .mensaje { margin: 0 0 1rem; font: 450 .95rem/1.6 var(--texto-cod); white-space: pre; }
+.mensaje { padding: 1.4rem 1.5rem; margin: 0; }
+.mensaje b { color: var(--mal); font-weight: 650; }
+.app { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); align-items: center; }
+.app img { width: 100%; height: auto; display: block; border: 1px solid var(--linea); border-radius: 10px; }
+.lecturas { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1.6rem 2.5rem; margin: 0; }
+dt { font-weight: 700; margin-bottom: .2rem; }
+dd { margin: 0; color: var(--gris); }
+footer { margin-top: clamp(3rem, 8vw, 7rem); padding: 1.6rem var(--margen); background: var(--cielo); }
+footer p { max-width: 1240px; margin: 0 auto; }
+
+/* Va al final porque la propiedad 'font' la restablece: "fi" debe ocupar dos letras. */
+code, .capas pre, .capas textarea, .salida, .orden, .mensaje { font-variant-ligatures: none; }
+
+@media (max-width: 860px) {
+  .dos, .ayuda, .app, .hojas { grid-template-columns: minmax(0, 1fr); }
+  .hojas { min-height: 0; }
+  .codigo { max-height: 60vh; }
+  .salida { min-height: 9rem; }
+  .capas pre, .capas textarea { font-size: 1rem; padding: 1rem; }
+  .idioma { margin: 0; }
+  .controles button { flex: 1 1 auto; }
+  .comando { flex-direction: column; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .cambio { animation: none; }
+}

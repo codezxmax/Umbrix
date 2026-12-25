@@ -22,11 +22,5 @@ accion log_error(mensaje: text) {
 }
 
 accion log_archivo(ruta: text, nivel: text, mensaje: text) {
-    fijo linea = __log_linea(nivel, mensaje)
-    fijo previo = fs.read(ruta) si_falla ""
-    si len(previo) == 0 {
-        fs.write(ruta, linea + "\n")
-    } sino {
-        fs.write(ruta, previo + linea + "\n")
-    }
+    fs.append(ruta, __log_linea(nivel, mensaje) + "\n")
 }

@@ -4,7 +4,6 @@ mod fmt;
 mod scaffold;
 mod tools;
 mod updater;
-mod webgen;
 
 use std::env;
 use std::fs;
@@ -14,7 +13,7 @@ use std::process;
 use umbrix_ast::visit::prune_unused_acts;
 use umbrix_ast::{Diagnostic, Program};
 use umbrix_eval::modules::{Project, Sources};
-use umbrix_eval::{Interpreter, Value};
+use umbrix_eval::{stdlib, Interpreter, Value};
 use umbrix_lexer::Lexer;
 use umbrix_parser::Parser;
 use umbrix_typecheck::TypeChecker;
@@ -48,9 +47,14 @@ fn run_cli() {
                 eprintln!("Uso: umbrix run <archivo.urx>");
                 process::exit(1);
             };
+            stdlib::set_program_args(args[2..].to_vec());
             if let Err(code) = run_file(path) {
                 process::exit(code);
             }
+        }
+        "test" => {
+            let target = args.get(1).map_or(".", String::as_str);
+            process::exit(tools::run_tests(Path::new(target)));
         }
         "vm" => {
             let Some(path) = args.get(1) else {
@@ -143,7 +147,13 @@ fn run_cli() {
                 process::exit(1);
             };
             let source = read_source(path);
-            let formatted = fmt::format_source(&source);
+            let formatted = match fmt::format_source(&source) {
+                Ok(f) => f,
+                Err(errs) => {
+                    print_diagnostics(path, &source, &errs);
+                    process::exit(1);
+                }
+            };
             if let Err(e) = fs::write(path, formatted) {
                 eprintln!("No se pudo formatear '{}': {}", path, e);
                 process::exit(1);
@@ -290,6 +300,7 @@ fn run_cli() {
         "-h" | "--help" | "help" => print_help(),
         "-v" | "--version" | "version" => println!("Umbrix {}", VERSION),
         path if path.ends_with(".urx") => {
+            stdlib::set_program_args(args[1..].to_vec());
             if let Err(code) = run_file(path) {
                 process::exit(code);
             }
@@ -319,6 +330,7 @@ fn print_help() {
     println!("  umbrix                              Inicia la consola interactiva (REPL)");
     println!("  umbrix <archivo.urx>                Ejecuta un archivo Umbrix");
     println!("  umbrix run <archivo.urx>            Ejecuta con el intérprete completo");
+    println!("  umbrix test [carpeta o archivo]     Ejecuta las pruebas del proyecto");
     println!("  umbrix vm <archivo.urx>             Ejecuta en la Máquina Virtual de Bytecode");
     println!("  umbrix disasm <archivo.urx>         Muestra el bytecode desensamblado");
     println!("  umbrix build <archivo.urx> [-o out] Compila a ejecutable nativo (.exe)");
@@ -445,7 +457,7 @@ fn build_web_file(path: &str, out_path: &Path) -> Result<(), i32> {
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
-    let page = webgen::build_page(&flatten(&project)?, &title);
+    let page = umbrix_web::build_page(&flatten(&project)?, &title);
     if !page.unavailable.is_empty() {
         eprintln!(
             "Aviso: el programa usa funciones que no existen en el navegador y fallarán al llamarlas: {}",

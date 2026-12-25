@@ -1,7 +1,46 @@
 ###
-  std/datetime.urx — Fechas y horas 100% Nativas en Umbrix (.urx) sin Python!
+  std/datetime.urx — Fechas y horas nativas en Umbrix (.urx), en la hora local del equipo
+  Las fechas son textos AAAA-MM-DD, que se pueden comparar y ordenar directamente.
 ###
 
-accion fecha_hoy() -> text => time.today()
+accion fecha_hoy() -> text => time.format(time.now(), "YYYY-MM-DD")
+accion hora_actual() -> text => time.format(time.now(), "HH:mm:ss")
+
+# Fecha y hora en UTC, para guardar o intercambiar con otros sistemas.
 accion fecha_iso() -> text => time.iso()
-accion hora_actual() -> text => time.clock()
+
+# Medianoche UTC de una fecha: así un cambio de hora nunca suma ni quita un día.
+accion __fecha_ms(fecha: text) -> int => time.parse(cortar(fecha_normal(fecha), 0, 10) + "T00:00:00Z")
+accion __fecha_texto(ms: int) -> text => time.format(ms, "YYYY-MM-DD", true)
+
+# Convierte "25/12/2026" (o cualquier formato admitido) en "2026-12-25".
+accion fecha_normal(fecha: text) -> text => time.format(time.parse(fecha), "YYYY-MM-DD")
+
+accion es_fecha(fecha: text) -> bool => intentar(\() => time.parse(fecha)).ok
+
+accion fecha_sumar(fecha: text, dias: int) -> text => __fecha_texto(__fecha_ms(fecha) + dias * 86400000)
+
+# Si el mes de destino es más corto, usa su último día: 31 de enero + 1 mes = 28 de febrero.
+accion fecha_sumar_meses(fecha: text, meses: int) -> text {
+    fijo p = time.parts(__fecha_ms(fecha), true)
+    fijo indice = p.anio * 12 + p.mes - 1 + meses
+    fijo anio = int(math.floor(float(indice) / 12.0))
+    fijo mes = indice - anio * 12 + 1
+    dato dia = p.dia
+    bucle mientras verdadero {
+        fijo ms = time.make({ anio: anio, mes: mes, dia: dia }, true) ?? -1
+        si ms != -1 || dia <= 28 => dar __fecha_texto(time.make({ anio: anio, mes: mes, dia: dia }, true))
+        dia -= 1
+    }
+    dar ""
+}
+
+# Días que hay desde la primera fecha hasta la segunda (negativo si va antes).
+accion fecha_diferencia(desde: text, hasta: text) -> int =>
+    (__fecha_ms(hasta) - __fecha_ms(desde)) / 86400000
+
+# Patrones: YYYY, MM, DD, HH, mm, ss, MMMM (enero) y dddd (lunes).
+accion fecha_formatear(fecha: text, patron: text = "DD/MM/YYYY") -> text =>
+    time.format(time.parse(fecha), patron)
+
+accion fecha_dia_semana(fecha: text) -> text => time.format(__fecha_ms(fecha), "dddd", true)

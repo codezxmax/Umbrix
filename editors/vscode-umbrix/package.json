@@ -1,8 +1,8 @@
 {
   "name": "umbrix-lang",
   "displayName": "Umbrix (.urx)",
-  "description": "Soporte oficial para Umbrix (.urx): colores bilingües, botón Ejecutar, diagnósticos en vivo y autocompletado",
-  "version": "1.0.0",
+  "description": "Soporte oficial para Umbrix (.urx): colores, autocompletado en español, errores al guardar y botón Ejecutar",
+  "version": "1.1.0",
   "publisher": "codezxmax",
   "author": {
     "name": "codezxmax",
@@ -12,7 +12,9 @@
   "engines": {
     "vscode": "^1.75.0"
   },
-  "categories": ["Programming Languages"],
+  "categories": [
+    "Programming Languages"
+  ],
   "activationEvents": [
     "onLanguage:umbrix"
   ],
@@ -21,8 +23,13 @@
     "languages": [
       {
         "id": "umbrix",
-        "aliases": ["Umbrix", "umbrix"],
-        "extensions": [".urx"],
+        "aliases": [
+          "Umbrix",
+          "umbrix"
+        ],
+        "extensions": [
+          ".urx"
+        ],
         "configuration": "./language-configuration.json"
       }
     ],
@@ -38,6 +45,10 @@
         "command": "umbrix.runFile",
         "title": "Umbrix: Ejecutar archivo (.urx)",
         "icon": "$(play)"
+      },
+      {
+        "command": "umbrix.testFile",
+        "title": "Umbrix: Ejecutar como prueba (.urx)"
       },
       {
         "command": "umbrix.buildFile",
@@ -58,5 +69,10 @@
         }
       ]
     }
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/codezxmax/Umbrix.git"
   }
 }

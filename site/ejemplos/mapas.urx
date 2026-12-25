@@ -1,0 +1,12 @@
+# Contar palabras con un mapa
+fijo frase = "el gato y el perro y el ratón"
+
+fijo veces = {}
+bucle palabra en split(frase, " ") {
+    veces[palabra] = (veces[palabra] ?? 0) + 1
+}
+
+fijo orden = ordenar_por(claves(veces), \p => 0 - veces[p])
+bucle palabra en orden {
+    decir "{palabra}: " + join(map(0..veces[palabra], \_n => "■"), "")
+}

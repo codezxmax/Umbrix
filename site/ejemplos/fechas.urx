@@ -1,0 +1,11 @@
+usar "std/datetime"
+
+fijo hoy = fecha_hoy()
+decir "Hoy es {fecha_formatear(hoy, "dddd DD de MMMM de YYYY")}."
+
+fijo entrega = fecha_sumar(hoy, 45)
+decir "En 45 días será {fecha_formatear(entrega)}."
+
+fijo anio = int(cortar(hoy, 0, 4))
+fijo faltan = fecha_diferencia(hoy, "{anio + 1}-01-01")
+decir "Faltan {faltan} días para {anio + 1}."

@@ -1,0 +1,13 @@
+# 'opciones' declara los únicos valores posibles.
+# Borra uno de los casos de 'segun' y ejecuta: Umbrix te avisa cuál falta.
+opciones Semaforo { Rojo, Amarillo, Verde }
+
+accion que_hacer(luz: Semaforo) -> text => segun luz {
+    Semaforo.Rojo => "Detente"
+    Semaforo.Amarillo => "Baja la velocidad"
+    Semaforo.Verde => "Avanza"
+}
+
+bucle nombre, luz en Semaforo {
+    decir "{nombre}: {que_hacer(luz)}"
+}

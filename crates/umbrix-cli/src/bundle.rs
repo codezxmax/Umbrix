@@ -2,8 +2,8 @@ use std::env;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path};
-use umbrix_eval::modules::{find_std_dir, Project, BUNDLE_DIR_VAR, PACKAGES_DIR};
-use umbrix_eval::Interpreter;
+use umbrix_eval::modules::{Project, BUNDLE_DIR_VAR, PACKAGES_DIR};
+use umbrix_eval::{stdlib, Interpreter};
 
 const ENTRY_NAME: &str = "__entry.urx";
 const BUNDLE_MAGIC: &[u8; 16] = b"UMBRIX_BUNDLE_V1";
@@ -54,6 +54,7 @@ fn run_payload(payload: &[u8]) -> Result<i32, String> {
     let result = unpack_payload(payload, &root).and_then(|_| {
         // Lets the app find the files added with --asset.
         env::set_var(BUNDLE_DIR_VAR, &root);
+        stdlib::set_program_args(env::args().skip(1).collect());
         let entry = root.join(ENTRY_NAME);
         let source = fs::read_to_string(&entry).map_err(|e| e.to_string())?;
         let project = match Project::load(ENTRY_NAME, &source, &root) {
@@ -87,8 +88,9 @@ fn is_safe_relative(rel: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_)))
 }
 
-/// Bundles `<entry_urx>`, the modules it imports, all `std/*.urx` and the optional asset
-/// files into a single executable that runs without Umbrix or Rust installed.
+/// Bundles `<entry_urx>`, the modules it imports and the optional asset files into a
+/// single executable that runs without Umbrix or Rust installed. The standard library
+/// already travels inside the program.
 pub fn create_bundle(
     entry_urx: &str,
     out_exe: &Path,
@@ -115,7 +117,15 @@ pub fn create_bundle(
             .collect::<String>()
     })?;
     let root = entry_dir.canonicalize().map_err(|e| e.to_string())?;
-    for module in project.modules.iter().filter(|m| !m.is_std) {
+    for module in project.modules.iter().filter(|m| !m.is_embedded) {
+        let bytes = fs::read(&module.path)
+            .map_err(|e| format!("No se pudo leer '{}': {}", module.path.display(), e))?;
+        // A module of `std/` found on disk replaces the embedded one: keep that version.
+        if module.is_std {
+            let name = module.path.file_name().unwrap_or_default().to_string_lossy();
+            files.push((format!("std/{}", name), bytes));
+            continue;
+        }
         // Installed packages may live in a parent folder; everything else hangs from the app.
         let packaged = module
             .path
@@ -132,8 +142,6 @@ pub fn create_bundle(
                     root.display()
                 )
             })?;
-        let bytes = fs::read(&module.path)
-            .map_err(|e| format!("No se pudo leer '{}': {}", module.path.display(), e))?;
         files.push((rel.to_string_lossy().replace('\\', "/"), bytes));
     }
     files.push((ENTRY_NAME.to_string(), entry_bytes));
@@ -150,22 +158,6 @@ pub fn create_bundle(
             ));
         }
         files.push((rel, bytes));
-    }
-
-    // Include all std/*.urx modules so the bundled .exe works 100% offline on any PC
-    if let Some(std_dir) = find_std_dir(entry_dir) {
-        if let Ok(entries) = fs::read_dir(&std_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.extension().and_then(|s| s.to_str()) == Some("urx") {
-                    if let (Some(name), Ok(bytes)) =
-                        (p.file_name().and_then(|s| s.to_str()), fs::read(&p))
-                    {
-                        files.push((format!("std/{}", name), bytes));
-                    }
-                }
-            }
-        }
     }
 
     let payload = pack_payload(&files);

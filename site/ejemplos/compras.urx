@@ -1,0 +1,20 @@
+# Una lista de compras, de la A a la Z
+estructura Producto {
+    nombre: text,
+    precio: int,
+    cantidad: int = 1
+}
+
+fijo compras = [
+    Producto { nombre: "Pan", precio: 1200 },
+    Producto { nombre: "Café", precio: 5990, cantidad: 2 },
+    Producto { nombre: "Azúcar", precio: 1190 }
+]
+
+dato total = 0
+bucle p en ordenar_por(compras, \p => p.nombre) {
+    fijo subtotal = p.precio * p.cantidad
+    total += subtotal
+    decir "{p.cantidad} x {p.nombre}: ${subtotal}"
+}
+decir "Total: ${total}"

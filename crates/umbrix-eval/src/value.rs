@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
+use crate::task::Task;
+use crate::value_map::ValueMap;
 use umbrix_ast::{Param, Stmt};
 
 #[derive(Debug, Clone)]
@@ -16,7 +18,7 @@ pub struct UserAction {
 #[derive(Debug, Clone)]
 pub struct ShapeInstance {
     pub name: String,
-    pub fields: Rc<RefCell<HashMap<String, Value>>>,
+    pub fields: Rc<RefCell<ValueMap>>,
 }
 
 #[derive(Debug, Clone)]
@@ -26,11 +28,21 @@ pub enum Value {
     Bool(bool),
     Text(String),
     List(Rc<RefCell<Vec<Value>>>),
-    Map(Rc<RefCell<HashMap<String, Value>>>),
+    Map(Rc<RefCell<ValueMap>>),
     Shape(ShapeInstance),
     Action(Rc<UserAction>),
     Builtin(String),
+    /// One of the values of `opciones Estado { ... }`.
+    Variant(Rc<VariantValue>),
+    /// Background work started by `paralelo { ... }` used as a value.
+    Task(Arc<Task>),
     Void,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VariantValue {
+    pub set: String,
+    pub name: String,
 }
 
 impl Value {
@@ -44,6 +56,8 @@ impl Value {
             Value::Map(_) => "map".into(),
             Value::Shape(s) => s.name.clone(),
             Value::Action(_) | Value::Builtin(_) => "act".into(),
+            Value::Variant(v) => v.set.clone(),
+            Value::Task(_) => "tarea".into(),
             Value::Void => "void".into(),
         }
     }
@@ -67,6 +81,7 @@ impl Value {
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Text(a), Value::Text(b)) => a == b,
             (Value::Void, Value::Void) => true,
+            (Value::Variant(a), Value::Variant(b)) => a == b,
             (Value::List(a), Value::List(b)) => {
                 let a = a.borrow();
                 let b = b.borrow();
@@ -138,12 +153,14 @@ impl Value {
             Value::Text(s) => s.clone(),
             Value::Action(a) => format!("<act {}>", a.name),
             Value::Builtin(name) => format!("<builtin {}>", name),
+            Value::Variant(v) => v.name.clone(),
+            Value::Task(_) => "<tarea>".into(),
             _ => "void".into(),
         }
     }
 }
 
-fn render_fields(fields: &HashMap<String, Value>, parents: &mut Vec<*const ()>) -> String {
+fn render_fields(fields: &ValueMap, parents: &mut Vec<*const ()>) -> String {
     let mut pairs: Vec<String> = fields
         .iter()
         .map(|(k, v)| format!("{}: {}", k, v.render(parents)))

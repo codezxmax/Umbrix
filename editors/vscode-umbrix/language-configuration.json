@@ -3,6 +3,10 @@
     "lineComment": "#",
     "blockComment": ["###", "###"]
   },
+  "indentationRules": {
+    "increaseIndentPattern": "^((?!#).)*\\{[^}\"]*$",
+    "decreaseIndentPattern": "^\\s*\\}"
+  },
   "brackets": [
     ["{", "}"],
     ["[", "]"],

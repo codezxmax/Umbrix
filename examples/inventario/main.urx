@@ -1,0 +1,141 @@
+###
+  Inventario — aplicación completa de ejemplo en Umbrix (.urx)
+  Usuarios con clave, base de datos SQLite, movimientos de stock, búsqueda y exportación
+  a CSV. No necesita instalar nada más que Umbrix.
+
+  Ejecuta:   umbrix run examples/inventario/main.urx
+  Abre:      http://127.0.0.1:8085   (la primera vez te pide crear la cuenta)
+  Un .exe:   umbrix bundle examples/inventario/main.urx -o Inventario.exe
+
+  datos.urx   guarda y consulta los productos
+  vistas.urx  dibuja las páginas
+  main.urx    recibe las peticiones y decide qué hacer
+###
+
+usar "std/web"
+usar "std/auth"
+usar "std/session"
+usar "std/router"
+usar "std/csv"
+usar "datos"
+usar "vistas"
+
+fijo PUERTO = 8085
+
+accion usuario_actual(req) -> text {
+    fijo leida = session_leer(SESIONES, req.cookies["sesion"] ?? "")
+    dar si leida.ok { leida.sesion.usuario } sino { "" }
+}
+
+# Envuelve una acción para que solo responda a quien inició sesión.
+accion privada(pagina) => \req => __si_hay_sesion(req, pagina)
+
+accion __si_hay_sesion(req, pagina) {
+    fijo usuario = usuario_actual(req)
+    si usuario == "" => dar redirigir("/entrar")
+    dar pagina(req, usuario)
+}
+
+accion con_estado(respuesta, codigo: int) {
+    respuesta.status = codigo
+    dar respuesta
+}
+
+# --- Cuentas ---
+
+accion ver_entrada(req) => web.html(vista_entrada(hay_usuarios()))
+
+accion crear_cuenta(req) {
+    # Solo la primera persona puede registrarse: queda como dueña del inventario.
+    si hay_usuarios() => dar redirigir("/entrar")
+    fijo f = web.form(req.body)
+    si len(trim(f.usuario)) < 3 || len(f.clave) < 8 {
+        dar con_estado(web.html(vista_entrada(false, "El usuario necesita 3 caracteres y la clave 8.")), 422)
+    }
+    auth_registrar(USUARIOS, trim(f.usuario), f.clave)
+    dar abrir_sesion(trim(f.usuario))
+}
+
+accion entrar(req) {
+    fijo f = web.form(req.body)
+    si auth_login(USUARIOS, trim(f.usuario), f.clave).ok => dar abrir_sesion(trim(f.usuario))
+    dar con_estado(web.html(vista_entrada(true, "Usuario o clave incorrectos.")), 401)
+}
+
+accion abrir_sesion(usuario: text) =>
+con_cookie(redirigir("/"), "sesion", session_crear(SESIONES, usuario, "dueño").token)
+
+accion salir(req) {
+    session_destruir(SESIONES, req.cookies["sesion"] ?? "")
+    dar redirigir("/entrar")
+}
+
+# --- Productos ---
+
+accion ver_productos(req, usuario: text) {
+    fijo busqueda = trim(req.query["q"] ?? "")
+    dar web.html(vista_productos(usuario, productos(busqueda), resumen(), busqueda))
+}
+
+accion guardar_producto(req, usuario: text) {
+    fijo f = web.form(req.body)
+    fijo intento = intentar(\() => crear_producto(
+    trim(f.nombre),
+    int(f.stock) ?? fallar("Las unidades deben ser un número entero."),
+    float(f.precio) ?? fallar("El precio debe ser un número."),
+    usuario
+    ))
+    si intento.ok => dar redirigir("/")
+    dar con_estado(web.html(vista_productos(usuario, productos(), resumen(), "", intento.error)), 422)
+}
+
+accion ver_producto(req, usuario: text) {
+    fijo p = producto(int(req.params.id) ?? 0)
+    si len(p) == 0 => dar con_estado(web.html(vista_mensaje(usuario, "Ese producto no existe.")), 404)
+    dar web.html(vista_producto(usuario, p[0], movimientos(p[0].id)))
+}
+
+accion mover(req, usuario: text) {
+    fijo id = int(req.params.id) ?? 0
+    fijo f = web.form(req.body)
+    fijo intento = intentar(\() => registrar_movimiento(
+    id,
+    Movimiento[f.tipo],
+    int(f.cantidad) ?? fallar("La cantidad debe ser un número entero."),
+    usuario
+    ))
+    si intento.ok => dar redirigir("/productos/{id}")
+    fijo p = producto(id)
+    si len(p) == 0 => dar con_estado(web.html(vista_mensaje(usuario, "Ese producto no existe.")), 404)
+    dar con_estado(web.html(vista_producto(usuario, p[0], movimientos(id), intento.error)), 422)
+}
+
+accion borrar(req, usuario: text) {
+    borrar_producto(int(req.params.id) ?? 0)
+    dar redirigir("/")
+}
+
+accion exportar(req, usuario: text) {
+    fijo csv_texto = csv_stringify(["id", "nombre", "stock", "precio"], productos())
+    fijo respuesta = con_cabecera(web.text(csv_texto), "Content-Type", "text/csv; charset=utf-8")
+    dar con_cabecera(respuesta, "Content-Disposition", "attachment; filename=inventario.csv")
+}
+
+# --- Rutas ---
+
+preparar_datos()
+
+dato rutas = router_nuevo()
+router_get(rutas, "/", privada(ver_productos))
+router_get(rutas, "/entrar", ver_entrada)
+router_post(rutas, "/entrar", entrar)
+router_post(rutas, "/registro", crear_cuenta)
+router_post(rutas, "/salir", salir)
+router_post(rutas, "/productos", privada(guardar_producto))
+router_get(rutas, "/productos/:id", privada(ver_producto))
+router_post(rutas, "/productos/:id/mover", privada(mover))
+router_post(rutas, "/productos/:id/borrar", privada(borrar))
+router_get(rutas, "/inventario.csv", privada(exportar))
+
+decir "Los datos se guardan en la carpeta '{CARPETA}'."
+router_iniciar(rutas, PUERTO)

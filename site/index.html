@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Umbrix, el lenguaje de programación en español</title>
+<meta name="description" content="Programa en español y convierte tu idea en una web o en un programa para Windows, Linux y macOS. Pruébalo aquí mismo, sin instalar nada.">
+<meta name="theme-color" content="#1b3bc4">
+<link rel="icon" href="umbrix-icon.svg" type="image/svg+xml">
+<link rel="preload" href="fuentes/chivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+
+<div class="portada">
+  <header class="barra">
+    <a class="marca" href="./"><img src="umbrix-icon.svg" alt="" width="34" height="34">Umbrix</a>
+    <nav aria-label="Principal">
+      <a href="#instalar">Instalar</a>
+      <a href="https://github.com/codezxmax/Umbrix/blob/main/docs/MANUAL_COMPLETO.md">Manual</a>
+      <a href="https://github.com/codezxmax/Umbrix">Código</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>Programa en el idioma en que piensas</h1>
+    <p class="entrada">Umbrix es un lenguaje de programación en español. Este editor es de verdad: cambia el código y ejecútalo.</p>
+
+    <section class="editor" aria-label="Editor de Umbrix">
+      <div class="controles">
+        <label class="ejemplo">Ejemplo
+          <select id="ejemplo">
+            <option value="compras">Lista de compras</option>
+            <option value="opciones">Semáforo</option>
+            <option value="mapas">Contar palabras</option>
+            <option value="errores">Cuando algo falla</option>
+            <option value="fechas">Fechas</option>
+            <option value="ayuda">Un error a propósito</option>
+          </select>
+        </label>
+        <fieldset class="idioma">
+          <legend>Palabras del lenguaje</legend>
+          <label><input type="radio" name="idioma" value="espanol" checked><span>En español</span></label>
+          <label><input type="radio" name="idioma" value="corto"><span>En forma corta</span></label>
+        </fieldset>
+        <button id="enlace" class="secundario" type="button">Copiar enlace</button>
+        <button id="ejecutar" type="button" disabled>Ejecutar</button>
+      </div>
+      <div class="hojas">
+        <div class="codigo">
+          <div class="capas">
+            <pre id="colores" aria-hidden="true"></pre>
+            <textarea id="codigo" aria-label="Código" aria-describedby="atajos" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+          </div>
+        </div>
+        <pre id="salida" class="salida" role="log" aria-label="Resultado" tabindex="0">Preparando Umbrix…</pre>
+      </div>
+      <p id="atajos" class="atajos">Ctrl + Enter ejecuta. Esc y luego Tab sale del editor. El código no se envía a ningún servidor.</p>
+    </section>
+  </main>
+</div>
+
+<section id="instalar" class="seccion dos">
+  <div>
+    <h2>Instálalo en tu equipo</h2>
+    <p>Es un solo programa, con la librería estándar incluida. No necesitas instalar nada más.</p>
+  </div>
+  <div class="instalar">
+    <div data-sistema="windows">
+      <h3>Windows</h3>
+      <p><a class="boton" href="https://github.com/codezxmax/Umbrix/releases/latest">Descargar el instalador</a></p>
+      <p class="nota">Elige <b>Umbrix-Setup</b> en la lista de archivos. También agrega el soporte para VS Code.</p>
+    </div>
+    <div data-sistema="unix">
+      <h3>Linux y macOS</h3>
+      <div class="comando"><code id="comando">curl -fsSL https://raw.githubusercontent.com/codezxmax/Umbrix/main/install.sh | sh</code><button id="copiar" class="secundario" type="button">Copiar</button></div>
+      <p class="nota">Se instala en tu carpeta personal, sin permisos de administrador.</p>
+    </div>
+  </div>
+</section>
+
+<section class="seccion ayuda">
+  <div>
+    <h2>Te dice qué corregir</h2>
+    <p>Umbrix revisa el programa antes de ejecutarlo. Encuentra nombres mal escritos, datos del tipo equivocado y casos que olvidaste, y propone el arreglo.</p>
+    <p><button id="ver-error" class="secundario" type="button">Probar este error en el editor</button></p>
+  </div>
+  <pre class="mensaje" tabindex="0" aria-label="Ejemplo de mensaje de error"><b>Error de tipos: 'math.sqtr' no existe</b>
+  --&gt; programa.urx:5:7
+    |
+  5 | decir math.sqtr(lado)
+    |       <b>^^^^^^^^^</b>
+  ayuda: ¿Quisiste decir 'sqrt'?</pre>
+</section>
+
+<section class="seccion app">
+  <div>
+    <h2>Llega hasta una aplicación completa</h2>
+    <p>Este inventario tiene cuentas con clave, base de datos, búsqueda, historial y exportación a Excel. Está escrito por completo en Umbrix, en tres archivos.</p>
+    <p>Un comando lo convierte en un único programa que funciona en equipos sin Umbrix:</p>
+    <pre class="orden" tabindex="0"><code>umbrix bundle main.urx -o Inventario.exe</code></pre>
+    <p><a href="https://github.com/codezxmax/Umbrix/tree/main/examples/inventario">Leer el código del inventario</a></p>
+  </div>
+  <img src="inventario.png" width="1100" height="600" loading="lazy" alt="Pantalla del inventario con el resumen de productos, unidades y valor total, y la lista con sus precios">
+</section>
+
+<section class="seccion">
+  <h2>Sigue aprendiendo</h2>
+  <dl class="lecturas">
+    <div><dt><a href="https://github.com/codezxmax/Umbrix/blob/main/docs/APRENDER_UMBRIX.md">Guía rápida</a></dt><dd>Lo esencial en una lectura corta, sin experiencia previa.</dd></div>
+    <div><dt><a href="https://github.com/codezxmax/Umbrix/blob/main/docs/MANUAL_COMPLETO.md">Manual completo</a></dt><dd>Todo el lenguaje, con recetas para web, escritorio y datos.</dd></div>
+    <div><dt><a href="api.html">Módulos de la librería</a></dt><dd>Las acciones que puedes importar con <code>usar</code>.</dd></div>
+    <div><dt><a href="https://github.com/codezxmax/Umbrix/blob/main/CONTRIBUTING.md">Participar</a></dt><dd>Cómo reportar un problema o proponer una mejora.</dd></div>
+  </dl>
+</section>
+
+<footer>
+  <p>Umbrix es software libre con licencia MIT, creado por <a href="https://github.com/codezxmax">codezxmax</a>.</p>
+</footer>
+
+<script type="module" src="editor.js"></script>
+</body>
+</html>

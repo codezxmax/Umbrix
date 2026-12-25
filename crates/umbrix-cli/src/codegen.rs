@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -54,13 +56,43 @@ fn compile_with_rustc(tmp_rs: &Path, rs_code: &str, output_path: &Path) -> Resul
     Ok(())
 }
 
+thread_local! {
+    /// Default values of each act, by position, already translated.
+    static DEFAULTS: RefCell<HashMap<String, Vec<Option<String>>>> = RefCell::default();
+    static ENUMS: RefCell<HashSet<String>> = RefCell::default();
+}
+
+/// Collects what calls and field accesses need to know about the declarations.
+fn collect_declarations(program: &Program) -> Result<(), String> {
+    ENUMS.with_borrow_mut(|enums| {
+        enums.clear();
+        enums.extend(program.stmts.iter().filter_map(|s| match &s.kind {
+            StmtKind::EnumDecl { name, .. } => Some(name.clone()),
+            _ => None,
+        }));
+    });
+    DEFAULTS.with_borrow_mut(HashMap::clear);
+    for stmt in &program.stmts {
+        if let StmtKind::ActDecl { name, params, .. } = &stmt.kind {
+            let values: Result<Vec<Option<String>>, String> = params
+                .iter()
+                .map(|p| p.default.as_ref().map(emit_expr).transpose())
+                .collect();
+            let values = values?;
+            DEFAULTS.with_borrow_mut(|d| d.insert(name.clone(), values));
+        }
+    }
+    Ok(())
+}
+
 fn emit_rust_program(program: &Program) -> Result<String, String> {
+    collect_declarations(program)?;
     let mut defs = String::new();
     let mut main_body = String::new();
 
     for stmt in &program.stmts {
         match &stmt.kind {
-            StmtKind::ActDecl { .. } | StmtKind::ShapeDecl { .. } => {
+            StmtKind::ActDecl { .. } | StmtKind::ShapeDecl { .. } | StmtKind::EnumDecl { .. } => {
                 defs.push_str(&emit_stmt(stmt, 0)?);
                 defs.push('\n');
             }
@@ -271,7 +303,11 @@ fn emit_stmt(stmt: &Stmt, level: usize) -> Result<String, String> {
             Ok(out)
         }
         StmtKind::LoopIn {
+            value_var: Some(_), ..
+        } => Err(unsupported("'bucle clave, valor en'")),
+        StmtKind::LoopIn {
             var,
+            value_var: None,
             iterable,
             body,
         } => {
@@ -285,6 +321,16 @@ fn emit_stmt(stmt: &Stmt, level: usize) -> Result<String, String> {
         StmtKind::Stop => Ok(format!("{}break;\n", ind)),
         StmtKind::Skip => Ok(format!("{}continue;\n", ind)),
         StmtKind::ExprStmt(expr) => Ok(format!("{}{};\n", ind, emit_expr(expr)?)),
+        StmtKind::EnumDecl { name, variants } => {
+            let arms: String = variants
+                .iter()
+                .map(|v| format!("Self::{} => {:?}, ", v, v))
+                .collect();
+            Ok(format!(
+                "#[derive(Debug, Clone, Copy, PartialEq)]\nenum {name} {{ {} }}\nimpl std::fmt::Display for {name} {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{ f.write_str(match self {{ {arms}}}) }}\n}}\n",
+                variants.join(", ")
+            ))
+        }
         StmtKind::Use { .. } => Err(unsupported("'use' dentro de un bloque")),
         StmtKind::DestructureMap { .. } | StmtKind::DestructureList { .. } => {
             Err(unsupported("la desestructuración"))
@@ -344,6 +390,11 @@ fn emit_expr(expr: &Expr) -> Result<String, String> {
             Ok(format!("{} {{ {} }}", name, parts.join(", ")))
         }
         ExprKind::FieldAccess { object, field } => {
+            if let ExprKind::Ident(set) = &object.kind {
+                if ENUMS.with_borrow(|e| e.contains(set)) {
+                    return Ok(format!("{}::{}", set, field));
+                }
+            }
             Ok(format!("{}.{}", emit_expr(object)?, field))
         }
         ExprKind::Grouping(inner) => Ok(format!("({})", emit_expr(inner)?)),
@@ -383,6 +434,12 @@ fn emit_expr(expr: &Expr) -> Result<String, String> {
                 a_str.push(arg);
             }
             if let ExprKind::Ident(name) = &callee.kind {
+                // Rust has no default values: complete the call with them.
+                DEFAULTS.with_borrow(|defaults| {
+                    if let Some(params) = defaults.get(name) {
+                        a_str.extend(params.iter().skip(a_str.len()).flatten().cloned());
+                    }
+                });
                 match name.as_str() {
                     "say" => return Ok(format!("__umbrix_say({})", a_str.join(", "))),
                     "text" => return Ok(format!("__umbrix_text({})", a_str.join(", "))),
@@ -397,6 +454,41 @@ fn emit_expr(expr: &Expr) -> Result<String, String> {
         ExprKind::Index { object, index } => {
             Ok(format!("{}[({}) as usize]", emit_expr(object)?, emit_expr(index)?))
         }
+        ExprKind::If {
+            condition,
+            then_value,
+            else_value,
+        } => Ok(format!(
+            "(if {} {{ {} }} else {{ {} }})",
+            emit_expr(condition)?,
+            emit_expr(then_value)?,
+            emit_expr(else_value)?
+        )),
+        ExprKind::Match { subject, arms } => {
+            let mut out = format!("{{ let __umbrix_m = {}; ", emit_expr(subject)?);
+            let mut open = true;
+            for (pattern, value) in arms {
+                let value = emit_expr(value)?;
+                match pattern {
+                    MatchPattern::Expr(p) => out.push_str(&format!(
+                        "if __umbrix_m == {} {{ {} }} else ",
+                        emit_expr(p)?,
+                        value
+                    )),
+                    MatchPattern::Wildcard => {
+                        out.push_str(&format!("{{ {} }}", value));
+                        open = false;
+                        break;
+                    }
+                }
+            }
+            if open {
+                out.push_str("{ panic!(\"Ningún caso de 'match' coincide\") }");
+            }
+            out.push_str(" }");
+            Ok(out)
+        }
+        ExprKind::Spawn { .. } => Err(unsupported("'paralelo' usado como valor")),
         ExprKind::Rescue { .. } => Err(unsupported("el rescate de errores ('or', 'si_falla', '??')")),
         ExprKind::Bridge { .. } => Err(unsupported("los puentes ('bridge')")),
         ExprKind::Placeholder => Err(unsupported("el comodín '_' fuera de un pipeline")),

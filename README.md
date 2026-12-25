@@ -10,10 +10,10 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Lenguaje-Umbrix%20(.urx)-0ea5e9?style=flat-square" alt="Umbrix" />
-  <img src="https://img.shields.io/badge/Versi%C3%B3n-v1.2.0-2563eb?style=flat-square" alt="v1.2.0" />
+  <img src="https://img.shields.io/badge/Versi%C3%B3n-v1.3.0-2563eb?style=flat-square" alt="v1.3.0" />
   <img src="https://img.shields.io/badge/Licencia-MIT-22c55e?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/Stdlib-48%20m%C3%B3dulos%20.urx-6366f1?style=flat-square" alt="48 módulos" />
-  <img src="https://img.shields.io/badge/Tests-133%2F133%20.urx-10b981?style=flat-square" alt="133/133 tests" />
+  <img src="https://img.shields.io/badge/Tests-148%2F148%20.urx-10b981?style=flat-square" alt="148/148 tests" />
   <a href="https://github.com/codezxmax/Umbrix/actions/workflows/ci.yml">
     <img src="https://github.com/codezxmax/Umbrix/actions/workflows/ci.yml/badge.svg" alt="CI Status" />
   </a>
@@ -30,19 +30,27 @@
 | **Seguridad estilo Rust** | Sin `null` implícito, inmutabilidad por defecto, rescate explícito (`or` / `si_falla` / `??`), `Result<T, E>`, `check --strict` y `lint`. |
 | **Listo para usuarios finales** | Web (`build --web`) y apps/instaladores de escritorio (`bundle`) funcionan en cualquier PC **sin necesidad de tener Umbrix instalado**. |
 | **Todo incluido (48 módulos)** | Web, SSR, sesiones, UI moderna, escritorio nativo estilo Tauri, BD documental, SQL, CSV/Excel/PDF, IA/ML, RAG, criptografía SHA-256, regex, instaladores y self-hosting. |
-| **Extensión oficial de VS Code** | Colores bilingües, botón ▶ Ejecutar, diagnósticos al guardar y autocompletado (`umbrix-lang-1.0.0.vsix`). |
+| **Extensión oficial de VS Code** | Colores bilingües, botón ▶ Ejecutar, diagnósticos al guardar y autocompletado (`umbrix-lang-1.1.0.vsix`). |
 
 ---
+
+**[Pruébalo en tu navegador, sin instalar nada](https://codezxmax.github.io/Umbrix/)**
 
 ## Instalación en 1 clic
 
 ### Windows (Recomendado)
 
-Descarga y ejecuta **[`Umbrix-Setup-v1.2.0.exe`](https://github.com/codezxmax/Umbrix/releases/tag/v1.2.0)**. Instala automáticamente:
+Descarga y ejecuta **[`Umbrix-Setup-v1.3.0.exe`](https://github.com/codezxmax/Umbrix/releases/tag/v1.3.0)**. Instala automáticamente:
 
 - `umbrix.exe` (con icono oficial azul moderno) y configuración del `PATH`.
 - Los 48 módulos `std/*.urx` en `%USERPROFILE%\.umbrix\std\`.
-- La extensión oficial de VS Code (`umbrix-lang-1.0.0.vsix`) si tienes `code` instalado.
+- La extensión oficial de VS Code (`umbrix-lang-1.1.0.vsix`) si tienes `code` instalado.
+
+### Linux y macOS
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/codezxmax/Umbrix/main/install.sh | sh
+```
 
 ### Desde código fuente (Windows / Linux / macOS)
 
@@ -58,10 +66,8 @@ En Windows, ejecuta `.\install.ps1` para instalar globalmente el binario, la lib
 
 ```powershell
 umbrix update --check   # Consulta si hay una nueva versión
-umbrix update           # Descarga la última versión, verifica su SHA-256 y la instala (Windows)
+umbrix update           # Descarga la última versión, verifica su SHA-256 y la instala
 ```
-
-En Linux y macOS actualiza con `git pull` y `cargo install --path crates/umbrix-cli --locked --force`.
 
 ---
 
@@ -87,7 +93,7 @@ estructura Proyecto {
     accion etiqueta() -> text => "{self.nombre} v{self.version}"
 }
 
-fijo app = Proyecto { nombre: "Umbrix", version: "1.2.0" }
+fijo app = Proyecto { nombre: "Umbrix", version: "1.3.0" }
 fijo total = [1, 2, 3, 4, 5]
     |> map(\x => x * 10)
     |> filter(\x => x > 20)
@@ -116,6 +122,7 @@ desktop_app("Mi App Umbrix", 8090, 960, 640, rutas)
 |---|---|
 | `umbrix` / `umbrix repl` | Consola interactiva (REPL) |
 | `umbrix <archivo.urx>` / `umbrix run <archivo.urx>` | Ejecuta con el intérprete AST completo |
+| `umbrix test [carpeta]` | Ejecuta las pruebas del proyecto |
 | `umbrix vm <archivo.urx>` | Ejecuta en la Máquina Virtual de Bytecode (experimental, [subconjunto del lenguaje](docs/MANUAL_COMPLETO.md#qué-admite-cada-motor)) |
 | `umbrix disasm <archivo.urx>` | Muestra el bytecode desensamblado |
 | `umbrix build <archivo.urx> [-o out]` | Compila a ejecutable nativo con `rustc` (experimental, [subconjunto del lenguaje](docs/MANUAL_COMPLETO.md#qué-admite-cada-motor)) |
@@ -145,7 +152,7 @@ desktop_app("Mi App Umbrix", 8090, 960, 640, rutas)
 | **Datos y Ofimática** (18) | `db`, `sql`, `docs`, `csv`, `excel`, `office`, `pdf`, `zip`, `etl`, `regex`, `datetime`, `crypto`, `auth`, `scrape`, `image`, `email`, `cron`, `installer` |
 | **IA, ML e Interop** (6) | `ai`, `tensor`, `pytorch`, `embeddings`, `ocr`, `interop` |
 
-> La mayoría de los módulos son **100% nativos (0 dependencias externas)**. Los puentes opcionales (`sql`, `pdf`, `ocr`, `pytorch`, `image`, `excel`, `email`, `zip`, `interop`) se conectan automáticamente con Python, Node.js, TypeScript o PHP si están presentes.
+> La mayoría de los módulos son **100% nativos (0 dependencias externas)**. Los puentes opcionales (`pdf`, `ocr`, `pytorch`, `image`, `excel`, `email`, `zip`, `interop`) se conectan automáticamente con Python, Node.js, TypeScript o PHP si están presentes.
 
 ---
 
@@ -164,10 +171,11 @@ Umbrix/
 │   ├── umbrix-lexer/     #   Tokenizador bilingüe
 │   ├── umbrix-parser/    #   Parser recursivo
 │   ├── umbrix-typecheck/ #   Verificador de tipos y modo estricto
-│   └── umbrix-vm/        #   Máquina Virtual de bytecode + desensamblador
+│   ├── umbrix-vm/        #   Máquina Virtual de bytecode + desensamblador
+│   └── umbrix-web/       #   Compilador a página web y editor en línea
 ├── docs/                 # Manual completo, guía rápida, spec y api.html
 ├── editors/              # Extensión VS Code (.vsix y código fuente)
-├── examples/             # 15 ejemplos ejecutables (.urx) + HTML demo
+├── examples/             # Ejemplos ejecutables; inventario/ es una app completa
 ├── scripts/              # Script generador de Umbrix-Setup-vX.Y.Z.exe
 ├── std/                  # 48 módulos de librería estándar en puro .urx
 ├── tests/                # Suite en puro Umbrix (suite.urx) y programas de comparación entre motores
@@ -181,12 +189,12 @@ Umbrix/
 
 ```powershell
 cargo test --workspace
-umbrix run tests/suite.urx
+umbrix test
 ```
 
 Resultado actual verificado:
 - **Rust Workspace:** pruebas unitarias de cada crate y pruebas de extremo a extremo (`crates/umbrix-cli/tests`) que cargan todos los módulos `std`, revisan los ejemplos y los fragmentos del manual, y comparan la salida del intérprete, la VM y la web.
-- **Suite Umbrix (`.urx`):** `133/133` pruebas aprobadas, `0` fallos. Si alguna falla, el comando termina con código `1`.
+- **Suite Umbrix (`.urx`):** `148/148` pruebas aprobadas, `0` fallos. Si alguna falla, el comando termina con código `1`.
 
 ---
 
@@ -207,4 +215,4 @@ Distribuido bajo la **[Licencia MIT](LICENSE)**. Copyright © 2026 **codezxmax**
 
 - **[@codezxmax](https://github.com/codezxmax)** — Creador y mantenedor principal de Umbrix.
 
-Las contribuciones, reportes de errores y sugerencias son bienvenidos mediante issues y pull requests en [github.com/codezxmax/Umbrix](https://github.com/codezxmax/Umbrix).
+Las contribuciones, reportes de errores y sugerencias son bienvenidos: lee [CONTRIBUTING.md](CONTRIBUTING.md) y abre un issue o un pull request en [github.com/codezxmax/Umbrix](https://github.com/codezxmax/Umbrix).

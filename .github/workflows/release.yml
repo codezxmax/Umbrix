@@ -1,15 +1,16 @@
 name: Release
 
-# Genera el instalador de Windows y lo prueba en una carpeta limpia.
-#  - En un pull request que toca la versión o el instalador: solo compila y prueba.
-#  - Al publicar un release en GitHub: además adjunta el instalador, la DLL y la extensión.
+# Genera las descargas de Windows, Linux y macOS, y prueba cada una en una carpeta limpia.
+#  - En un pull request que toca la versión o los instaladores: solo compila y prueba.
+#  - Al publicar un release en GitHub: además adjunta los archivos.
 on:
   release:
     types: [ published ]
   pull_request:
     paths:
       - Cargo.toml
-      - scripts/build-installer.ps1
+      - scripts/**
+      - install.sh
       - .github/workflows/release.yml
 
 permissions:
@@ -78,6 +79,12 @@ jobs:
           $code = "import ctypes, os; l = ctypes.CDLL(os.environ['UMBRIX_DLL']); l.umbrix_eval_c.restype = ctypes.c_void_p; p = l.umbrix_eval_c(b'say 6 * 7'); print(ctypes.string_at(p).decode()); l.umbrix_free_string(ctypes.c_void_p(p))"
           Expect "umbrix_ffi.dll" (python -c $code) "42"
 
+          Set-Content datos.urx "usar `"std/sql`"`nsql_exec(`"a.db`", `"CREATE TABLE t (n TEXT)`")`nsql_exec_params(`"a.db`", `"INSERT INTO t VALUES (?)`", [`"ñ`"])`ndecir sql_query(`"a.db`", `"SELECT n FROM t`")" -Encoding utf8NoBOM
+          & $umbrix bundle datos.urx -o datos.exe
+          $env:PATH = "$env:SystemRoot/System32"
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          Expect "SQLite sin Python en el PATH" (& ./datos.exe) "[{ n: ñ }]"
+
       - name: Adjuntar archivos al release
         if: github.event_name == 'release'
         env:
@@ -88,4 +95,61 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           if ($env:TAG -ne "v$version") { throw "El tag $env:TAG no coincide con la versión $version de Cargo.toml" }
-          gh release upload $env:TAG "target/Umbrix-Setup-v$version.exe" target/release/umbrix_ffi.dll editors/umbrix-lang-1.0.0.vsix
+          $vsix = Get-ChildItem "editors/umbrix-lang-*.vsix" | Sort-Object { [version]($_.BaseName -replace "umbrix-lang-", "") } | Select-Object -Last 1
+          gh release upload $env:TAG "target/Umbrix-Setup-v$version.exe" target/release/umbrix_ffi.dll $vsix.FullName
+
+  unix-package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # La versión más antigua disponible: el programa sirve de ahí en adelante.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Compilar paquete
+        run: ./scripts/build-package.sh ${{ matrix.target }}
+
+      - name: Probar en una carpeta limpia
+        run: |
+          set -eu
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          clean="$RUNNER_TEMP/equipo limpio"
+          mkdir -p "$clean/trabajo"
+          tar -xzf target/umbrix-*.tar.gz -C "$clean"
+          cd "$clean/trabajo"
+          export HOME="$clean" PATH=/usr/bin:/bin
+          umbrix="$clean/umbrix/umbrix"
+          expect() {
+            [ "$2" = "$3" ] || { echo "$1: se esperaba '$3' y salió '$2'"; exit 1; }
+            echo "OK: $1"
+          }
+          expect "versión" "$("$umbrix" --version)" "Umbrix $version"
+          rm -rf "$clean/umbrix/std"
+          printf 'usar "std/math"\nusar "std/sql"\ndecir factorial(5)\ndecir sql_query(":memory:", "SELECT 6 * 7 AS n")\n' > app.urx
+          expect "run solo con el programa" "$("$umbrix" run app.urx)" "$(printf '120\n[{ n: 42 }]')"
+          "$umbrix" bundle app.urx -o app
+          mv "$umbrix" "$umbrix.guardado"
+          expect "bundle sin Umbrix instalado" "$(./app)" "$(printf '120\n[{ n: 42 }]')"
+
+      - name: Adjuntar archivos al release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          [ "$TAG" = "v$version" ] || { echo "El tag $TAG no coincide con la versión $version"; exit 1; }
+          gh release upload "$TAG" target/umbrix-*.tar.gz target/umbrix-*.tar.gz.sha256

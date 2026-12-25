@@ -1,6 +1,7 @@
 use std::env;
 use std::fs;
 use std::io::IsTerminal;
+use std::path::Path;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use umbrix_ast::Span;
@@ -36,51 +37,99 @@ pub fn run_update(current_version: &str, check_only: bool) -> Result<(), String>
         return Ok(());
     }
 
-    if !cfg!(windows) {
+    let Some(wanted) = download_name(&tag) else {
         println!(
-            "El instalador automático es solo para Windows. En este sistema actualiza desde el código fuente:\n  git pull && cargo install --path crates/umbrix-cli --locked --force"
+            "No hay una descarga para este sistema. Actualiza desde el código fuente:\n  git pull && cargo install --path crates/umbrix-cli --locked --force"
         );
         return Ok(());
-    }
-
-    let setup = release.setup.ok_or_else(|| {
+    };
+    let page = format!("https://github.com/codezxmax/Umbrix/releases/tag/{}", tag);
+    let asset = release
+        .assets
+        .into_iter()
+        .find(|a| a.name == wanted)
+        .ok_or_else(|| {
+            format!(
+                "El release {} no incluye '{}'. Revísalo en {}",
+                tag, wanted, page
+            )
+        })?;
+    let expected = asset.sha256.ok_or_else(|| {
         format!(
-            "No se encontró un instalador .exe en el release {}. Descárgalo manualmente en https://github.com/codezxmax/Umbrix/releases/tag/{}",
-            tag, tag
+            "GitHub no publica el SHA-256 de '{}', así que no se puede verificar. Descárgalo manualmente en {}",
+            wanted, page
         )
     })?;
-    let expected = setup.sha256.ok_or_else(|| {
-        format!(
-            "GitHub no publica el SHA-256 del instalador {}, así que no se puede verificar. Descárgalo manualmente en https://github.com/codezxmax/Umbrix/releases/tag/{}",
-            tag, tag
-        )
-    })?;
 
-    // Random folder: nobody can swap the file between the check and the launch by
-    // guessing where it is.
+    // Random folder: nobody can swap the file between the check and its use by guessing
+    // where it is.
     let dir = env::temp_dir().join(format!("umbrix_update_{}", native_crypto::uuid_v4()?));
     fs::create_dir(&dir).map_err(|e| format!("No se pudo crear la carpeta temporal: {}", e))?;
-    let tmp_setup = dir.join("Umbrix-Setup.exe");
-    println!("Descargando {} ...", setup.url);
-    let downloaded = download_verified(&setup.url, &tmp_setup, &expected);
-    if let Err(e) = downloaded {
+    let file = dir.join(&wanted);
+    println!("Descargando {} ...", asset.url);
+    let result = download_verified(&asset.url, &file, &expected).and_then(|_| {
+        println!("SHA-256 verificado.");
+        if cfg!(windows) {
+            launch_installer(&file)
+        } else {
+            replace_program(&file, &dir)
+        }
+    });
+    // The Windows installer is still running from there.
+    if result.is_err() || !cfg!(windows) {
         let _ = fs::remove_dir_all(&dir);
-        return Err(e);
     }
-    println!("SHA-256 verificado.");
-
-    println!("Ejecutando instalador {} ...", tmp_setup.display());
-    Command::new(&tmp_setup)
-        .spawn()
-        .map_err(|e| format!("No se pudo iniciar el instalador: {}", e))?;
-    println!(
-        "Instalador iniciado. Sigue la ventana para completar la actualización a {}.",
-        tag
-    );
+    println!("{}", result?);
     Ok(())
 }
 
-fn download_verified(url: &str, dest: &std::path::Path, expected: &str) -> Result<(), String> {
+/// File of the release made for this system, if there is one.
+fn download_name(tag: &str) -> Option<String> {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("windows", _) => Some(format!("Umbrix-Setup-{}.exe", tag)),
+        (os @ "linux", arch @ "x86_64") | (os @ "macos", arch @ ("x86_64" | "aarch64")) => {
+            Some(format!("umbrix-{}-{}.tar.gz", os, arch))
+        }
+        _ => None,
+    }
+}
+
+fn launch_installer(setup: &Path) -> Result<String, String> {
+    Command::new(setup)
+        .spawn()
+        .map(|_| {
+            "Instalador iniciado. Sigue la ventana para completar la actualización.".to_string()
+        })
+        .map_err(|e| format!("No se pudo iniciar el instalador: {}", e))
+}
+
+/// Puts the downloaded program in the place of the running one.
+fn replace_program(package: &Path, dir: &Path) -> Result<String, String> {
+    let unpacked = Command::new("tar")
+        .arg("-xzf")
+        .arg(package)
+        .arg("-C")
+        .arg(dir)
+        .status();
+    if !unpacked.is_ok_and(|s| s.success()) {
+        return Err("No se pudo descomprimir la descarga.".into());
+    }
+    let current = env::current_exe()
+        .and_then(|p| p.canonicalize())
+        .map_err(|e| format!("No se pudo localizar umbrix: {}", e))?;
+    // Copied next to the old one and then renamed: the change is all or nothing, and
+    // works while the old program is running.
+    let fresh = current.with_extension("nuevo");
+    fs::copy(dir.join("umbrix/umbrix"), &fresh)
+        .and_then(|_| fs::rename(&fresh, &current))
+        .map_err(|e| {
+            let _ = fs::remove_file(&fresh);
+            format!("No se pudo reemplazar '{}': {}", current.display(), e)
+        })?;
+    Ok(format!("Umbrix actualizado en {}.", current.display()))
+}
+
+fn download_verified(url: &str, dest: &Path, expected: &str) -> Result<(), String> {
     let status = Command::new("curl")
         .args(["-fsSL", "--proto", "=https", "-o"])
         .arg(dest)
@@ -88,13 +137,13 @@ fn download_verified(url: &str, dest: &std::path::Path, expected: &str) -> Resul
         .status()
         .map_err(|e| format!("Error invocando curl: {}", e))?;
     if !status.success() {
-        return Err("Error descargando el instalador desde GitHub.".into());
+        return Err("Error descargando la actualización desde GitHub.".into());
     }
     let bytes = fs::read(dest).map_err(|e| format!("No se pudo leer la descarga: {}", e))?;
     let actual = native_crypto::sha256_hex(&bytes);
     if !actual.eq_ignore_ascii_case(expected) {
         return Err(format!(
-            "El instalador descargado no coincide con el publicado y no se ejecutará.\n  SHA-256 esperado: {}\n  SHA-256 recibido: {}",
+            "El archivo descargado no coincide con el publicado y no se usará.\n  SHA-256 esperado: {}\n  SHA-256 recibido: {}",
             expected, actual
         ));
     }
@@ -144,10 +193,11 @@ pub fn maybe_notify_update(current_version: &str) {
 
 struct Release {
     tag: String,
-    setup: Option<Setup>,
+    assets: Vec<Asset>,
 }
 
-struct Setup {
+struct Asset {
+    name: String,
     url: String,
     sha256: Option<String>,
 }
@@ -187,17 +237,18 @@ fn parse_release(json: &str) -> Option<Release> {
         Some(Value::List(l)) => l.borrow().clone(),
         _ => Vec::new(),
     };
-    let setup = assets.iter().find_map(|a| {
-        let name = text_field(a, "name")?;
-        let url = text_field(a, "browser_download_url")?;
-        (name.starts_with("Umbrix-Setup") && name.ends_with(".exe") && url.starts_with(DOWNLOADS))
-            .then(|| Setup {
-                url,
+    let assets = assets
+        .iter()
+        .filter_map(|a| {
+            Some(Asset {
+                name: text_field(a, "name")?,
+                url: text_field(a, "browser_download_url").filter(|u| u.starts_with(DOWNLOADS))?,
                 sha256: text_field(a, "digest")
                     .and_then(|d| d.strip_prefix("sha256:").map(str::to_string)),
             })
-    });
-    Some(Release { tag, setup })
+        })
+        .collect();
+    Some(Release { tag, assets })
 }
 
 fn is_newer(latest: &str, current: &str) -> bool {
@@ -217,19 +268,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_setup_and_checksum_from_release() {
+    fn reads_files_and_checksums_from_release() {
         let json = r#"{"tag_name":"v1.2.0","body":"\"tag_name\": \"v9.9.9\"","assets":[
             {"name":"umbrix_ffi.dll","digest":"sha256:aa","browser_download_url":"https://github.com/codezxmax/Umbrix/releases/download/v1.2.0/umbrix_ffi.dll"},
             {"name":"Umbrix-Setup-v1.2.0.exe","digest":"sha256:bb","browser_download_url":"https://github.com/codezxmax/Umbrix/releases/download/v1.2.0/Umbrix-Setup-v1.2.0.exe"}]}"#;
         let release = parse_release(json).unwrap();
         assert_eq!(release.tag, "v1.2.0");
-        assert_eq!(release.setup.unwrap().sha256.as_deref(), Some("bb"));
+        assert_eq!(release.assets[1].name, "Umbrix-Setup-v1.2.0.exe");
+        assert_eq!(release.assets[1].sha256.as_deref(), Some("bb"));
     }
 
     #[test]
     fn ignores_downloads_from_elsewhere() {
         let json = r#"{"tag_name":"v1.2.0","assets":[{"name":"Umbrix-Setup-v1.2.0.exe","digest":null,"browser_download_url":"https://example.com/Umbrix-Setup-v1.2.0.exe"}]}"#;
-        assert!(parse_release(json).unwrap().setup.is_none());
+        assert!(parse_release(json).unwrap().assets.is_empty());
     }
 
     #[test]

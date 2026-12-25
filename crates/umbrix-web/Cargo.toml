@@ -1,0 +1,12 @@
+[package]
+name = "umbrix-web"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+umbrix-ast = { path = "../umbrix-ast" }
+umbrix-eval = { path = "../umbrix-eval" }
+umbrix-typecheck = { path = "../umbrix-typecheck" }

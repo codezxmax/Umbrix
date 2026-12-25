@@ -15,45 +15,57 @@ pub fn walk_stmts<'a>(
         match &s.kind {
             StmtKind::Binding { value, .. }
             | StmtKind::DestructureMap { value, .. }
-            | StmtKind::DestructureList { value, .. } => walk_expr(value, on_expr),
+            | StmtKind::DestructureList { value, .. } => walk_expr(value, on_stmt, on_expr),
             StmtKind::Assign { target, value } => {
                 match target {
                     AssignTarget::Ident { .. } => {}
                     AssignTarget::Index { object, index, .. } => {
-                        walk_expr(object, on_expr);
-                        walk_expr(index, on_expr);
+                        walk_expr(object, on_stmt, on_expr);
+                        walk_expr(index, on_stmt, on_expr);
                     }
-                    AssignTarget::Field { object, .. } => walk_expr(object, on_expr),
+                    AssignTarget::Field { object, .. } => walk_expr(object, on_stmt, on_expr),
                 }
-                walk_expr(value, on_expr);
+                walk_expr(value, on_stmt, on_expr);
             }
-            StmtKind::ActDecl { body, .. } | StmtKind::Spawn { body } => {
+            StmtKind::ActDecl { params, body, .. } => {
+                for d in params.iter().filter_map(|p| p.default.as_ref()) {
+                    walk_expr(d, on_stmt, on_expr);
+                }
                 walk_stmts(body, on_stmt, on_expr)
             }
-            StmtKind::ShapeDecl { methods, .. } => {
+            StmtKind::Spawn { body } => walk_stmts(body, on_stmt, on_expr),
+            StmtKind::ShapeDecl {
+                fields, methods, ..
+            } => {
+                for d in fields.iter().filter_map(|f| f.default.as_ref()) {
+                    walk_expr(d, on_stmt, on_expr);
+                }
                 for m in methods {
+                    for d in m.params.iter().filter_map(|p| p.default.as_ref()) {
+                        walk_expr(d, on_stmt, on_expr);
+                    }
                     walk_stmts(&m.body, on_stmt, on_expr);
                 }
             }
             StmtKind::Give(Some(e)) | StmtKind::Say(e) | StmtKind::ExprStmt(e) => {
-                walk_expr(e, on_expr)
+                walk_expr(e, on_stmt, on_expr)
             }
             StmtKind::When {
                 condition,
                 then_branch,
                 else_branch,
             } => {
-                walk_expr(condition, on_expr);
+                walk_expr(condition, on_stmt, on_expr);
                 walk_stmts(then_branch, on_stmt, on_expr);
                 if let Some(b) = else_branch {
                     walk_stmts(b, on_stmt, on_expr);
                 }
             }
             StmtKind::Match { subject, arms } => {
-                walk_expr(subject, on_expr);
+                walk_expr(subject, on_stmt, on_expr);
                 for arm in arms {
                     if let MatchPattern::Expr(e) = &arm.pattern {
-                        walk_expr(e, on_expr);
+                        walk_expr(e, on_stmt, on_expr);
                     }
                     walk_stmts(&arm.body, on_stmt, on_expr);
                 }
@@ -63,33 +75,41 @@ pub fn walk_stmts<'a>(
             | StmtKind::LoopIn {
                 iterable: e, body, ..
             } => {
-                walk_expr(e, on_expr);
+                walk_expr(e, on_stmt, on_expr);
                 walk_stmts(body, on_stmt, on_expr);
             }
-            StmtKind::Use { .. } | StmtKind::Give(None) | StmtKind::Stop | StmtKind::Skip => {}
+            StmtKind::Use { .. }
+            | StmtKind::EnumDecl { .. }
+            | StmtKind::Give(None)
+            | StmtKind::Stop
+            | StmtKind::Skip => {}
         }
     }
 }
 
-pub fn walk_expr<'a>(expr: &'a Expr, on_expr: &mut dyn FnMut(&'a Expr)) {
+pub fn walk_expr<'a>(
+    expr: &'a Expr,
+    on_stmt: &mut dyn FnMut(&'a Stmt),
+    on_expr: &mut dyn FnMut(&'a Expr),
+) {
     on_expr(expr);
     match &expr.kind {
         ExprKind::Template(parts) => {
             for p in parts {
                 if let TemplatePart::Expr(e) = p {
-                    walk_expr(e, on_expr);
+                    walk_expr(e, on_stmt, on_expr);
                 }
             }
         }
-        ExprKind::List(items) => items.iter().for_each(|e| walk_expr(e, on_expr)),
+        ExprKind::List(items) => items.iter().for_each(|e| walk_expr(e, on_stmt, on_expr)),
         ExprKind::Map(fields) | ExprKind::ShapeInit { fields, .. } => {
-            fields.iter().for_each(|(_, e)| walk_expr(e, on_expr))
+            fields.iter().for_each(|(_, e)| walk_expr(e, on_stmt, on_expr))
         }
         ExprKind::Lambda { body: e, .. }
         | ExprKind::FieldAccess { object: e, .. }
         | ExprKind::Bridge { code: e, .. }
         | ExprKind::Unary { operand: e, .. }
-        | ExprKind::Grouping(e) => walk_expr(e, on_expr),
+        | ExprKind::Grouping(e) => walk_expr(e, on_stmt, on_expr),
         ExprKind::Rescue {
             expr: a,
             fallback: b,
@@ -101,13 +121,32 @@ pub fn walk_expr<'a>(expr: &'a Expr, on_expr: &mut dyn FnMut(&'a Expr)) {
             object: a,
             index: b,
         } => {
-            walk_expr(a, on_expr);
-            walk_expr(b, on_expr);
+            walk_expr(a, on_stmt, on_expr);
+            walk_expr(b, on_stmt, on_expr);
         }
         ExprKind::Call { callee, args } => {
-            walk_expr(callee, on_expr);
-            args.iter().for_each(|e| walk_expr(e, on_expr));
+            walk_expr(callee, on_stmt, on_expr);
+            args.iter().for_each(|e| walk_expr(e, on_stmt, on_expr));
         }
+        ExprKind::If {
+            condition,
+            then_value,
+            else_value,
+        } => {
+            for e in [condition, then_value, else_value] {
+                walk_expr(e, on_stmt, on_expr);
+            }
+        }
+        ExprKind::Match { subject, arms } => {
+            walk_expr(subject, on_stmt, on_expr);
+            for (pattern, value) in arms {
+                if let MatchPattern::Expr(e) = pattern {
+                    walk_expr(e, on_stmt, on_expr);
+                }
+                walk_expr(value, on_stmt, on_expr);
+            }
+        }
+        ExprKind::Spawn { body } => walk_stmts(body, on_stmt, on_expr),
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)

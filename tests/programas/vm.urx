@@ -81,3 +81,17 @@ bucle mientras verdadero {
 decir [n, "a" < "b", 1 < 1.5, 7 / 2.0, -7 / 2, [1, 2][1], "año"[1]]
 decir [sum([1, 2.5]), int("4") + 1, join(split("a-b", "-"), "+"), type_of([1])]
 decir "{factorial(6)} {es_par(3)} {clamp(9, 0, 5)}"
+
+# Asignación abreviada, valores por defecto y ramas usadas como valor
+dato acum = 1
+acum += 4
+acum *= 3
+decir "{acum} {si acum > 10 { "mucho" } sino { "poco" }}"
+accion sumar(a: int, b: int = 10, c: int = a + b) -> int => a + b + c
+decir "{sumar(1)} {sumar(1, 2)} {sumar(1, 2, 3)}"
+accion nota(n: int) -> text => segun n {
+    7 => "excelente"
+    4 => "justo"
+    _ => "otra"
+}
+decir "{nota(7)}, {nota(4)}, {nota(1)}, {100 + segun acum { 15 => 1, _ => 2 }}"

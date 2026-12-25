@@ -16,8 +16,14 @@ pub enum Type {
     },
     Act {
         params: Vec<Type>,
+        /// How many of them must be given; the others have a default value.
+        required: usize,
         ret: Box<Type>,
     },
+    /// The set declared by `opciones Nombre { ... }`. Its members have type `Shape(Nombre)`.
+    Enum(String),
+    /// `int` or `float`. Only native functions ask for it.
+    Number,
     Any,
 }
 
@@ -32,14 +38,18 @@ impl Type {
         match (self, expected) {
             (Type::List(a), Type::List(b)) => a.is_compatible_with(b),
             (Type::Generic { .. }, _) | (_, Type::Generic { .. }) => true,
+            (Type::Enum(_), Type::Map) => true,
+            (Type::Int | Type::Float, Type::Number) => true,
             (
                 Type::Act {
                     params: pa,
                     ret: ra,
+                    ..
                 },
                 Type::Act {
                     params: pb,
                     ret: rb,
+                    ..
                 },
             ) => {
                 pa.len() == pb.len()
@@ -66,7 +76,9 @@ impl fmt::Display for Type {
                 let a: Vec<String> = args.iter().map(|t| t.to_string()).collect();
                 write!(f, "{}<{}>", name, a.join(", "))
             }
-            Type::Act { params, ret } => {
+            Type::Number => write!(f, "número"),
+            Type::Enum(name) => write!(f, "opciones {}", name),
+            Type::Act { params, ret, .. } => {
                 let p: Vec<String> = params.iter().map(|t| t.to_string()).collect();
                 write!(f, "act({}) -> {}", p.join(", "), ret)
             }

@@ -1,0 +1,13 @@
+# Una acción puede fallar, y quien la llama decide qué hacer
+accion retirar(saldo: int, monto: int) -> int {
+    si monto > saldo => fallar("Solo tienes ${saldo}")
+    dar saldo - monto
+}
+
+# Con ?? das un valor de respaldo
+decir "Me quedan: {retirar(5000, 2000) ?? 0}"
+decir "Me quedan: {retirar(5000, 9000) ?? 0}"
+
+# Con intentar() puedes leer el motivo
+fijo intento = intentar(\() => retirar(5000, 9000))
+si !intento.ok => decir "No se pudo: {intento.error}"

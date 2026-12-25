@@ -216,18 +216,47 @@ fn every_std_module_loads_on_its_own() {
     assert!(count >= 48);
 }
 
+/// Every `.urx` under a folder of the repository.
+fn programs(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            programs(&path, out);
+        } else if path.extension().is_some_and(|e| e == "urx") {
+            out.push(path);
+        }
+    }
+}
+
 #[test]
 fn every_example_and_documented_program_passes_check() {
     let sb = Sandbox::new();
-    for dir in ["examples", "compiler", "tests"] {
-        for entry in fs::read_dir(repo().join(dir)).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|e| e == "urx") {
-                ok(sb.umbrix(&["check", path.to_str().unwrap()]));
-            }
-        }
+    let mut files = Vec::new();
+    for dir in ["examples", "compiler", "tests", "site/ejemplos"] {
+        programs(&repo().join(dir), &mut files);
     }
-    for doc in ["README.md", "docs/MANUAL_COMPLETO.md"] {
+    for path in files {
+        let out = sb.umbrix(&["check", path.to_str().unwrap()]);
+        // The one that teaches how to read an error message.
+        assert_eq!(out.status.success(), !path.ends_with("ayuda.urx"), "{path:?}");
+        // The formatter must accept it and must not change what it means.
+        let copy = sb.write("copia.urx", &fs::read_to_string(&path).unwrap());
+        let tree = |file: &Path| {
+            lines(&sb.umbrix(&["ast", file.to_str().unwrap()]).stdout)
+                .lines()
+                .filter(|l| !["start:", "end:", "line:", "col:"].iter().any(|k| l.contains(k)))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let before = tree(&copy);
+        ok(sb.umbrix(&["fmt", copy.to_str().unwrap()]));
+        assert!(tree(&copy) == before, "fmt cambia {path:?}");
+    }
+    for doc in [
+        "README.md",
+        "docs/MANUAL_COMPLETO.md",
+        "docs/APRENDER_UMBRIX.md",
+    ] {
         let text = lines(&fs::read(repo().join(doc)).unwrap());
         let blocks: Vec<&str> = text
             .split("```umbrix\n")
@@ -336,6 +365,136 @@ fn types_are_checked_in_programs_with_imports() {
 }
 
 #[test]
+fn mistakes_are_found_before_running() {
+    let sb = Sandbox::new();
+    let cases = [
+        ("decir math.sqtr(4)", "¿Quisiste decir 'sqrt'?"),
+        ("decir fs.leer(\"a\")", "'fs' tiene: read"),
+        ("decir ordenra([1])", "¿Quisiste decir 'ordenar'?"),
+        ("decir upper(1)", "se esperaba 'text'"),
+        ("decir math.sqrt(\"4\")", "se esperaba 'número'"),
+        ("fijo x: text = math.floor(2.5)", "No se puede asignar 'int'"),
+        (
+            "estructura P {\n x: int,\n y: int = 0,\n z: text\n}\nP { y: 1 }",
+            "Faltan campos en 'P': 'x', 'z'",
+        ),
+        (
+            "opciones E { A, B, C }\nfijo e = E.A\nsegun e {\n E.A => decir 1\n}",
+            "faltan casos de 'E': 'B', 'C'",
+        ),
+        ("opciones E { Alta, Baja }\ndecir E.Alto", "¿Quisiste decir 'Alta'?"),
+        ("decir segun 3 { 3 => 1 }", "necesita un caso '_'"),
+        ("accion f(a: int = \"x\") => a", "valor por defecto de 'a'"),
+        ("accion f(a: int = 1, b: int) => a", "debe tener valor por defecto"),
+        ("fijo x = si verdadero { 1 }", "necesita 'sino'"),
+        ("accion f(a: int, b: int = 1) => a\nf()", "entre 1 y 2 argumento(s)"),
+        ("decir 'hola'", "comillas simples"),
+    ];
+    for (code, expected) in cases {
+        let e = sb.run_err(code);
+        assert!(e.contains(expected), "{code}\n{e}");
+    }
+}
+
+#[test]
+fn tasks_give_results_and_errors_back() {
+    let sb = Sandbox::new();
+    let out = sb.run(
+        "fijo t = paralelo { time.sleep(200)\n dar [1, { a: \"ñ\" }] }\n\
+         fijo inicio = time.now()\n\
+         esperar(map(0..5, \\_i => paralelo { time.sleep(300) }))\n\
+         decir time.now() - inicio < 1200\n\
+         decir esperar(t)\n\
+         decir intentar(\\() => esperar(paralelo { fallar(\"roto\") })).error",
+    );
+    assert_eq!(out, "true\n[1, { a: ñ }]\nroto\n");
+    // An error that nobody waits for is still shown.
+    sb.write("main.urx", "fijo t = paralelo { fallar(\"perdido\") }\ndecir 1");
+    let out = sb.umbrix(&["run", "main.urx"]);
+    assert!(lines(&out.stderr).contains("[paralelo] perdido"));
+}
+
+#[test]
+fn programs_receive_arguments_and_manage_folders() {
+    let sb = Sandbox::new();
+    sb.write("main.urx", "decir os.args()");
+    let args = ["run", "main.urx", "uno", "dos tres"];
+    assert_eq!(ok(sb.umbrix(&args)), "[uno, dos tres]\n");
+    let out = sb.run(
+        "fs.mkdir(\"a/b\")\nfs.append(\"a/b/x.txt\", \"1\")\nfs.append(\"a/b/x.txt\", \"2\")\n\
+         decir fs.read(\"a/b/x.txt\")\n\
+         decir intentar(\\() => fs.remove_dir(\"a\")).ok\n\
+         fs.remove_dir(\"a\", verdadero)\n\
+         decir fs.exists(\"a\")\n\
+         decir intentar(\\() => fs.remove_dir(\".\", verdadero)).ok\n\
+         decir intentar(\\() => fs.remove_dir(\"..\", verdadero)).ok",
+    );
+    assert_eq!(out, "12\nfalse\nfalse\nfalse\nfalse\n");
+    assert!(sb.path("main.urx").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn dates_follow_the_local_time_zone() {
+    let sb = Sandbox::new();
+    sb.write(
+        "main.urx",
+        r#"
+usar "std/datetime"
+fijo ms = time.parse("2026-12-25T01:30:00Z")
+decir time.format(ms, "YYYY-MM-DD HH:mm")
+# Días seguidos durante un año, incluidos los cambios de hora de medianoche.
+dato fecha = "2026-01-01"
+dato saltos = 0
+bucle 365 {
+    fijo siguiente = fecha_sumar(fecha, 1)
+    si fecha_diferencia(fecha, siguiente) != 1 || fecha_normal(siguiente) != siguiente {
+        saltos += 1
+    }
+    fecha = siguiente
+}
+decir "{fecha} {saltos}"
+"#,
+    );
+    for (zone, expected) in [
+        ("America/Santiago", "2026-12-24 22:30\n2027-01-01 0\n"),
+        ("Asia/Tokyo", "2026-12-25 10:30\n2027-01-01 0\n"),
+    ] {
+        let out = sb
+            .command(env!("CARGO_BIN_EXE_umbrix"))
+            .env("TZ", zone)
+            .args(["run", "main.urx"])
+            .output()
+            .unwrap();
+        // Minimal systems have no time zone data; the date arithmetic must work anyway.
+        let out = ok(out);
+        if Path::new("/usr/share/zoneinfo").join(zone).exists() {
+            assert_eq!(out, expected, "{zone}");
+        }
+        assert!(out.ends_with("2027-01-01 0\n"), "{zone}: {out}");
+    }
+}
+
+#[test]
+fn test_command_runs_every_test_and_reports_failures() {
+    let sb = Sandbox::new();
+    assert!(err(sb.umbrix(&["test"])).contains("No se encontraron pruebas"));
+    let suite = |n: i32| {
+        format!("usar \"std/test\"\ntest_igual(\"suma\", 1 + 1, {n})\ntest_resumen()")
+    };
+    sb.write("tests/buena.urx", &suite(2));
+    sb.write("otra/calculo_test.urx", &suite(2));
+    sb.write("otra/normal.urx", "fallar(\"no es una prueba\")");
+    let out = ok(sb.umbrix(&["test"]));
+    assert!(out.contains("2 archivo(s): 2 correctos"), "{out}");
+    sb.write("tests/mala.urx", &suite(3));
+    let out = sb.umbrix(&["test"]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = lines(&out.stdout);
+    assert!(text.contains("[FALLA]") && text.contains("esperado: '3', obtenido: '2'"), "{text}");
+}
+
+#[test]
 fn undefined_environment_variables_can_be_rescued() {
     let sb = Sandbox::new();
     assert_eq!(
@@ -409,6 +568,20 @@ fn data_reaches_python_intact() {
     let sb = Sandbox::new();
     let out = sb.run(
         r#"
+usar "std/interop"
+fijo raro = { a: "O'Brien \"Ñandú\" 🚀\n'''", b: [1, 2.5, verdadero] }
+decir json.parse(py_run("import json; print(json.dumps(" + py_valor(raro) + "))")) == raro
+"#,
+    );
+    assert_eq!(out, "true\n");
+}
+
+#[test]
+fn sqlite_works_without_python() {
+    let sb = Sandbox::new();
+    sb.write(
+        "main.urx",
+        r#"
 usar "std/sql"
 fijo raro = "O'Brien \"Ñandú\" 🚀\n'); DROP TABLE t; --"
 decir sql_exec("a.db", "CREATE TABLE t (n TEXT, v INTEGER)")
@@ -418,11 +591,19 @@ fijo filas = sql_query_params("a.db", "SELECT * FROM t WHERE n = ?", [raro])
 decir "{len(filas)} {filas[0].v} {filas[0].n == raro}"
 decir sql_query("a.db", "SELECT n FROM t WHERE v = 1")
 decir starts_with(sql_exec("a.db", "SELECT * FROM nada"), "[Error SQL]")
+decir intentar(\() => sql_query("a.db", "SELECT * FROM nada")).ok
 "#,
     );
+    let mut cmd = sb.command(env!("CARGO_BIN_EXE_umbrix"));
+    // Nothing else can be found: neither Python nor any other tool.
+    let out = cmd
+        .env("PATH", sb.root.join("vacio"))
+        .args(["run", "main.urx"])
+        .output()
+        .unwrap();
     assert_eq!(
-        out,
-        "OK\nOK\nOK\n1 7 true\n[{ n: José 'Pepe' }]\ntrue\n"
+        ok(out),
+        "OK\nOK\nOK\n1 7 true\n[{ n: José 'Pepe' }]\ntrue\nfalse\n"
     );
 }
 
@@ -450,8 +631,9 @@ decir pagina_html(x, "").body
 const USES_STD: &str = "usar \"std/math\"\ndecir factorial(5)\n";
 
 #[test]
-fn every_command_finds_std_outside_the_repository() {
+fn the_library_travels_inside_the_program() {
     let sb = Sandbox::new();
+    fs::remove_dir_all(sb.root.join("home")).unwrap();
     sb.write("main.urx", USES_STD);
     for command in ["run", "vm"] {
         assert_eq!(ok(sb.umbrix(&[command, "main.urx"])), "120\n", "{command}");
@@ -658,6 +840,45 @@ fn server_handles_headers_cookies_and_binary_files() {
 }
 
 #[test]
+fn http_client_and_routes_with_parameters() {
+    let sb = Sandbox::new();
+    let routes = r#"
+usar "std/router"
+dato rutas = router_nuevo()
+router_get(rutas, "/u/:id", \req => join(["get", req.params.id, req.query["q"] ?? "-"], " "))
+router_get(rutas, "/u/nuevo", \_req => "exacta")
+router_put(rutas, "/u/:id", \req => "put {req.params.id} {req.body} {req.headers["x-a"]}")
+router_delete(rutas, "/u/:id", \_req => web.status(410, "ya no está"))
+router_post(rutas, "/form", \req => web.form(req.body).nombre)
+router_get(rutas, "/lento", \_req => time.sleep(3000))
+rutas["*"] = \req => con_cabecera(web.status(404, "nada"), "X-Ruta", req.path)
+"#;
+    let server = Server::start(&sb, routes, "");
+    let out = sb.run(&format!(
+        r#"
+fijo u = "http://127.0.0.1:{}"
+decir http.get(u + "/u/a%20b?q=c+d")
+decir http.get(u + "/u/nuevo")
+decir http.put(u + "/u/7", {{ x: 1 }}, {{ "X-A": "sí" }})
+decir http.post(u + "/form", "nombre=Jos%C3%A9+P", {{ "Content-Type": "application/x-www-form-urlencoded" }})
+fijo r = http.request("DELETE", u + "/u/7")
+decir [r.status, r.ok, r.body, r.headers["content-type"]]
+fijo n = http.request("GET", u + "/otra")
+decir [n.status, n.headers["x-ruta"]]
+decir http.request("HEAD", u + "/u/1").status
+decir intentar(\() => http.request("GET", u + "/lento", {{ timeout: 0.3 }})).ok
+decir intentar(\() => http.get("file:///etc/passwd")).ok
+"#,
+        server.port
+    ));
+    assert_eq!(
+        out,
+        "get a b c d\nexacta\nput 7 {\"x\":1} sí\nJosé P\n\
+         [410, false, ya no está, text/plain; charset=utf-8]\n[404, /otra]\n200\nfalse\nfalse\n"
+    );
+}
+
+#[test]
 fn an_idle_client_does_not_block_the_others() {
     let sb = Sandbox::new();
     let server = Server::start(&sb, "accion rutas(req) => req.path", "");
@@ -685,4 +906,81 @@ fn other_websites_cannot_write_unless_allowed() {
     let (head, _) = open.send("POST /", origin, "x");
     assert!(head.contains("200 OK"));
     assert!(head.contains("Access-Control-Allow-Origin: https://otra.example"));
+}
+
+// ---------- VS Code extension ----------
+
+/// Catalogue used by the extension to complete names, taken from the real sources.
+fn completions() -> String {
+    use umbrix_ast::{natives, Param, StmtKind};
+    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+    let entry = |name: &str, detail: &str| format!("[{}, {}]", quote(name), quote(detail));
+    let section = |title: &str, items: Vec<String>| {
+        format!("  {}: [\n    {}\n  ]", quote(title), items.join(",\n    "))
+    };
+
+    let mut globals = Vec::new();
+    for n in natives::NATIVES.iter().filter(|n| n.module.is_empty()) {
+        for name in n.aliases.iter().chain([&n.name]) {
+            globals.push(entry(name, n.signature()));
+        }
+    }
+    let mut out = vec![section("", globals)];
+    for module in natives::module_names() {
+        let members = natives::NATIVES
+            .iter()
+            .filter(|n| n.module == module)
+            .map(|n| entry(n.name, n.signature()))
+            .collect();
+        out.push(section(module, members));
+    }
+
+    let mut files: Vec<PathBuf> = fs::read_dir(repo().join("std"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap();
+        let program = umbrix_parser::Parser::parse(umbrix_lexer::Lexer::tokenize(&text).unwrap());
+        let mut acts = Vec::new();
+        for stmt in program.unwrap().stmts {
+            if let StmtKind::ActDecl {
+                name,
+                params,
+                return_type,
+                ..
+            } = stmt.kind
+            {
+                if name.starts_with("__") {
+                    continue;
+                }
+                let show = |p: &Param| {
+                    let ty = p.ty.as_ref().map(|t| format!(": {t}")).unwrap_or_default();
+                    let optional = if p.default.is_some() { "?" } else { "" };
+                    format!("{}{optional}{ty}", p.name)
+                };
+                let params: Vec<String> = params.iter().map(show).collect();
+                let ret = return_type.map(|t| format!(" -> {t}")).unwrap_or_default();
+                acts.push(entry(&name, &format!("({}){ret}", params.join(", "))));
+            }
+        }
+        let module = file.file_stem().unwrap().to_str().unwrap();
+        out.push(section(&format!("std/{module}"), acts));
+    }
+    format!("{{\n{}\n}}\n", out.join(",\n"))
+}
+
+#[test]
+fn vscode_completions_are_up_to_date() {
+    let path = repo().join("editors/vscode-umbrix/completions.json");
+    let expected = completions();
+    if std::env::var_os("UMBRIX_ACTUALIZAR").is_some() {
+        fs::write(&path, &expected).unwrap();
+    }
+    let actual = lines(&fs::read(&path).unwrap_or_default());
+    assert!(
+        actual == expected,
+        "completions.json está desactualizado. Regenéralo con:\n  UMBRIX_ACTUALIZAR=1 cargo test -p umbrix-cli vscode"
+    );
 }

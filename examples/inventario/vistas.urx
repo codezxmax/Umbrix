@@ -1,0 +1,169 @@
+###
+  vistas.urx — Las páginas del inventario
+  Todo dato que viene de una persona pasa por e(), para que se vea como texto y nunca se
+  interprete como HTML.
+###
+
+usar "datos"
+
+accion e(valor) -> text => web.escape(valor)
+
+# 1234567.5 -> 1.234.567,5
+accion dinero(n: float) -> text {
+    fijo centavos = math.round(n * 100.0)
+    dato entero = text(centavos / 100)
+    dato grupos = []
+    bucle mientras len(entero) > 3 {
+        push(grupos, cortar(entero, -3))
+        entero = cortar(entero, 0, -3)
+    }
+    push(grupos, entero)
+    fijo resto = centavos % 100
+    fijo decimales = si resto == 0 { "" } sino si resto < 10 { ",0{resto}" } sino { ",{resto}" }
+    dar "$" + join(reverse(grupos), ".") + decimales
+}
+
+accion __pagina(titulo: text, contenido: text, usuario: text = "") -> text {
+    fijo barra = si usuario == "" { "" } sino {
+        """
+        <header>
+          <a class="marca" href="/">Inventario</a>
+          <form method="post" action="/salir"><span>{e(usuario)}</span><button class="plano">Salir</button></form>
+        </header>
+        """
+    }
+    dar """
+        <!DOCTYPE html>
+        <html lang="es">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>{e(titulo)}</title>
+        <style>{ESTILO}</style>
+        </head>
+        <body>{barra}<main>{contenido}</main></body>
+        </html>
+        """
+}
+
+accion __aviso(error: text) -> text =>
+    si error == "" { "" } sino { "<p class=\"error\" role=\"alert\">" + e(error) + "</p>" }
+
+accion vista_entrada(existe_cuenta: bool, error: text = "") -> text {
+    fijo titulo = si existe_cuenta { "Entrar" } sino { "Crea tu cuenta" }
+    fijo destino = si existe_cuenta { "/entrar" } sino { "/registro" }
+    fijo ayuda = si existe_cuenta { "" } sino { "<p>Será la única cuenta de este inventario.</p>" }
+    fijo completar = si existe_cuenta { "current-password" } sino { "new-password" }
+    dar __pagina(titulo, """
+        <section class="tarjeta entrada">
+          <h1>{titulo}</h1>{ayuda}{__aviso(error)}
+          <form method="post" action="{destino}">
+            <label>Usuario <input name="usuario" autocomplete="username" required autofocus></label>
+            <label>Clave <input name="clave" type="password" autocomplete="{completar}" required></label>
+            <button>{titulo}</button>
+          </form>
+        </section>
+        """)
+}
+
+accion __dato(valor: text, nombre: text) -> text => "<div><dt>{nombre}</dt><dd>{valor}</dd></div>"
+
+accion __fila(p) -> text {
+    fijo clase = si p.stock <= STOCK_BAJO { " class=\"bajo\"" } sino { "" }
+    dar """
+        <tr><td><a href="/productos/{p.id}">{e(p.nombre)}</a></td><td{clase}>{p.stock}</td><td>{dinero(p.precio)}</td></tr>
+        """
+}
+
+accion vista_productos(usuario: text, lista, r, busqueda: text = "", error: text = "") -> text {
+    fijo datos = __dato(text(r.productos), "Productos") + __dato(text(r.unidades), "Unidades")
+        + __dato(dinero(r.valor), "Valor total") + __dato(text(r.por_agotarse), "Por agotarse")
+    fijo tabla = si len(lista) > 0 {
+        "<table><thead><tr><th>Producto</th><th>Unidades</th><th>Precio</th></tr></thead><tbody>" + join(map(lista, __fila), "") + "</tbody></table>"
+    } sino si busqueda == "" {
+        "<p class=\"vacio\">Todavía no hay productos. Agrega el primero.</p>"
+    } sino {
+        "<p class=\"vacio\">Nada coincide con «{e(busqueda)}». <a href=\"/\">Ver todos</a></p>"
+    }
+    dar __pagina("Inventario", """
+        <dl class="resumen">{datos}</dl>
+        <section class="tarjeta">
+          <div class="titulo">
+            <h1>Productos</h1>
+            <form class="buscar"><input type="search" name="q" value="{e(busqueda)}" placeholder="Buscar" aria-label="Buscar producto"></form>
+            <a href="/inventario.csv">Descargar CSV</a>
+          </div>
+          {tabla}
+        </section>
+        <section class="tarjeta">
+          <h2>Agregar producto</h2>{__aviso(error)}
+          <form class="linea" method="post" action="/productos">
+            <label>Nombre <input name="nombre" required></label>
+            <label>Unidades <input name="stock" type="number" min="0" value="0" required></label>
+            <label>Precio <input name="precio" type="number" min="0" step="0.01" required></label>
+            <button>Agregar</button>
+          </form>
+        </section>
+        """, usuario)
+}
+
+accion __movimiento(m) -> text {
+    fijo signo = si m.tipo == "Entrada" { "+" } sino { "−" }
+    fijo fecha = time.format(m.fecha, "DD/MM/YYYY HH:mm")
+    dar "<tr><td>{fecha}</td><td>{e(m.usuario)}</td><td>{signo}{m.cantidad}</td></tr>"
+}
+
+accion vista_producto(usuario: text, p, historial, error: text = "") -> text {
+    fijo tabla = si len(historial) == 0 {
+        "<p class=\"vacio\">Sin movimientos todavía.</p>"
+    } sino {
+        "<table><thead><tr><th>Fecha</th><th>Usuario</th><th>Unidades</th></tr></thead><tbody>" + join(map(historial, __movimiento), "") + "</tbody></table>"
+    }
+    fijo botones = join(map(valores(Movimiento), \m => "<button name=\"tipo\" value=\"{m}\">Registrar {lower(text(m))}</button>"), " ")
+    dar __pagina(p.nombre, """
+        <p><a href="/">← Productos</a></p>
+        <section class="tarjeta">
+          <h1>{e(p.nombre)}</h1>
+          <dl class="resumen">{__dato(text(p.stock), "Unidades")}{__dato(dinero(p.precio), "Precio")}</dl>
+          {__aviso(error)}
+          <form class="linea" method="post" action="/productos/{p.id}/mover">
+            <label>Cantidad <input name="cantidad" type="number" min="1" value="1" required></label>
+            {botones}
+          </form>
+        </section>
+        <section class="tarjeta"><h2>Movimientos</h2>{tabla}</section>
+        <form method="post" action="/productos/{p.id}/borrar"><button class="plano peligro">Borrar producto y su historial</button></form>
+        """, usuario)
+}
+
+accion vista_mensaje(usuario: text, mensaje: text) -> text =>
+    __pagina("Inventario", "<section class=\"tarjeta\"><p>{e(mensaje)}</p><p><a href=\"/\">Volver a los productos</a></p></section>", usuario)
+
+fijo ESTILO = '''
+:root { color-scheme: light dark; --fondo: #f4f6f8; --panel: #fff; --texto: #17212b; --suave: #5b6b7a; --linea: #dbe1e7; --marca: #1d5fd1; --mal: #b3261e; }
+@media (prefers-color-scheme: dark) { :root { --fondo: #10161d; --panel: #18212b; --texto: #e8edf2; --suave: #9aabbb; --linea: #2b3845; --marca: #7fb0ff; --mal: #ff9a92; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--fondo); color: var(--texto); font: 16px/1.5 system-ui, sans-serif; }
+a { color: var(--marca); }
+header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .75rem 1.25rem; background: var(--panel); border-bottom: 1px solid var(--linea); }
+header form { display: flex; gap: .75rem; align-items: center; color: var(--suave); }
+.marca { font-weight: 700; text-decoration: none; color: var(--texto); }
+main { max-width: 860px; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1.25rem; }
+main > p { margin: 0; }
+.tarjeta { background: var(--panel); border: 1px solid var(--linea); border-radius: 10px; padding: 1.25rem; overflow-x: auto; }
+h1 { font-size: 1.35rem; margin: 0 0 .75rem; } h2 { font-size: 1.05rem; margin: 0 0 .75rem; }
+.titulo { display: flex; flex-wrap: wrap; gap: .75rem 1rem; align-items: center; margin-bottom: .75rem; } .titulo h1 { margin: 0; } .buscar { flex: 1 1 180px; }
+.resumen { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 1rem; margin: 0; } .tarjeta .resumen { margin-bottom: 1rem; }
+dt { color: var(--suave); font-size: .85rem; } dd { margin: 0; font-size: 1.5rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; } th { font-size: .85rem; color: var(--suave); font-weight: 500; }
+th, td { text-align: right; padding: .5rem; border-bottom: 1px solid var(--linea); } th:first-child, td:first-child { text-align: left; padding-left: 0; } tr:last-child td { border-bottom: 0; }
+.bajo { color: var(--mal); font-weight: 650; }
+label { display: grid; gap: .25rem; font-size: .9rem; color: var(--suave); }
+input { width: 100%; font: inherit; color: var(--texto); background: var(--fondo); border: 1px solid var(--linea); border-radius: 7px; padding: .5rem .65rem; }
+button { font: inherit; font-weight: 600; border: 0; border-radius: 7px; padding: .55rem 1rem; background: var(--marca); color: var(--panel); cursor: pointer; }
+:is(a, button, input):focus-visible { outline: 2px solid var(--marca); outline-offset: 2px; }
+.plano { background: none; color: var(--suave); padding: .25rem .5rem; text-decoration: underline; } .peligro { color: var(--mal); }
+.linea { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; } .linea label { flex: 1 1 130px; }
+.entrada { max-width: 360px; width: 100%; margin: 10vh auto 0; } .entrada form { display: grid; gap: .9rem; }
+.error { color: var(--mal); margin: 0 0 .75rem; } .vacio { color: var(--suave); }
+'''

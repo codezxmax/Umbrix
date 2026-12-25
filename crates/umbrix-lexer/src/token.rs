@@ -1,14 +1,22 @@
 use std::fmt;
 use umbrix_ast::Span;
 
+/// Fragment of an interpolated text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TemplatePiece {
+    Text(String),
+    /// Source code of the expression between braces.
+    Expr(String),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     // Literals
     Int(i64),
     Float(f64),
     Text(String),
-    /// Raw string containing unescaped `{...}` interpolation segments
-    TemplateText(String),
+    /// Text with `{...}` interpolations
+    TemplateText(Vec<TemplatePiece>),
     Ident(String),
 
     // Original Umbrix Keywords
@@ -39,6 +47,11 @@ pub enum TokenKind {
     Star,
     Slash,
     Percent,
+    PlusEq,
+    MinusEq,
+    StarEq,
+    SlashEq,
+    PercentEq,
     Eq,
     EqEq,
     Bang,
@@ -77,7 +90,8 @@ impl fmt::Display for TokenKind {
         match self {
             TokenKind::Int(v) => write!(f, "{}", v),
             TokenKind::Float(v) => write!(f, "{}", v),
-            TokenKind::Text(s) | TokenKind::TemplateText(s) => write!(f, "\"{}\"", s),
+            TokenKind::Text(s) => write!(f, "\"{}\"", s),
+            TokenKind::TemplateText(_) => write!(f, "texto"),
             TokenKind::Ident(s) => write!(f, "{}", s),
             TokenKind::Def => write!(f, "def"),
             TokenKind::Var => write!(f, "var"),
@@ -104,6 +118,11 @@ impl fmt::Display for TokenKind {
             TokenKind::Star => write!(f, "*"),
             TokenKind::Slash => write!(f, "/"),
             TokenKind::Percent => write!(f, "%"),
+            TokenKind::PlusEq => write!(f, "+="),
+            TokenKind::MinusEq => write!(f, "-="),
+            TokenKind::StarEq => write!(f, "*="),
+            TokenKind::SlashEq => write!(f, "/="),
+            TokenKind::PercentEq => write!(f, "%="),
             TokenKind::Eq => write!(f, "="),
             TokenKind::EqEq => write!(f, "=="),
             TokenKind::Bang => write!(f, "!"),

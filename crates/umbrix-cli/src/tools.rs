@@ -1,6 +1,6 @@
 use crate::codegen;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 use umbrix_ast::visit::prune_unused_acts;
@@ -179,6 +179,97 @@ pub fn run_benchmark(path: &str, project: &Project) {
     } else {
         println!("  [3] Nativo (.exe O3) : (no soportado aún para este archivo)");
     }
+}
+
+/// Test files under `target`: everything in folders called `tests` or `pruebas`, plus
+/// `test_*.urx`, `*_test.urx` and `*_prueba.urx` anywhere.
+fn find_tests(target: &Path, inside_tests: bool, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(target) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if path.is_dir() {
+            if !name.starts_with('.') && name != "target" && name != "node_modules" {
+                let is_tests = inside_tests || name == "tests" || name == "pruebas";
+                find_tests(&path, is_tests, out);
+            }
+        } else if let Some(stem) = name.strip_suffix(".urx") {
+            let named = stem.starts_with("test_")
+                || stem.ends_with("_test")
+                || stem.starts_with("prueba_")
+                || stem.ends_with("_prueba");
+            if inside_tests || named {
+                out.push(path);
+            }
+        }
+    }
+}
+
+/// `umbrix test [ruta]`: runs each test file on its own and returns the exit code. A file
+/// fails when it ends with an error or with a code other than 0, as `test_resumen` does.
+pub fn run_tests(target: &Path) -> i32 {
+    let mut files = Vec::new();
+    if target.is_file() {
+        files.push(target.to_path_buf());
+    } else {
+        let is_tests = target
+            .canonicalize()
+            .is_ok_and(|p| p.ends_with("tests") || p.ends_with("pruebas"));
+        find_tests(target, is_tests, &mut files);
+    }
+    if files.is_empty() {
+        eprintln!(
+            "No se encontraron pruebas en '{}'. Guárdalas en una carpeta 'tests' o llámalas test_algo.urx.",
+            target.display()
+        );
+        return 1;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            eprintln!("No se pudo localizar umbrix: {}", e);
+            return 1;
+        }
+    };
+    let start = Instant::now();
+    let mut failed = 0;
+    for file in &files {
+        let started = Instant::now();
+        let shown = file.strip_prefix("./").unwrap_or(file).display();
+        let result = Command::new(&exe).arg("run").arg(file).output();
+        let secs = started.elapsed().as_secs_f64();
+        match result {
+            Ok(out) if out.status.success() => println!("  [OK]    {} ({:.2} s)", shown, secs),
+            Ok(out) => {
+                failed += 1;
+                println!("  [FALLA] {} ({:.2} s)", shown, secs);
+                // Only what helps to find the problem, not every test that passed.
+                for text in [&out.stdout, &out.stderr] {
+                    for line in String::from_utf8_lossy(text)
+                        .lines()
+                        .filter(|l| !l.trim_start().starts_with("[OK]"))
+                    {
+                        println!("          {}", line);
+                    }
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                println!("  [FALLA] {}: {}", shown, e);
+            }
+        }
+    }
+    println!(
+        "{} archivo(s): {} correctos, {} con fallas ({:.2} s)",
+        files.len(),
+        files.len() - failed,
+        failed,
+        start.elapsed().as_secs_f64()
+    );
+    i32::from(failed > 0)
 }
 
 /// `umbrix dev <archivo.urx>`

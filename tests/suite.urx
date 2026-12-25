@@ -390,4 +390,27 @@ test_igual("sql_exec_params", sql_exec_params(db_par, "INSERT INTO personas VALU
 test_igual("sql_query_params", sql_query_params(db_par, "SELECT nombre FROM personas WHERE nombre = ?", [nombre_raro])[0].nombre, nombre_raro)
 fs.remove(db_par) or false
 
+# 46. v1.3: std/datetime (calendario), std/csv con comillas y std/collections
+test_igual("fecha_sumar cruza un año bisiesto", fecha_sumar("2024-02-28", 2), "2024-03-01")
+test_igual("fecha_sumar_meses ajusta el día", fecha_sumar_meses("2026-01-31", 1), "2026-02-28")
+test_igual("fecha_sumar_meses hacia atrás", fecha_sumar_meses("2026-01-15", -13), "2024-12-15")
+test_igual("fecha_diferencia", fecha_diferencia("2026-01-01", "2026-12-25"), 358)
+test_igual("fecha_normal", fecha_normal("5/3/2026"), "2026-03-05")
+test_igual("fecha_formatear", fecha_formatear("2026-12-25", "DD de MMMM"), "25 de diciembre")
+test_igual("fecha_dia_semana", fecha_dia_semana("2026-12-25"), "viernes")
+test_igual("es_fecha rechaza el 30 de febrero", es_fecha("2026-02-30"), false)
+def filas_raras = [{ n: "Pérez, Ana", nota: "dijo \"hola\"\ny se fue" }]
+test_igual("csv ida y vuelta", csv_parse(csv_stringify(["n", "nota"], filas_raras)), filas_raras)
+test_igual("csv con punto y coma", csv_parse("a;b\n1,5;x", ";")[0].a, "1,5")
+test_igual("unicos", unicos([3, 1, 3, 2, 1]), [3, 1, 2])
+test_igual("mapear_paralelo", mapear_paralelo([1, 2, 3], \x => x * 10), [10, 20, 30])
+test_igual("ordenar textos en español", ordenar(["ñu", "nube", "Ola", "álamo"]), ["álamo", "nube", "ñu", "Ola"])
+
+# 47. v1.3: rutas con parámetros y sql_query con errores visibles
+var rr = router_nuevo()
+rr = router_put(rr, "/notas/:id", \req => req.params.id)
+rr = router_delete(rr, "/notas/:id", \req => req.params.id)
+test_igual("router registra PUT y DELETE", claves(rr), ["PUT /notas/:id", "DELETE /notas/:id"])
+test_igual("sql_query lanza el error", intentar(\() => sql_query(":memory:", "SELECT * FROM nada")).ok, false)
+
 test_resumen()
