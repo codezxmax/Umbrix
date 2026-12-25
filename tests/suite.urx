@@ -39,6 +39,7 @@ use "std/ssr"
 use "std/session"
 use "std/cache"
 use "std/upload"
+use "std/installer"
 
 say "=== Ejecutando Suite Oficial de Umbrix (.urx) ==="
 
@@ -353,5 +354,14 @@ def runtimes = compat_detectar()
 test_verdad("compat detecta Rust", runtimes.rust)
 test_verdad("compat detecta Python", runtimes.python)
 test_verdad("compat detecta Node.js", runtimes.node)
+
+# 42. std/installer.urx (creación de instaladores Setup en puro .urx)
+def inst_dir = "tests/.suite_inst_tmp"
+def inst_files = installer_copiar_carpeta(inst_dir, [
+    { nombre: "app.txt", contenido: "Umbrix Setup OK" }
+])
+test_verdad("installer_copiar_carpeta existe", fs.exists(inst_files[0]))
+test_igual("installer_copiar_carpeta contenido", fs.read(inst_files[0]), "Umbrix Setup OK")
+fs.remove(inst_files[0]) or false
 
 test_resumen()

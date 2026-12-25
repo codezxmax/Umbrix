@@ -1,0 +1,34 @@
+###
+  std/installer.urx — Constructor de Instaladores Setup (.exe) escrito 100% en Umbrix (.urx)
+  Combínalo con `umbrix bundle mi_setup.urx -o MiApp-Setup.exe` para crear instaladores reales!
+###
+
+usar "std/interop"
+
+accion installer_banner(nombre_app: text, version: text) {
+    decir "======================================================"
+    decir "   Instalador de {nombre_app} v{version}"
+    decir "   Empaquetado con Umbrix (.urx)"
+    decir "======================================================"
+}
+
+accion installer_copiar_carpeta(carpeta_destino: text, archivos_mapa) {
+    fs.mkdir(carpeta_destino)
+    dato instalados = []
+    bucle item en archivos_mapa {
+        fijo destino = path.join(carpeta_destino, item.nombre)
+        fs.write(destino, item.contenido)
+        push(instalados, destino)
+    }
+    dar instalados
+}
+
+accion installer_agregar_path(carpeta_bin: text) -> text {
+    fijo cmd = "powershell -NoProfile -Command \"$p=[Environment]::GetEnvironmentVariable('Path','User'); if ($p -notlike '*" + carpeta_bin + "*') \{ [Environment]::SetEnvironmentVariable('Path', $p + ';" + carpeta_bin + "', 'User') \}; Write-Output 'OK'\""
+    dar shell_run(cmd)
+}
+
+accion installer_acceso_directo(nombre_lnk: text, ruta_exe: text) -> text {
+    fijo script = "powershell -NoProfile -Command \"$s=(New-Object -COM WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\" + nombre_lnk + ".lnk'); $s.TargetPath='" + ruta_exe + "'; $s.Save(); Write-Output 'OK'\""
+    dar shell_run(script)
+}

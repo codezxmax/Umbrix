@@ -1,7 +1,9 @@
+mod bundle;
 mod codegen;
 mod fmt;
 mod scaffold;
 mod tools;
+mod updater;
 
 use std::env;
 use std::fs;
@@ -18,10 +20,19 @@ use umbrix_vm::{BytecodeCompiler, Vm};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() {
+    if let Some(code) = bundle::try_run_embedded_bundle() {
+        process::exit(code);
+    }
+
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
+        updater::maybe_notify_update(VERSION);
         run_repl();
         return;
+    }
+
+    if !matches!(args[0].as_str(), "update" | "--version" | "-v" | "version") {
+        updater::maybe_notify_update(VERSION);
     }
 
     match args[0].as_str() {
@@ -183,6 +194,53 @@ fn main() {
             };
             tools::run_dev_watcher(path);
         }
+        "bundle" => {
+            let Some(path) = args.get(1) else {
+                eprintln!("Uso: umbrix bundle <archivo.urx> [-o salida.exe] [--asset ruta]...");
+                process::exit(1);
+            };
+            let mut out_path = default_exe_path(path);
+            let mut assets: Vec<String> = Vec::new();
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-o" => {
+                        if let Some(val) = args.get(i + 1) {
+                            out_path = PathBuf::from(val);
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    "--asset" => {
+                        if let Some(val) = args.get(i + 1) {
+                            assets.push(val.clone());
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            match bundle::create_bundle(path, &out_path, &assets) {
+                Ok(n) => println!(
+                    "App empaquetada independientemente: '{}' ({} archivos incrustados)",
+                    out_path.display(),
+                    n
+                ),
+                Err(e) => {
+                    eprintln!("{}", e);
+                    process::exit(1);
+                }
+            }
+        }
+        "update" => {
+            let check_only = args.iter().any(|a| a == "--check");
+            if let Err(e) = updater::run_update(VERSION, check_only) {
+                eprintln!("{}", e);
+                process::exit(1);
+            }
+        }
         "tokens" => {
             let Some(path) = args.get(1) else {
                 eprintln!("Uso: umbrix tokens <archivo.urx>");
@@ -252,6 +310,8 @@ fn print_help() {
     println!("  umbrix disasm <archivo.urx>         Muestra el bytecode desensamblado");
     println!("  umbrix build <archivo.urx> [-o out] Compila a ejecutable nativo (.exe)");
     println!("  umbrix build --web <archivo.urx>    Compila a bundle web HTML+JS autónomo");
+    println!("  umbrix bundle <app.urx> [-o out.exe] Empaqueta app/setup en un .exe único");
+    println!("  umbrix update [--check]             Actualiza Umbrix desde GitHub Releases");
     println!("  umbrix add <paquete>                Agrega una dependencia a umbrix.toml");
     println!("  umbrix new <proyecto>               Crea un proyecto nuevo con umbrix.toml");
     println!("  umbrix fmt <archivo.urx>            Formatea un archivo Umbrix (.urx)");
