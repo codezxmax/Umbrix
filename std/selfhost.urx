@@ -1,6 +1,6 @@
 ###
-  std/selfhost.urx — Primer paso hacia Umbrix Self-Hosted (escrito 100% en .urx!)
-  Analizador léxico y métricas de código fuente Umbrix escrito en el propio lenguaje Umbrix.
+  std/selfhost.urx — Compilador, Tokenizador, Intérprete y Transpilador (.urx -> JS)
+  Escrito 100% en el propio lenguaje Umbrix (.urx)!
 ###
 
 usar "std/text"
@@ -10,7 +10,7 @@ fijo __UMBRIX_KEYWORDS = [
     "say", "decir", "when", "si", "else", "sino", "loop", "bucle",
     "in", "en", "while", "mientras", "stop", "parar", "skip", "seguir",
     "use", "usar", "shape", "estructura", "match", "segun", "spawn", "paralelo",
-    "or", "si_falla", "bridge", "puente"
+    "or", "si_falla", "bridge", "puente", "true", "verdadero", "false", "falso"
 ]
 
 accion selfhost_es_keyword(palabra: text) -> bool => contains(__UMBRIX_KEYWORDS, palabra)
@@ -45,4 +45,120 @@ accion selfhost_analizar_codigo(codigo: text) {
         acciones: acciones,
         keywords: keywords_encontradas
     }
+}
+
+# --- 1. Tokenizador Self-Hosted escrito en .urx ---
+accion selfhost_tokenizar(codigo: text) {
+    dato tokens = []
+    fijo ls = lineas(codigo)
+    bucle linea en ls {
+        fijo t = trim(linea)
+        si len(t) == 0 || starts_with(t, "#") => seguir
+        fijo limpio = t
+            |> replace("=", " = ")
+            |> replace("+", " + ")
+            |> replace("-", " - ")
+            |> replace("*", " * ")
+            |> replace("/", " / ")
+            |> replace("(", " ( ")
+            |> replace(")", " ) ")
+        bucle p en palabras(limpio) {
+            si selfhost_es_keyword(p) {
+                push(tokens, { tipo: "KEYWORD", valor: p })
+            } sino si contains(["=", "+", "-", "*", "/", "(", ")"], p) {
+                push(tokens, { tipo: "OP", valor: p })
+            } sino si starts_with(p, "\"") {
+                push(tokens, { tipo: "TEXT", valor: p })
+            } sino {
+                fijo as_num = int(p) ?? -999999
+                si as_num != -999999 {
+                    push(tokens, { tipo: "NUMBER", valor: p })
+                } sino {
+                    push(tokens, { tipo: "IDENT", valor: p })
+                }
+            }
+        }
+    }
+    dar tokens
+}
+
+# --- 2. Evaluador de expresiones simples en puro .urx ---
+accion __sh_eval_atom(raw: text, env) {
+    fijo s = trim(raw)
+    si starts_with(s, "\"") && ends_with(s, "\"") {
+        dar replace(s, "\"", "")
+    }
+    si contains(env, s) => dar env[s]
+    fijo n = int(s) ?? -999999
+    si n != -999999 => dar n
+    dar s
+}
+
+accion __sh_eval_expr(raw: text, env) {
+    fijo s = trim(raw)
+    si contains(s, " + ") {
+        fijo partes = split(s, " + ")
+        fijo a = __sh_eval_atom(partes[0], env)
+        fijo b = __sh_eval_atom(partes[1], env)
+        si type_of(a) == "int" && type_of(b) == "int" => dar a + b
+        dar text(a) + text(b)
+    }
+    si contains(s, " * ") {
+        fijo partes = split(s, " * ")
+        dar int(__sh_eval_atom(partes[0], env)) * int(__sh_eval_atom(partes[1], env))
+    }
+    si contains(s, " - ") {
+        fijo partes = split(s, " - ")
+        dar int(__sh_eval_atom(partes[0], env)) - int(__sh_eval_atom(partes[1], env))
+    }
+    dar __sh_eval_atom(s, env)
+}
+
+# --- 3. Intérprete Self-Hosted escrito 100% en .urx ---
+accion selfhost_ejecutar(codigo: text) {
+    dato env = {}
+    dato salida = []
+    bucle linea en lineas(codigo) {
+        fijo t = trim(linea)
+        si len(t) == 0 || starts_with(t, "#") => seguir
+
+        si starts_with(t, "fijo ") || starts_with(t, "def ") || starts_with(t, "dato ") || starts_with(t, "var ") {
+            fijo sin_kw = t
+                |> replace("fijo ", "")
+                |> replace("def ", "")
+                |> replace("dato ", "")
+                |> replace("var ", "")
+            fijo lados = split(sin_kw, "=")
+            fijo nombre = trim(lados[0])
+            fijo val = __sh_eval_expr(lados[1], env)
+            env[nombre] = val
+        } sino si starts_with(t, "decir ") || starts_with(t, "say ") {
+            fijo expr = t |> replace("decir ", "") |> replace("say ", "")
+            fijo val = __sh_eval_expr(expr, env)
+            push(salida, text(val))
+        }
+    }
+    dar salida
+}
+
+# --- 4. Transpilador Self-Hosted (.urx -> JavaScript) escrito 100% en .urx ---
+accion selfhost_a_js(codigo: text) -> text {
+    dato js_lineas = ["// Compilado por Umbrix Self-Hosted Compiler (compiler/main.urx)"]
+    bucle linea en lineas(codigo) {
+        fijo t = trim(linea)
+        si len(t) == 0 => seguir
+        si starts_with(t, "#") {
+            push(js_lineas, "// " + trim(replace(t, "#", "")))
+        } sino si starts_with(t, "fijo ") || starts_with(t, "def ") {
+            fijo cuerpo = t |> replace("fijo ", "") |> replace("def ", "")
+            push(js_lineas, "const " + cuerpo + ";")
+        } sino si starts_with(t, "dato ") || starts_with(t, "var ") {
+            fijo cuerpo = t |> replace("dato ", "") |> replace("var ", "")
+            push(js_lineas, "let " + cuerpo + ";")
+        } sino si starts_with(t, "decir ") || starts_with(t, "say ") {
+            fijo expr = t |> replace("decir ", "") |> replace("say ", "")
+            push(js_lineas, "console.log(" + expr + ");")
+        }
+    }
+    dar join(js_lineas, "\n")
 }

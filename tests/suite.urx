@@ -320,4 +320,10 @@ test_verdad("upload_guardar ok", up_res.ok)
 test_verdad("upload_guardar existe en disco", fs.exists(up_res.ruta))
 fs.remove(up_res.ruta) or false
 
+# 38. Compilador Self-Hosted (Umbrix ejecutando y transpilando Umbrix en puro .urx!)
+def sh_src = "fijo x = 10\nfijo y = 32\nfijo r = x + y\ndecir r"
+test_verdad("selfhost tokenizar", len(selfhost_tokenizar(sh_src)) >= 10)
+test_igual("selfhost ejecutar", selfhost_ejecutar(sh_src)[0], "42")
+test_contiene("selfhost transpilar a JS", selfhost_a_js(sh_src), "console.log(r);")
+
 test_resumen()

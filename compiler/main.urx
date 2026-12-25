@@ -1,0 +1,28 @@
+###
+  compiler/main.urx — Punto de entrada del Compilador Self-Hosted de Umbrix (100% en .urx!)
+  Ejecuta: umbrix run compiler/main.urx
+###
+
+usar "std/selfhost"
+usar "std/interop"
+
+fijo programa_demo = "# Programa de prueba en Umbrix\nfijo a = 20\nfijo b = 22\nfijo total = a + b\ndecir total"
+
+decir "================================================"
+decir "  UMBRIX SELF-HOSTED COMPILER (compiler/main.urx)"
+decir "================================================"
+
+# 1. Tokenización escrita 100% en .urx
+fijo tokens = selfhost_tokenizar(programa_demo)
+decir "[1] Tokens detectados en .urx: {len(tokens)}"
+
+# 2. Ejecución directa por el intérprete escrito en .urx
+fijo salida_urx = selfhost_ejecutar(programa_demo)
+decir "[2] Salida ejecutada por Umbrix-en-Umbrix: {salida_urx}"
+
+# 3. Transpilación .urx -> JavaScript escrita 100% en .urx + ejecución real en Node.js
+fijo js_generado = selfhost_a_js(programa_demo)
+decir "[3] JavaScript generado por compiler/main.urx:"
+decir js_generado
+fijo salida_js = js_run(js_generado)
+decir "[4] Salida del JS compilado en Node.js: {salida_js}"
