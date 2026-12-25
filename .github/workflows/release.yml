@@ -1,0 +1,91 @@
+name: Release
+
+# Genera el instalador de Windows y lo prueba en una carpeta limpia.
+#  - En un pull request que toca la versión o el instalador: solo compila y prueba.
+#  - Al publicar un release en GitHub: además adjunta el instalador, la DLL y la extensión.
+on:
+  release:
+    types: [ published ]
+  pull_request:
+    paths:
+      - Cargo.toml
+      - scripts/build-installer.ps1
+      - .github/workflows/release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Compilar instalador
+        run: ./scripts/build-installer.ps1
+
+      - name: Instalar y probar en una carpeta limpia
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $setup = Resolve-Path "target/Umbrix-Setup-v$version.exe"
+          $dll = Resolve-Path "target/release/umbrix_ffi.dll"
+          foreach ($file in $setup, "target/release/umbrix.exe", $dll) {
+            $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path $file)))
+            if ($text -match "VCRUNTIME140") { throw "$file depende de Visual C++" }
+          }
+
+          $clean = Join-Path $env:RUNNER_TEMP "pc limpio"
+          New-Item -ItemType Directory "$clean/local", "$clean/user", "$clean/trabajo" | Out-Null
+          $env:LOCALAPPDATA = "$clean/local"
+          $env:USERPROFILE = "$clean/user"
+          "" | & $setup
+          Set-Location "$clean/trabajo"
+          $umbrix = "$clean/local/Umbrix/bin/umbrix.exe"
+
+          function Expect($what, $actual, $expected) {
+            $actual = ($actual -join "`n").Trim()
+            if ($actual -ne $expected) { throw "${what}: se esperaba '$expected' y salió '$actual'" }
+            Write-Host "OK: $what"
+          }
+          Expect "versión" (& $umbrix --version) "Umbrix $version"
+          Set-Content app.urx "usar `"std/math`"`nusar `"std/web`"`ndecir factorial(5)" -Encoding utf8NoBOM
+          Expect "run con std instalada" (& $umbrix run app.urx) "120"
+          Expect "vm" (& $umbrix vm app.urx) "120"
+          & $umbrix bundle app.urx -o app.exe
+          Remove-Item -Recurse "$clean/user/.umbrix"
+          Expect "bundle sin Umbrix instalado" (& ./app.exe) "120"
+
+          # Reinstalar mientras umbrix.exe sigue abierto un momento, como hace 'umbrix update'.
+          Set-Content espera.urx "time.sleep(3000)" -Encoding utf8NoBOM
+          $running = Start-Process $umbrix -ArgumentList "run", "espera.urx" -PassThru
+          Start-Sleep -Milliseconds 500
+          "" | & $setup
+          $running.WaitForExit()
+          Expect "reinstalación con umbrix abierto" (& $umbrix run app.urx) "120"
+
+          $env:UMBRIX_DLL = $dll
+          $code = "import ctypes, os; l = ctypes.CDLL(os.environ['UMBRIX_DLL']); l.umbrix_eval_c.restype = ctypes.c_void_p; p = l.umbrix_eval_c(b'say 6 * 7'); print(ctypes.string_at(p).decode()); l.umbrix_free_string(ctypes.c_void_p(p))"
+          Expect "umbrix_ffi.dll" (python -c $code) "42"
+
+      - name: Adjuntar archivos al release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:TAG -ne "v$version") { throw "El tag $env:TAG no coincide con la versión $version de Cargo.toml" }
+          gh release upload $env:TAG "target/Umbrix-Setup-v$version.exe" target/release/umbrix_ffi.dll editors/umbrix-lang-1.0.0.vsix
