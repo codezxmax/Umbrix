@@ -31,6 +31,12 @@ Umbrix está diseñado para leerse **como español normal** (y también acepta s
 | Detener / Saltar | `parar` / `seguir` | `stop` / `skip` | `si x == 3 => parar` |
 | Rescate si hay error | `si_falla` | `or` | `fijo n = int(x) si_falla 0` |
 | Definir estructura | `estructura` | `shape` | `estructura Persona { nombre: text }` |
+| Definir opciones | `opciones` | `enum` | `opciones Estado { Activo, Inactivo }` |
+| Recorrer con clave | `bucle a, b en` | `loop a, b in` | `bucle clave, valor en mapa { decir clave }` |
+| Sumar a un valor | `+=` | `+=` | `puntos += 10` |
+| Elegir un valor | `si ... sino` | `when ... else` | `fijo tipo = si edad > 17 { "adulto" } sino { "menor" }` |
+| Lanzar un error | `fallar` | `fail` | `fallar("Falta el nombre")` |
+| Ordenar | `ordenar` | `sort` | `ordenar(["b", "a"])` |
 | Ejecutar en paralelo | `paralelo` | `spawn` | `paralelo { decir "Hilo" }` |
 | Pasar dato al siguiente paso | `|>` | `|>` | `"hola" |> upper |> decir` |
 

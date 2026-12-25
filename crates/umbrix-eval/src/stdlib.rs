@@ -1,115 +1,98 @@
+use crate::collections;
+use crate::datetime;
+use crate::http;
 use crate::native_crypto;
 use crate::native_regex;
+use crate::sqlite;
 use crate::value::{Env, Value, MAX_VALUE_DEPTH};
-use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::value_map::ValueMap;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use umbrix_ast::natives::{self, NATIVES};
 use umbrix_ast::{Diagnostic, DiagnosticKind, Span};
 
+/// Registers everything in the native catalogue: global functions with their aliases, and
+/// one map per module.
 pub fn register_stdlib(env: &Rc<RefCell<Env>>) {
     let mut e = env.borrow_mut();
-
-    // math module
-    let mut math_map = HashMap::new();
-    math_map.insert("pi".into(), Value::Float(std::f64::consts::PI));
-    math_map.insert("e".into(), Value::Float(std::f64::consts::E));
-    for f in ["sqrt", "pow", "abs", "floor", "ceil", "sin", "cos", "min", "max"] {
-        math_map.insert(f.into(), Value::Builtin(format!("math.{}", f)));
+    let mut modules: Vec<(&str, ValueMap)> = natives::module_names()
+        .into_iter()
+        .map(|name| (name, ValueMap::new()))
+        .collect();
+    for native in NATIVES {
+        if native.module.is_empty() {
+            for name in std::iter::once(&native.name).chain(native.aliases) {
+                let value = Value::Builtin(native.name.to_string());
+                e.define(name.to_string(), value, false);
+            }
+            continue;
+        }
+        let value = match (native.module, native.name) {
+            ("math", "pi") => Value::Float(std::f64::consts::PI),
+            ("math", "e") => Value::Float(std::f64::consts::E),
+            (module, name) => Value::Builtin(format!("{}.{}", module, name)),
+        };
+        if let Some((_, map)) = modules.iter_mut().find(|(m, _)| *m == native.module) {
+            map.insert(native.name.to_string(), value);
+        }
     }
-    e.define("math".into(), Value::Map(Rc::new(RefCell::new(math_map))), false);
-
-    // fs module
-    let mut fs_map = HashMap::new();
-    for f in [
-        "read",
-        "write",
-        "exists",
-        "remove",
-        "list",
-        "walk",
-        "stat",
-        "mkdir",
-        "copy",
-        "rename",
-        "read_bytes",
-        "write_bytes",
-    ] {
-        fs_map.insert(f.into(), Value::Builtin(format!("fs.{}", f)));
+    for (name, map) in modules {
+        e.define(name.to_string(), map_value(map), false);
     }
-    e.define("fs".into(), Value::Map(Rc::new(RefCell::new(fs_map))), false);
+}
 
-    // path module
-    let mut path_map = HashMap::new();
-    for f in ["join", "name", "ext", "parent"] {
-        path_map.insert(f.into(), Value::Builtin(format!("path.{}", f)));
-    }
-    e.define("path".into(), Value::Map(Rc::new(RefCell::new(path_map))), false);
+fn map_value(map: ValueMap) -> Value {
+    Value::Map(Rc::new(RefCell::new(map)))
+}
 
-    // json module
-    let mut json_map = HashMap::new();
-    for f in ["stringify", "parse"] {
-        json_map.insert(f.into(), Value::Builtin(format!("json.{}", f)));
-    }
-    e.define("json".into(), Value::Map(Rc::new(RefCell::new(json_map))), false);
+fn list_value(items: Vec<Value>) -> Value {
+    Value::List(Rc::new(RefCell::new(items)))
+}
 
-    // time module (native)
-    let mut time_map = HashMap::new();
-    for f in ["now", "sleep", "today", "iso", "clock"] {
-        time_map.insert(f.into(), Value::Builtin(format!("time.{}", f)));
-    }
-    e.define("time".into(), Value::Map(Rc::new(RefCell::new(time_map))), false);
+static PROGRAM_ARGS: OnceLock<Vec<String>> = OnceLock::new();
 
-    // crypto module (100% native SHA-256, Base64, UUID v4)
-    let mut crypto_map = HashMap::new();
-    for f in [
-        "sha256",
-        "sha256_file",
-        "b64_encode",
-        "b64_decode",
-        "uuid",
-        "random_hex",
-        "hash_password",
-        "verify_password",
-    ] {
-        crypto_map.insert(f.into(), Value::Builtin(format!("crypto.{}", f)));
-    }
-    e.define("crypto".into(), Value::Map(Rc::new(RefCell::new(crypto_map))), false);
+/// Arguments that follow the program on the command line, returned by `os.args()`.
+pub fn set_program_args(args: Vec<String>) {
+    let _ = PROGRAM_ARGS.set(args);
+}
 
-    // regex module (100% native engine)
-    let mut regex_map = HashMap::new();
-    for f in ["is_match", "find_all", "replace"] {
-        regex_map.insert(f.into(), Value::Builtin(format!("regex.{}", f)));
-    }
-    e.define("regex".into(), Value::Map(Rc::new(RefCell::new(regex_map))), false);
+thread_local! {
+    static RANDOM: Cell<u64> = const { Cell::new(0) };
+}
 
-    // http module
-    let mut http_map = HashMap::new();
-    for f in ["get", "post", "serve"] {
-        http_map.insert(f.into(), Value::Builtin(format!("http.{}", f)));
-    }
-    e.define("http".into(), Value::Map(Rc::new(RefCell::new(http_map))), false);
+/// Fast generator for games and simulations (SplitMix64). Secrets use `crypto`.
+fn next_random() -> u64 {
+    RANDOM.with(|state| {
+        let mut seed = state.get();
+        if seed == 0 {
+            let mut bytes = [0u8; 8];
+            // Without system randomness the clock is enough: this is not for security.
+            seed = match native_crypto::fill_random(&mut bytes) {
+                Ok(()) => u64::from_le_bytes(bytes),
+                Err(_) => now_ms() as u64,
+            };
+        }
+        seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        state.set(seed);
+        let mut z = seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    })
+}
 
-    // web module
-    let mut web_map = HashMap::new();
-    for f in [
-        "html", "json", "text", "status", "file", "sse", "serve", "escape",
-    ] {
-        web_map.insert(f.into(), Value::Builtin(format!("web.{}", f)));
-    }
-    e.define("web".into(), Value::Map(Rc::new(RefCell::new(web_map))), false);
-
-    // os module (desktop window & env primitives)
-    let mut os_map = HashMap::new();
-    for f in ["env", "launch_window", "exit"] {
-        os_map.insert(f.into(), Value::Builtin(format!("os.{}", f)));
-    }
-    e.define("os".into(), Value::Map(Rc::new(RefCell::new(os_map))), false);
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Value, Diagnostic>> {
@@ -132,6 +115,41 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
         }),
         "math.floor" => Some(num_arg(args, 0, "math.floor", span).map(|x| Value::Int(x.floor() as i64))),
         "math.ceil" => Some(num_arg(args, 0, "math.ceil", span).map(|x| Value::Int(x.ceil() as i64))),
+        "math.trunc" => Some(num_arg(args, 0, name, span).map(|x| Value::Int(x as i64))),
+        "math.tan" => Some(num_arg(args, 0, name, span).map(|x| Value::Float(x.tan()))),
+        "math.exp" => Some(num_arg(args, 0, name, span).map(|x| Value::Float(x.exp()))),
+        "math.log10" => Some(num_arg(args, 0, name, span).map(|x| Value::Float(x.log10()))),
+        "math.log" => Some((|| {
+            let x = num_arg(args, 0, name, span)?;
+            Ok(Value::Float(match args.get(1) {
+                None => x.ln(),
+                Some(_) => x.ln() / num_arg(args, 1, name, span)?.ln(),
+            }))
+        })()),
+        "math.round" => Some((|| {
+            let x = num_arg(args, 0, name, span)?;
+            Ok(match args.get(1) {
+                None => Value::Int(x.round() as i64),
+                Some(_) => {
+                    let scale = 10f64.powi(int_arg(args, 1, name, span)?.clamp(0, 15) as i32);
+                    let scaled = (x * scale).round() / scale;
+                    // Too large to have decimals: leave it as it is.
+                    Value::Float(if scaled.is_finite() { scaled } else { x })
+                }
+            })
+        })()),
+        "math.random" => Some(Ok(Value::Float(
+            (next_random() >> 11) as f64 / (1u64 << 53) as f64,
+        ))),
+        "math.random_int" => Some((|| {
+            let (min, max) = (int_arg(args, 0, name, span)?, int_arg(args, 1, name, span)?);
+            if min > max {
+                return Err(runtime_error("math.random_int(min, max): min es mayor que max", span));
+            }
+            let size = max.wrapping_sub(min) as u64 as u128 + 1;
+            let step = (u128::from(next_random()) * size) >> 64;
+            Ok(Value::Int(min.wrapping_add(step as i64)))
+        })()),
         "math.sin" => Some(num_arg(args, 0, "math.sin", span).map(|x| Value::Float(x.sin()))),
         "math.cos" => Some(num_arg(args, 0, "math.cos", span).map(|x| Value::Float(x.cos()))),
         "math.pow" => Some((|| {
@@ -185,6 +203,39 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
                 )
             })
         })()),
+        "fs.append" => Some((|| {
+            let path = text_arg(args, 0, name, span)?;
+            let content = text_arg(args, 1, name, span)?;
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .and_then(|mut f| f.write_all(content.as_bytes()))
+                .map(|_| Value::Void)
+                .map_err(|e| runtime_error(format!("fs.append('{}') falló: {}", path, e), span))
+        })()),
+        "fs.remove_dir" => Some((|| {
+            let path = text_arg(args, 0, name, span)?;
+            let fail = |e: String| runtime_error(format!("fs.remove_dir('{}') falló: {}", path, e), span);
+            if !flag_arg(args, 1) {
+                return fs::remove_dir(&path).map(|_| Value::Void).map_err(|e| {
+                    fail(e.to_string()).with_hint(
+                        "Para borrar también lo que contiene: fs.remove_dir(ruta, verdadero)",
+                    )
+                });
+            }
+            // A wrong variable must not wipe a disk or a home folder.
+            let real = fs::canonicalize(&path).map_err(|e| fail(e.to_string()))?;
+            let home = crate::modules::home_dir().and_then(|h| fs::canonicalize(h).ok());
+            let cwd = std::env::current_dir().and_then(fs::canonicalize).ok();
+            let contains = |p: &Option<std::path::PathBuf>| p.as_ref().is_some_and(|p| p.starts_with(&real));
+            if real.parent().is_none() || contains(&home) || contains(&cwd) {
+                return Err(fail("esa carpeta contiene tu carpeta personal o la actual".into()));
+            }
+            fs::remove_dir_all(&path)
+                .map(|_| Value::Void)
+                .map_err(|e| fail(e.to_string()))
+        })()),
         "fs.mkdir" => Some((|| {
             let path = text_arg(args, 0, "fs.mkdir", span)?;
             fs::create_dir_all(&path).map(|_| Value::Void).map_err(|e| {
@@ -220,7 +271,7 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
         "fs.stat" => Some((|| {
             let p_str = text_arg(args, 0, "fs.stat", span)?;
             let p = Path::new(&p_str);
-            let mut m = HashMap::new();
+            let mut m = ValueMap::new();
             m.insert(
                 "name".into(),
                 Value::Text(
@@ -259,7 +310,7 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
                 let meta = entry.metadata().ok();
                 let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
                 let size = meta.as_ref().map(|m| m.len() as i64).unwrap_or(0);
-                let mut m = HashMap::new();
+                let mut m = ValueMap::new();
                 m.insert("name".into(), Value::Text(name.clone()));
                 m.insert(
                     "path".into(),
@@ -365,33 +416,102 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
             parse_json(&raw, span)
         })()),
 
-        "time.now" => Some({
-            let ms = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-            Ok(Value::Int(ms))
-        }),
+        "time.now" => Some(Ok(Value::Int(now_ms()))),
         "time.sleep" => Some((|| {
             let ms = num_arg(args, 0, "time.sleep", span)?;
             thread::sleep(Duration::from_millis(ms.max(0.0) as u64));
             Ok(Value::Void)
         })()),
-        "time.today" => Some({
-            let (y, m, d, _, _, _) = native_crypto::utc_date_time();
-            Ok(Value::Text(format!("{:04}-{:02}-{:02}", y, m, d)))
-        }),
-        "time.iso" => Some({
-            let (y, m, d, h, min, s) = native_crypto::utc_date_time();
-            Ok(Value::Text(format!(
-                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-                y, m, d, h, min, s
-            )))
-        }),
-        "time.clock" => Some({
-            let (_, _, _, h, min, s) = native_crypto::utc_date_time();
-            Ok(Value::Text(format!("{:02}:{:02}:{:02}", h, min, s)))
-        }),
+        "time.today" => Some(Ok(Value::Text(datetime::format(now_ms(), "YYYY-MM-DD", true)))),
+        "time.clock" => Some(Ok(Value::Text(datetime::format(now_ms(), "HH:mm:ss", true)))),
+        "time.iso" => Some(Ok(Value::Text(
+            datetime::format(now_ms(), "YYYY-MM-DD HH:mm:ss", true).replacen(' ', "T", 1) + "Z",
+        ))),
+        "time.format" => Some((|| {
+            let ms = int_arg(args, 0, name, span)?;
+            let pattern = text_arg(args, 1, name, span)?;
+            Ok(Value::Text(datetime::format(ms, &pattern, flag_arg(args, 2))))
+        })()),
+        "time.parse" => Some((|| {
+            datetime::parse(&text_arg(args, 0, name, span)?)
+                .map(Value::Int)
+                .map_err(|e| runtime_error(e, span))
+        })()),
+        "time.parts" => Some((|| {
+            let p = datetime::split(int_arg(args, 0, name, span)?, flag_arg(args, 1));
+            Ok(map_value(
+                [
+                    ("anio", p.year),
+                    ("mes", p.month),
+                    ("dia", p.day),
+                    ("hora", p.hour),
+                    ("minuto", p.minute),
+                    ("segundo", p.second),
+                    ("dia_semana", p.weekday()),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), Value::Int(v)))
+                .collect(),
+            ))
+        })()),
+        "time.make" => Some((|| {
+            let Some(Value::Map(m)) = args.first() else {
+                return Err(runtime_error("time.make() espera un mapa { anio, mes, dia, ... }", span));
+            };
+            let m = m.borrow();
+            let field = |key: &str, default: i64| match m.get(key) {
+                None => Ok(default),
+                Some(Value::Int(v)) => Ok(*v),
+                Some(_) => Err(runtime_error(format!("time.make(): '{}' debe ser int", key), span)),
+            };
+            let parts = datetime::Parts {
+                year: field("anio", 1970)?,
+                month: field("mes", 1)?,
+                day: field("dia", 1)?,
+                hour: field("hora", 0)?,
+                minute: field("minuto", 0)?,
+                second: field("segundo", 0)?,
+            }
+            .check()
+            .map_err(|e| runtime_error(e, span))?;
+            Ok(Value::Int(datetime::join(parts, flag_arg(args, 1))))
+        })()),
+
+        "csv.parse" => Some((|| {
+            let source = text_arg(args, 0, name, span)?;
+            let separator = match args.get(1) {
+                None => ',',
+                Some(_) => {
+                    let s = text_arg(args, 1, name, span)?;
+                    let mut chars = s.chars();
+                    match (chars.next(), chars.next()) {
+                        (Some(c), None) if c != '"' && c != '\n' => c,
+                        _ => return Err(runtime_error("El separador debe ser un solo carácter", span)),
+                    }
+                }
+            };
+            let rows = collections::parse_csv(&source, separator)
+                .into_iter()
+                .map(|row| list_value(row.into_iter().map(Value::Text).collect()))
+                .collect();
+            Ok(list_value(rows))
+        })()),
+
+        "sqlite.exec" | "sqlite.query" => Some((|| {
+            let db = text_arg(args, 0, name, span)?;
+            let sql = text_arg(args, 1, name, span)?;
+            let params = match args.get(2) {
+                None => Vec::new(),
+                Some(Value::List(l)) => l.borrow().clone(),
+                Some(_) => return Err(runtime_error("Los parámetros de la consulta van en una lista", span)),
+            };
+            if name == "sqlite.exec" {
+                sqlite::exec(&db, &sql, &params).map(Value::Int)
+            } else {
+                sqlite::query(&db, &sql, &params).map(list_value)
+            }
+            .map_err(|e| runtime_error(e, span))
+        })()),
 
         "crypto.sha256" => Some((|| {
             let s = text_arg(args, 0, "crypto.sha256", span)?;
@@ -464,16 +584,40 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
             Ok(Value::Bool(native_crypto::verify_password(&pw, &stored)))
         })()),
 
-        "http.get" => Some((|| {
-            let url = text_arg(args, 0, "http.get", span)?;
-            http_request("http.get", &url, None, args.get(1), span)
+        "http.get" | "http.delete" => Some((|| {
+            let url = text_arg(args, 0, name, span)?;
+            send(name, &url, None, args.get(1), None, span).map(|r| Value::Text(r.body))
         })()),
-        "http.post" => Some((|| {
-            let url = text_arg(args, 0, "http.post", span)?;
-            let body = text_arg(args, 1, "http.post", span)?;
-            http_request("http.post", &url, Some(&body), args.get(2), span)
+        "http.post" | "http.put" | "http.patch" => Some((|| {
+            let url = text_arg(args, 0, name, span)?;
+            let body = args.get(1).unwrap_or(&Value::Void);
+            send(name, &url, Some(body), args.get(2), None, span).map(|r| Value::Text(r.body))
+        })()),
+        "http.request" => Some((|| {
+            let method = text_arg(args, 0, name, span)?;
+            let url = text_arg(args, 1, name, span)?;
+            let option = |key: &str| match args.get(2) {
+                Some(Value::Map(m)) => m.borrow().get(key).cloned(),
+                _ => None,
+            };
+            let timeout = match option("timeout") {
+                None => None,
+                Some(v) => Some(num_arg(&[v], 0, "http.request: timeout", span)?),
+            };
+            send(
+                &format!("http.{}", method),
+                &url,
+                option("body").as_ref(),
+                option("headers").as_ref(),
+                timeout,
+                span,
+            )
+            .map(http::Reply::into_value)
         })()),
 
+        "web.form" => Some(
+            text_arg(args, 0, name, span).map(|body| map_value(crate::parse_form(&body))),
+        ),
         "web.escape" => Some((|| {
             let val = args.first().ok_or_else(|| {
                 Diagnostic::new(
@@ -560,6 +704,28 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
                 .with_hint(format!("Usa un valor por defecto: os.env(\"{}\") ?? \"...\"", key))
             })
         })()),
+        "os.args" => Some(Ok(list_value(
+            PROGRAM_ARGS
+                .get()
+                .into_iter()
+                .flatten()
+                .cloned()
+                .map(Value::Text)
+                .collect(),
+        ))),
+        "os.cwd" => Some(
+            std::env::current_dir()
+                .map(|p| Value::Text(p.to_string_lossy().replace('\\', "/")))
+                .map_err(|e| runtime_error(format!("os.cwd() falló: {}", e), span)),
+        ),
+        "os.name" => Some(Ok(Value::Text(std::env::consts::OS.to_string()))),
+        "os.notify" => Some((|| {
+            let title = text_arg(args, 0, name, span)?;
+            let message = text_arg(args, 1, name, span)?;
+            notify(&title, &message)
+                .map(|_| Value::Void)
+                .map_err(|e| runtime_error(format!("os.notify() falló: {}", e), span))
+        })()),
         "os.launch_window" => Some((|| {
             let url = text_arg(args, 0, "os.launch_window", span)?;
             let width = args.get(1).and_then(|v| match v { Value::Int(i) => Some(*i), _ => None }).unwrap_or(1180);
@@ -626,6 +792,82 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
     }
 }
 
+fn runtime_error(message: impl Into<String>, span: Span) -> Diagnostic {
+    Diagnostic::new(DiagnosticKind::RuntimeError, message, span)
+}
+
+fn int_arg(args: &[Value], idx: usize, name: &str, span: Span) -> Result<i64, Diagnostic> {
+    match args.get(idx) {
+        Some(Value::Int(v)) => Ok(*v),
+        _ => Err(runtime_error(
+            format!("{}() esperaba 'int' en el argumento {}", name, idx + 1),
+            span,
+        )),
+    }
+}
+
+/// Optional yes/no argument, `false` when missing.
+fn flag_arg(args: &[Value], idx: usize) -> bool {
+    matches!(args.get(idx), Some(Value::Bool(true)))
+}
+
+fn send(
+    name: &str,
+    url: &str,
+    body: Option<&Value>,
+    headers: Option<&Value>,
+    timeout: Option<f64>,
+    span: Span,
+) -> Result<http::Reply, Diagnostic> {
+    let method = name.strip_prefix("http.").unwrap_or(name);
+    http::request(method, url, body, headers, timeout)
+        .map_err(|e| runtime_error(format!("{}('{}') falló: {}", name, url, e), span))
+}
+
+/// Shows a desktop notification with the system's own tool. The texts travel as
+/// environment variables or arguments, never as part of a script.
+fn notify(title: &str, message: &str) -> Result<(), String> {
+    let mut cmd;
+    if cfg!(windows) {
+        const TOAST: &str = "$ErrorActionPreference = 'Stop'; \
+            $m = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]; \
+            $x = $m::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+            $t = $x.GetElementsByTagName('text'); \
+            $null = $t.Item(0).AppendChild($x.CreateTextNode($env:UMBRIX_NOTIFY_TITLE)); \
+            $null = $t.Item(1).AppendChild($x.CreateTextNode($env:UMBRIX_NOTIFY_TEXT)); \
+            $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'; \
+            $m::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($x))";
+        cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", TOAST])
+            .env("UMBRIX_NOTIFY_TITLE", title)
+            .env("UMBRIX_NOTIFY_TEXT", message);
+    } else if cfg!(target_os = "macos") {
+        cmd = Command::new("osascript");
+        cmd.args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 2 of argv) with title (item 1 of argv)",
+            "-e",
+            "end run",
+            title,
+            message,
+        ]);
+    } else {
+        cmd = Command::new("notify-send");
+        cmd.args(["--app-name=Umbrix", "--", title, message]);
+    }
+    let out = cmd
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 pub(crate) fn num_arg(args: &[Value], idx: usize, name: &str, span: Span) -> Result<f64, Diagnostic> {
     match args.get(idx) {
         Some(Value::Int(v)) => Ok(*v as f64),
@@ -646,80 +888,6 @@ fn text_arg(args: &[Value], idx: usize, name: &str, span: Span) -> Result<String
             format!("{}() esperaba 'text' en el argumento {}", name, idx + 1),
             span,
         )),
-    }
-}
-
-/// GET without `body`, POST with it. Everything reaches curl through its standard
-/// input, so keys and data never show up in the process list or hit argument limits.
-fn http_request(
-    name: &str,
-    url: &str,
-    body: Option<&str>,
-    headers: Option<&Value>,
-    span: Span,
-) -> Result<Value, Diagnostic> {
-    let fail = |msg: String| Diagnostic::new(DiagnosticKind::RuntimeError, msg, span);
-    let quote = |s: &str| {
-        let mut out = String::from("\"");
-        for c in s.chars() {
-            match c {
-                '\\' => out.push_str("\\\\"),
-                '"' => out.push_str("\\\""),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                other => out.push(other),
-            }
-        }
-        out.push('"');
-        out
-    };
-    // curl also understands file://, which would turn a URL into a local file read.
-    if let Some((scheme, _)) = url.split_once("://") {
-        if !["http", "https"].iter().any(|s| scheme.eq_ignore_ascii_case(s)) {
-            return Err(fail(format!(
-                "{}('{}'): solo se admiten direcciones http:// y https://",
-                name, url
-            )));
-        }
-    }
-
-    let mut config = format!("url = {}\n", quote(url));
-    let mut has_content_type = false;
-    if let Some(Value::Map(headers)) = headers {
-        for (k, v) in headers.borrow().iter() {
-            let line = format!("{}: {}", k, v);
-            if line.contains(['\r', '\n']) {
-                return Err(fail(format!(
-                    "{}(): la cabecera '{}' contiene saltos de línea",
-                    name, k
-                )));
-            }
-            has_content_type |= k.eq_ignore_ascii_case("content-type");
-            config.push_str(&format!("header = {}\n", quote(&line)));
-        }
-    }
-    if let Some(body) = body {
-        if !has_content_type {
-            config.push_str("header = \"Content-Type: application/json\"\n");
-        }
-        config.push_str(&format!("data-raw = {}\n", quote(body)));
-    }
-
-    let out = run_with_input(
-        Command::new("curl").args(["-sSL", "--globoff", "--proto", "=http,https", "-K", "-"]),
-        &config,
-    )
-    .map_err(|e| fail(format!("{}('{}') falló: {}", name, url, e)))?;
-    if out.status.success() {
-        Ok(Value::Text(String::from_utf8_lossy(&out.stdout).to_string()))
-    } else {
-        Err(fail(format!(
-            "{}('{}') devolvió error: {}",
-            name,
-            url,
-            String::from_utf8_lossy(&out.stderr).trim()
-        )))
     }
 }
 
@@ -776,16 +944,16 @@ fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Re
         }
         parents.push(ptr);
     }
-    let fields = |map: &HashMap<String, Value>, out: &mut String, parents: &mut Vec<*const ()>| {
-        let mut keys: Vec<&String> = map.keys().collect();
-        keys.sort();
+    let fields = |map: &ValueMap, out: &mut String, parents: &mut Vec<*const ()>| {
+        let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+        entries.sort_by_key(|(k, _)| *k);
         out.push('{');
-        for (i, k) in keys.into_iter().enumerate() {
+        for (i, (k, v)) in entries.into_iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
             out.push_str(&format!("\"{}\":", escape_json(k)));
-            write_json(&map[k], out, parents)?;
+            write_json(v, out, parents)?;
         }
         out.push('}');
         Ok::<(), String>(())
@@ -796,8 +964,11 @@ fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Re
         Value::Float(v) if !v.is_finite() => out.push_str("null"),
         Value::Float(v) => out.push_str(&v.to_string()),
         Value::Bool(b) => out.push_str(&b.to_string()),
-        Value::Void | Value::Action(_) | Value::Builtin(_) => out.push_str("null"),
+        Value::Void | Value::Action(_) | Value::Builtin(_) | Value::Task(_) => {
+            out.push_str("null")
+        }
         Value::Text(s) => out.push_str(&format!("\"{}\"", escape_json(s))),
+        Value::Variant(v) => out.push_str(&format!("\"{}\"", escape_json(&v.name))),
         Value::List(list) => {
             out.push('[');
             for (i, v) in list.borrow().iter().enumerate() {
@@ -1050,7 +1221,7 @@ impl JsonParser {
 
     fn parse_object(&mut self) -> Result<Value, Diagnostic> {
         self.pos += 1; // {
-        let mut map = HashMap::new();
+        let mut map = ValueMap::new();
         self.skip_ws();
         if self.peek() == Some('}') {
             self.pos += 1;
@@ -1121,7 +1292,7 @@ fn walk_dir(dir: &Path, out: &mut Vec<Value>, depth: usize) {
 }
 
 fn make_web_response(status: i64, content_type: &str, body: String) -> Value {
-    let mut m = HashMap::new();
+    let mut m = ValueMap::new();
     m.insert("__web_response".into(), Value::Bool(true));
     m.insert("status".into(), Value::Int(status));
     m.insert("content_type".into(), Value::Text(content_type.to_string()));

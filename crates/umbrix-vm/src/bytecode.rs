@@ -31,10 +31,16 @@ pub enum OpCode {
     IterItems,
     /// Fails unless the top of the stack is a bool.
     AssertBool,
+    /// Repeats the value on top of the stack.
+    Dup,
+    /// Fails because no case of a `match` used as a value fits.
+    NoCase,
     /// Drops the top `n` values.
     PopN(usize),
     Jump(usize),
     JumpIfFalse(usize),
+    /// Continues at `target` when the caller gave a value for this parameter.
+    JumpIfGiven(usize, usize),
     Call(usize),
     Return,
     Say,
@@ -45,6 +51,8 @@ pub enum OpCode {
 pub struct VmFunction {
     pub name: String,
     pub arity: usize,
+    /// Arguments without a default value.
+    pub required: usize,
     pub chunk: Rc<Chunk>,
 }
 
@@ -59,6 +67,9 @@ pub enum VmValue {
     Function(Rc<VmFunction>),
     Builtin(String),
     Void,
+    /// Placeholder of an argument that the call left out, replaced by its default value
+    /// before the body of the function runs.
+    Missing,
 }
 
 impl VmValue {
@@ -92,7 +103,7 @@ impl fmt::Display for VmValue {
             }
             VmValue::Function(func) => write!(f, "<vm-act {}>", func.name),
             VmValue::Builtin(name) => write!(f, "<builtin {}>", name),
-            VmValue::Void => write!(f, "void"),
+            VmValue::Void | VmValue::Missing => write!(f, "void"),
         }
     }
 }

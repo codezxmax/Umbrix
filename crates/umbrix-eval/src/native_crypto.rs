@@ -1,11 +1,9 @@
-//! Zero-dependency native cryptography & calendar utilities for Umbrix v0.5.0:
+//! Zero-dependency native cryptography:
 //! - FIPS 180-4 SHA-256
 //! - RFC 4648 Base64 encode/decode
 //! - PBKDF2-HMAC-SHA256 password hashing
 //! - UUID v4 generator (operating system randomness)
-//! - Civil date/time from UNIX epoch (Howard Hinnant's algorithm)
 
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -287,31 +285,6 @@ pub fn uuid_v4() -> Result<String, String> {
         &h[16..20],
         &h[20..]
     ))
-}
-
-pub fn utc_date_time() -> (i64, u32, u32, u32, u32, u32) {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400) as u32;
-    let hour = rem / 3600;
-    let min = (rem % 3600) / 60;
-    let sec = rem % 60;
-
-    // Howard Hinnant's civil_from_days
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
-    let year = y + if m <= 2 { 1 } else { 0 };
-    (year, m, d, hour, min, sec)
 }
 
 #[cfg(test)]

@@ -3,3 +3,4 @@
 *.pdb
 *.sqlite
 .DS_Store
+inventario_datos/

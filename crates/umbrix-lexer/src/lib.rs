@@ -1,11 +1,7 @@
 pub mod token;
 
-pub use token::{Token, TokenKind};
+pub use token::{TemplatePiece, Token, TokenKind};
 use umbrix_ast::{Diagnostic, DiagnosticKind, Span};
-
-/// Private sentinel chars for escaped braces inside template strings.
-pub const ESCAPED_LBRACE: char = '\u{E000}';
-pub const ESCAPED_RBRACE: char = '\u{E001}';
 
 pub struct Lexer<'a> {
     source: &'a str,
@@ -162,10 +158,10 @@ impl<'a> Lexer<'a> {
         let (_, ch) = self.advance().unwrap();
 
         let kind = match ch {
-            '+' => TokenKind::Plus,
-            '*' => TokenKind::Star,
-            '/' => TokenKind::Slash,
-            '%' => TokenKind::Percent,
+            '+' => self.with_eq(TokenKind::PlusEq, TokenKind::Plus),
+            '*' => self.with_eq(TokenKind::StarEq, TokenKind::Star),
+            '/' => self.with_eq(TokenKind::SlashEq, TokenKind::Slash),
+            '%' => self.with_eq(TokenKind::PercentEq, TokenKind::Percent),
             '\\' => TokenKind::Backslash,
             '(' => TokenKind::LParen,
             ')' => TokenKind::RParen,
@@ -181,7 +177,7 @@ impl<'a> Lexer<'a> {
                     self.advance();
                     TokenKind::Arrow
                 } else {
-                    TokenKind::Minus
+                    self.with_eq(TokenKind::MinusEq, TokenKind::Minus)
                 }
             }
             '=' => {
@@ -269,7 +265,26 @@ impl<'a> Lexer<'a> {
                     TokenKind::Dot
                 }
             }
-            '"' => self.lex_string(start_offset, start_line, start_col)?,
+            '"' if self.looking_at("\"\"") => {
+                let at = Span::new(start_offset, start_offset + 3, start_line, start_col);
+                self.lex_multiline(at)?
+            }
+            '"' => {
+                let at = Span::new(start_offset, start_offset + 1, start_line, start_col);
+                text_token(self.read_pieces(false, at)?)
+            }
+            '\'' if self.looking_at("''") => {
+                let at = Span::new(start_offset, start_offset + 3, start_line, start_col);
+                self.lex_raw_multiline(at)?
+            }
+            '\'' => {
+                return Err(Diagnostic::new(
+                    DiagnosticKind::LexError,
+                    "Umbrix no usa comillas simples para los textos",
+                    Span::new(start_offset, self.current_byte_offset(), start_line, start_col),
+                )
+                .with_hint("Escribe \"texto\", o '''texto''' para varias líneas tal cual (CSS, JSON...)"));
+            }
             c if c.is_ascii_digit() => self.lex_number(c, start_offset, start_line, start_col)?,
             c if is_ident_start(c) => self.lex_ident(c),
             other => {
@@ -287,73 +302,201 @@ impl<'a> Lexer<'a> {
         ))
     }
 
-    fn lex_string(
-        &mut self,
-        start_offset: usize,
-        start_line: usize,
-        start_col: usize,
-    ) -> Result<TokenKind, Diagnostic> {
-        let mut value = String::new();
-        let mut has_interpolation = false;
+    /// Consumes a following `=` to tell `+=` from `+`.
+    fn with_eq(&mut self, compound: TokenKind, simple: TokenKind) -> TokenKind {
+        if self.peek() == Some('=') && self.peek_at(1) != Some('=') {
+            self.advance();
+            compound
+        } else {
+            simple
+        }
+    }
 
-        while let Some(c) = self.peek() {
-            if c == '"' {
-                self.advance();
-                if has_interpolation {
-                    return Ok(TokenKind::TemplateText(value));
-                } else {
-                    let clean = value
-                        .replace(ESCAPED_LBRACE, "{")
-                        .replace(ESCAPED_RBRACE, "}");
-                    return Ok(TokenKind::Text(clean));
+    fn looking_at(&self, text: &str) -> bool {
+        text.chars()
+            .enumerate()
+            .all(|(i, c)| self.peek_at(i) == Some(c))
+    }
+
+    fn skip_chars(&mut self, n: usize) {
+        for _ in 0..n {
+            self.advance();
+        }
+    }
+
+    /// Reads up to the closing quotes, separating literal text from `{...}`.
+    fn read_pieces(&mut self, multiline: bool, at: Span) -> Result<Vec<TemplatePiece>, Diagnostic> {
+        let fail = |msg: &str| Diagnostic::new(DiagnosticKind::LexError, msg, at);
+        let mut pieces = Vec::new();
+        let mut text = String::new();
+        loop {
+            if multiline && self.looking_at("\"\"\"") {
+                self.skip_chars(3);
+                break;
+            }
+            let Some((_, c)) = self.advance() else {
+                return Err(fail("Texto sin cerrar"));
+            };
+            match c {
+                '"' if !multiline => break,
+                '\n' if !multiline => {
+                    return Err(fail("Texto sin cerrar antes del salto de línea").with_hint(
+                        "Para un texto de varias líneas usa tres comillas: \"\"\"...\"\"\"",
+                    ));
                 }
-            }
-            if c == '\n' {
-                return Err(Diagnostic::new(
-                    DiagnosticKind::LexError,
-                    "Texto sin cerrar antes del salto de línea",
-                    Span::new(start_offset, self.current_byte_offset(), start_line, start_col),
-                ));
-            }
-            if c == '\\' {
-                self.advance();
-                match self.advance().map(|(_, esc)| esc) {
-                    Some('n') => value.push('\n'),
-                    Some('r') => value.push('\r'),
-                    Some('t') => value.push('\t'),
-                    Some('\\') => value.push('\\'),
-                    Some('"') => value.push('"'),
-                    Some('{') => value.push(ESCAPED_LBRACE),
-                    Some('}') => value.push(ESCAPED_RBRACE),
-                    Some('0') => value.push('\0'),
+                '\\' => match self.advance().map(|(_, esc)| esc) {
+                    Some('n') => text.push('\n'),
+                    Some('r') => text.push('\r'),
+                    Some('t') => text.push('\t'),
+                    Some('0') => text.push('\0'),
+                    Some(esc @ ('\\' | '"' | '{' | '}')) => text.push(esc),
                     Some(other) => {
-                        return Err(Diagnostic::new(
-                            DiagnosticKind::LexError,
-                            format!("Secuencia de escape desconocida '\\{}'", other),
-                            Span::new(
-                                start_offset,
-                                self.current_byte_offset(),
-                                start_line,
-                                start_col,
-                            ),
-                        ));
+                        return Err(fail(&format!(
+                            "Secuencia de escape desconocida '\\{}'",
+                            other
+                        )));
                     }
-                    None => break,
+                    None => return Err(fail("Texto sin cerrar")),
+                },
+                '{' => {
+                    if !text.is_empty() {
+                        pieces.push(TemplatePiece::Text(std::mem::take(&mut text)));
+                    }
+                    let mut code = String::new();
+                    self.read_interpolation(&mut code, multiline)
+                        .ok_or_else(|| {
+                            fail("Interpolación '{...}' sin cerrar en cadena de texto").with_hint(
+                                "Si '{' es texto literal (CSS, JSON...), escríbelo como '\\{' y '\\}'",
+                            )
+                        })?;
+                    pieces.push(TemplatePiece::Expr(code));
                 }
-            } else {
-                if c == '{' {
-                    has_interpolation = true;
-                }
-                self.advance();
-                value.push(c);
+                other => text.push(other),
             }
         }
+        if !text.is_empty() || pieces.is_empty() {
+            pieces.push(TemplatePiece::Text(text));
+        }
+        Ok(pieces)
+    }
 
-        Err(Diagnostic::new(
-            DiagnosticKind::LexError,
-            "Texto sin cerrar",
-            Span::new(start_offset, self.current_byte_offset(), start_line, start_col),
-        ))
+    /// Copies the code of an interpolation, whose `{` was already consumed, up to its
+    /// matching `}`. Texts inside may use plain quotes or, as older programs do, `\"`.
+    fn read_interpolation(&mut self, out: &mut String, multiline: bool) -> Option<()> {
+        let mut depth = 1;
+        loop {
+            let (_, c) = self.advance()?;
+            match c {
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(());
+                    }
+                    out.push(c);
+                }
+                '{' => {
+                    depth += 1;
+                    out.push(c);
+                }
+                '"' => {
+                    out.push(c);
+                    self.copy_quoted(out)?;
+                }
+                '\\' => match self.peek() {
+                    Some('"') => {
+                        self.advance();
+                        out.push('"');
+                        self.copy_escaped_quoted(out)?;
+                    }
+                    Some('\\') => {
+                        self.advance();
+                        out.push('\\');
+                    }
+                    // A lambda: \x => ...
+                    _ => out.push('\\'),
+                },
+                '\n' if !multiline => return None,
+                other => out.push(other),
+            }
+        }
+    }
+
+    /// Copies a text as written, up to its closing quote, including nested interpolations.
+    fn copy_quoted(&mut self, out: &mut String) -> Option<()> {
+        // Depth 0 is the text itself; deeper levels are code inside its braces.
+        let mut depth = 0;
+        loop {
+            let (_, c) = self.advance()?;
+            out.push(c);
+            match c {
+                '"' if depth == 0 => return Some(()),
+                '"' => self.copy_quoted(out)?,
+                '\\' => out.push(self.advance()?.1),
+                '{' => depth += 1,
+                '}' if depth > 0 => depth -= 1,
+                '\n' => return None,
+                _ => {}
+            }
+        }
+    }
+
+    /// Copies a text delimited by `\"`, removing the extra level of escaping.
+    fn copy_escaped_quoted(&mut self, out: &mut String) -> Option<()> {
+        loop {
+            let (_, c) = self.advance()?;
+            if matches!(c, '"' | '\n') {
+                return None;
+            }
+            out.push(c);
+            if c != '\\' {
+                continue;
+            }
+            match self.advance()?.1 {
+                '"' => {
+                    out.pop();
+                    out.push('"');
+                    return Some(());
+                }
+                // `\\` is one backslash for the inner text, which escapes what follows.
+                '\\' => {
+                    let (_, next) = self.advance()?;
+                    out.push(if next == '\\' { self.advance()?.1 } else { next });
+                }
+                other => out.push(other),
+            }
+        }
+    }
+
+    /// `"""..."""`: several lines, with interpolation and without the common indentation.
+    fn lex_multiline(&mut self, at: Span) -> Result<TokenKind, Diagnostic> {
+        self.skip_chars(2);
+        let start = self.pos;
+        self.read_pieces(true, at)?;
+        let raw: String = self.chars[start..self.pos - 3]
+            .iter()
+            .map(|&(_, c)| c)
+            .collect();
+        // Indentation belongs to the source, so it is removed before reading the pieces.
+        let clean = dedent(&raw) + "\"\"\"";
+        Lexer::new(&clean).read_pieces(true, at).map(text_token)
+    }
+
+    /// `'''...'''`: several lines exactly as written, without escapes or interpolation.
+    fn lex_raw_multiline(&mut self, at: Span) -> Result<TokenKind, Diagnostic> {
+        self.skip_chars(2);
+        let mut raw = String::new();
+        while !self.looking_at("'''") {
+            let Some((_, c)) = self.advance() else {
+                return Err(Diagnostic::new(
+                    DiagnosticKind::LexError,
+                    "Texto sin cerrar",
+                    at,
+                ));
+            };
+            raw.push(c);
+        }
+        self.skip_chars(3);
+        Ok(TokenKind::Text(dedent(&raw)))
     }
 
     fn lex_number(
@@ -441,6 +584,41 @@ impl<'a> Lexer<'a> {
     }
 }
 
+fn text_token(mut pieces: Vec<TemplatePiece>) -> TokenKind {
+    match pieces.as_mut_slice() {
+        [TemplatePiece::Text(only)] => TokenKind::Text(std::mem::take(only)),
+        _ => TokenKind::TemplateText(pieces),
+    }
+}
+
+/// When the text starts on the line after the quotes, removes that first line break, the
+/// line of the closing quotes and the indentation shared by all lines.
+fn dedent(raw: &str) -> String {
+    let raw = raw.replace("\r\n", "\n");
+    let Some(body) = raw.strip_prefix('\n') else {
+        return raw;
+    };
+    let mut lines: Vec<&str> = body.split('\n').collect();
+    let indent = |l: &str| l.len() - l.trim_start_matches([' ', '\t']).len();
+    let last = lines.len() - 1;
+    let closing_alone = lines[last].trim().is_empty();
+    let common = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, l)| !l.trim().is_empty() || (closing_alone && *i == last))
+        .map(|(_, l)| indent(l))
+        .min()
+        .unwrap_or(0);
+    if closing_alone {
+        lines.pop();
+    }
+    lines
+        .iter()
+        .map(|l| l.get(common..).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn is_ident_start(c: char) -> bool {
     c.is_alphabetic() || c == '_'
 }
@@ -493,5 +671,58 @@ mod tests {
         let tokens = Lexer::tokenize(src).expect("should lex");
         assert!(matches!(tokens[0].kind, TokenKind::Say));
         assert!(matches!(tokens[1].kind, TokenKind::TemplateText(_)));
+    }
+
+    fn first(src: &str) -> TokenKind {
+        Lexer::tokenize(src).expect(src).remove(0).kind
+    }
+
+    #[test]
+    fn interpolations_may_contain_texts() {
+        let text = |s: &str| TemplatePiece::Text(s.into());
+        let expr = |s: &str| TemplatePiece::Expr(s.into());
+        let cases = [
+            (
+                r#""a {m["k"]} b""#,
+                vec![text("a "), expr(r#"m["k"]"#), text(" b")],
+            ),
+            (
+                r#""{f("}", "{x} \" {g("{y}")}")}""#,
+                vec![expr(r#"f("}", "{x} \" {g("{y}")}")"#)],
+            ),
+            // The older style, with escaped quotes, keeps its meaning.
+            (
+                r#""{f(\"a\", \"\\n \n \\\" \")}""#,
+                vec![expr(r#"f("a", "\n \n \" ")"#)],
+            ),
+            (
+                r#""{map(xs, \n => n)} {map(xs, \\x => x)}""#,
+                vec![
+                    expr(r"map(xs, \n => n)"),
+                    text(" "),
+                    expr(r"map(xs, \x => x)"),
+                ],
+            ),
+        ];
+        for (src, expected) in cases {
+            assert_eq!(first(src), TokenKind::TemplateText(expected), "{src}");
+        }
+        assert_eq!(first(r#""\{a\}""#), TokenKind::Text("{a}".into()));
+        assert!(Lexer::tokenize("\"a { b\"\nsay 1").is_err());
+    }
+
+    #[test]
+    fn multiline_texts_drop_the_source_indentation() {
+        let src = "\"\"\"\n    uno\n      dos \\\"\n\n    \"\"\"";
+        assert_eq!(first(src), TokenKind::Text("uno\n  dos \"\n".into()));
+        assert_eq!(
+            first("\"\"\"a\r\n b\"\"\""),
+            TokenKind::Text("a\n b".into())
+        );
+        assert_eq!(first("\"\""), TokenKind::Text("".into()));
+        assert_eq!(
+            first("'''\n  body { color: \"red\"; } \\n\n  '''"),
+            TokenKind::Text("body { color: \"red\"; } \\n".into())
+        );
     }
 }

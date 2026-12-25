@@ -14,6 +14,33 @@ use umbrix_parser::Parser;
 pub const BUNDLE_DIR_VAR: &str = "UMBRIX_BUNDLE_DIR";
 pub const PACKAGES_DIR: &str = ".umbrix_modules";
 
+include!(concat!(env!("OUT_DIR"), "/embedded_std.rs"));
+
+/// Where a module was found.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModuleFile {
+    Path(PathBuf),
+    /// Part of the standard library inside this very program.
+    Embedded(&'static str, &'static str),
+}
+
+impl ModuleFile {
+    /// Identifies the module, however it was written in the import.
+    pub fn id(&self) -> PathBuf {
+        match self {
+            Self::Path(p) => p.canonicalize().unwrap_or_else(|_| p.clone()),
+            Self::Embedded(name, _) => Path::new("<umbrix>").join(name),
+        }
+    }
+
+    pub fn read(&self) -> std::io::Result<String> {
+        match self {
+            Self::Path(p) => fs::read_to_string(p),
+            Self::Embedded(_, text) => Ok(text.to_string()),
+        }
+    }
+}
+
 fn with_extension(rel: &str) -> PathBuf {
     let mut p = PathBuf::from(rel);
     if p.extension().is_none() {
@@ -24,14 +51,13 @@ fn with_extension(rel: &str) -> PathBuf {
 
 /// Candidate roots for `std/` and installed packages, in priority order.
 fn search_roots(base_dir: &Path) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    // A bundled app must use its own copy, never one from the user's folder.
+    // A bundled app must use its own copies, never the ones in the user's folder.
     if let Some(dir) = std::env::var_os(BUNDLE_DIR_VAR) {
-        roots.push(PathBuf::from(dir));
+        return vec![PathBuf::from(dir)];
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let base = cwd.join(base_dir);
-    roots.push(cwd);
+    let mut roots = vec![cwd];
     roots.extend(base.ancestors().map(Path::to_path_buf));
     roots
 }
@@ -42,14 +68,6 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Folder holding `std/*.urx` as seen from `base_dir`.
-pub fn find_std_dir(base_dir: &Path) -> Option<PathBuf> {
-    search_roots(base_dir)
-        .into_iter()
-        .chain(home_dir().map(|h| h.join(".umbrix")))
-        .map(|r| r.join("std"))
-        .find(|d| d.is_dir())
-}
 
 /// Main file of an installed package.
 fn package_entry(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -76,18 +94,28 @@ fn package_entry(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// Resolves an import written in a file that lives in `base_dir`.
-pub fn resolve_module(rel: &str, base_dir: &Path) -> Option<PathBuf> {
+pub fn resolve_module(rel: &str, base_dir: &Path) -> Option<ModuleFile> {
     let file = with_extension(rel);
     if rel.starts_with("std/") {
+        // The embedded library goes before the installed one, which may be from another
+        // version; the latter still serves for modules added by the user.
+        let on_disk = |root: PathBuf| {
+            let path = root.join(&file);
+            path.is_file().then_some(ModuleFile::Path(path))
+        };
         return search_roots(base_dir)
             .into_iter()
-            .chain(home_dir().map(|h| h.join(".umbrix")))
-            .map(|r| r.join(&file))
-            .find(|p| p.is_file());
+            .find_map(on_disk)
+            .or_else(|| {
+                STD.iter()
+                    .find(|(name, _)| Path::new(name) == file)
+                    .map(|(name, text)| ModuleFile::Embedded(name, text))
+            })
+            .or_else(|| on_disk(home_dir()?.join(".umbrix")));
     }
     let local = base_dir.join(&file);
     if local.is_file() {
-        return Some(local);
+        return Some(ModuleFile::Path(local));
     }
     search_roots(base_dir).into_iter().find_map(|root| {
         let packages = root.join(PACKAGES_DIR);
@@ -98,6 +126,7 @@ pub fn resolve_module(rel: &str, base_dir: &Path) -> Option<PathBuf> {
         let dir = packages.join(rel);
         dir.is_dir().then(|| package_entry(&dir, rel)).flatten()
     })
+    .map(ModuleFile::Path)
 }
 
 pub fn not_found_message(rel: &str) -> String {
@@ -153,6 +182,8 @@ pub struct Module {
     pub path: PathBuf,
     /// Belongs to the standard library rather than to the user.
     pub is_std: bool,
+    /// Comes inside the `umbrix` program, not from a file.
+    pub is_embedded: bool,
     file: u32,
 }
 
@@ -269,12 +300,13 @@ impl Loader {
                 ));
                 continue;
             };
-            let path = path.canonicalize().unwrap_or(path);
+            let source = path;
+            let path = source.id();
             if let Some(&known) = self.files.get(&path) {
                 self.imports.insert((file, rel), known);
                 continue;
             }
-            let text = match fs::read_to_string(&path) {
+            let text = match source.read() {
                 Ok(t) => t,
                 Err(e) => {
                     self.errors.push(Diagnostic::new(
@@ -296,6 +328,7 @@ impl Loader {
                         program,
                         path,
                         is_std: rel.starts_with("std/"),
+                        is_embedded: matches!(source, ModuleFile::Embedded(..)),
                         file: id,
                     });
                 }

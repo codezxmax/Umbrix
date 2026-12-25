@@ -23,7 +23,7 @@ Copy-Item -Path "std\*.urx" -Destination $globalStd -Force
 # 3. Instalar extensión de VS Code si está disponible
 Write-Host "[3/3] Instalando extensión de VS Code (.urx)..." -ForegroundColor Yellow
 $codeCmd = Join-Path $env:LOCALAPPDATA "Programs\Microsoft VS Code\bin\code.cmd"
-$vsix = Get-ChildItem "editors\umbrix-lang-*.vsix" | Sort-Object Name -Descending | Select-Object -First 1
+$vsix = Get-ChildItem "editors\umbrix-lang-*.vsix" | Sort-Object { [version]($_.BaseName -replace "umbrix-lang-", "") } | Select-Object -Last 1
 if ((Test-Path $codeCmd) -and $vsix) {
     & $codeCmd --install-extension $vsix.FullName --force
 } else {

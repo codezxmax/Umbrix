@@ -1,18 +1,21 @@
 ###
   std/router.urx — Enrutador Web extensible escrito 100% en Umbrix (.urx)
+  Las rutas pueden llevar parámetros: "/usuarios/:id" llega como req.params.id, y
+  "/archivos/*" como req.params["*"].
 ###
 
 accion router_nuevo() => {}
 
-accion router_get(r, ruta: text, handler) {
-    r["GET " + ruta] = handler
+accion __router_agregar(r, metodo: text, ruta: text, handler) {
+    r[metodo + " " + ruta] = handler
     dar r
 }
 
-accion router_post(r, ruta: text, handler) {
-    r["POST " + ruta] = handler
-    dar r
-}
+accion router_get(r, ruta: text, handler) => __router_agregar(r, "GET", ruta, handler)
+accion router_post(r, ruta: text, handler) => __router_agregar(r, "POST", ruta, handler)
+accion router_put(r, ruta: text, handler) => __router_agregar(r, "PUT", ruta, handler)
+accion router_patch(r, ruta: text, handler) => __router_agregar(r, "PATCH", ruta, handler)
+accion router_delete(r, ruta: text, handler) => __router_agregar(r, "DELETE", ruta, handler)
 
 accion router_iniciar(r, puerto: int) {
     web.serve(puerto, r)

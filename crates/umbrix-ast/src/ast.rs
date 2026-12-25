@@ -10,6 +10,8 @@ pub struct Program {
 pub struct Param {
     pub name: String,
     pub ty: Option<Type>,
+    /// Value used when the call leaves this argument out.
+    pub default: Option<Expr>,
     pub span: Span,
 }
 
@@ -17,6 +19,8 @@ pub struct Param {
 pub struct FieldDef {
     pub name: String,
     pub ty: Option<Type>,
+    /// Value used when the field is not given.
+    pub default: Option<Expr>,
     pub span: Span,
 }
 
@@ -94,6 +98,11 @@ pub enum StmtKind {
         fields: Vec<FieldDef>,
         methods: Vec<MethodDef>,
     },
+    /// `opciones Estado { Activo, Inactivo }`
+    EnumDecl {
+        name: String,
+        variants: Vec<String>,
+    },
     Use {
         path: String,
     },
@@ -119,8 +128,10 @@ pub enum StmtKind {
         condition: Expr,
         body: Vec<Stmt>,
     },
+    /// `loop x in xs` or, with `value_var`, `loop key, value in map`.
     LoopIn {
         var: String,
+        value_var: Option<String>,
         iterable: Expr,
         body: Vec<Stmt>,
     },
@@ -220,4 +231,19 @@ pub enum ExprKind {
         index: Box<Expr>,
     },
     Grouping(Box<Expr>),
+    /// `si cond { a } sino { b }` used as a value.
+    If {
+        condition: Box<Expr>,
+        then_value: Box<Expr>,
+        else_value: Box<Expr>,
+    },
+    /// `segun x { 1 => "a", _ => "b" }` used as a value.
+    Match {
+        subject: Box<Expr>,
+        arms: Vec<(MatchPattern, Expr)>,
+    },
+    /// `paralelo { ... dar x }`: a background task whose result is read with `esperar`.
+    Spawn {
+        body: Vec<Stmt>,
+    },
 }

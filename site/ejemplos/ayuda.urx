@@ -1,0 +1,5 @@
+# Este programa tiene un error a propósito.
+# Ejecútalo, lee la ayuda y corrígelo.
+fijo lado = 9
+decir "La raíz de {lado} es:"
+decir math.sqtr(lado)

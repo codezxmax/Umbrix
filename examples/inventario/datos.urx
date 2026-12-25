@@ -1,0 +1,83 @@
+###
+  datos.urx — Todo lo que el inventario guarda y consulta
+###
+
+usar "std/db"
+
+# La carpeta se puede elegir al ejecutar: umbrix run main.urx otra_carpeta
+fijo CARPETA = os.args()[0] ?? "inventario_datos"
+fijo BASE = path.join(CARPETA, "inventario.sqlite")
+fijo USUARIOS = path.join(CARPETA, "usuarios.json")
+fijo SESIONES = path.join(CARPETA, "sesiones.json")
+fijo STOCK_BAJO = 5
+
+opciones Movimiento { Entrada, Salida }
+
+accion preparar_datos() {
+    fs.mkdir(CARPETA)
+    sqlite.exec(BASE, """
+        CREATE TABLE IF NOT EXISTS productos (
+            id INTEGER PRIMARY KEY,
+            nombre TEXT NOT NULL UNIQUE,
+            stock INTEGER NOT NULL,
+            precio REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS movimientos (
+            id INTEGER PRIMARY KEY,
+            producto INTEGER NOT NULL,
+            tipo TEXT NOT NULL,
+            cantidad INTEGER NOT NULL,
+            usuario TEXT NOT NULL,
+            fecha INTEGER NOT NULL
+        );
+        """)
+}
+
+accion hay_usuarios() -> bool => db_contar(db_abrir(USUARIOS)) > 0
+
+accion productos(busqueda: text = "") =>
+    sqlite.query(BASE, "SELECT * FROM productos WHERE nombre LIKE ? ORDER BY nombre COLLATE NOCASE", ["%{busqueda}%"])
+
+# Una lista con el producto, o vacía si no existe.
+accion producto(id: int) => sqlite.query(BASE, "SELECT * FROM productos WHERE id = ?", [id])
+
+accion resumen() => sqlite.query(BASE, """
+    SELECT count(*) AS productos,
+           coalesce(sum(stock), 0) AS unidades,
+           coalesce(sum(stock * precio), 0.0) AS valor,
+           coalesce(sum(stock <= ?), 0) AS por_agotarse
+    FROM productos
+    """, [STOCK_BAJO])[0]
+
+accion crear_producto(nombre: text, stock: int, precio: float, usuario: text) {
+    si nombre == "" => fallar("Escribe el nombre del producto.")
+    si stock < 0 || precio < 0.0 => fallar("Las unidades y el precio no pueden ser negativos.")
+    si len(sqlite.query(BASE, "SELECT 1 FROM productos WHERE nombre = ?", [nombre])) > 0 {
+        fallar("Ya existe un producto llamado {nombre}.")
+    }
+    sqlite.exec(BASE, "INSERT INTO productos (nombre, stock, precio) VALUES (?, ?, ?)", [nombre, stock, precio])
+}
+
+accion registrar_movimiento(id: int, tipo: Movimiento, cantidad: int, usuario: text) {
+    si cantidad <= 0 => fallar("La cantidad debe ser mayor que cero.")
+    fijo cambio = segun tipo {
+        Movimiento.Entrada => cantidad
+        Movimiento.Salida => 0 - cantidad
+    }
+    # La condición va en la misma sentencia: dos ventas a la vez no dejan stock negativo.
+    fijo cambiados = sqlite.exec(BASE, "UPDATE productos SET stock = stock + ? WHERE id = ? AND stock + ? >= 0", [cambio, id, cambio])
+    si cambiados == 0 => fallar("No hay suficientes unidades para esa salida.")
+    sqlite.exec(
+        BASE,
+        "INSERT INTO movimientos (producto, tipo, cantidad, usuario, fecha) VALUES (?, ?, ?, ?, ?)",
+        [id, tipo, cantidad, usuario, time.now()]
+    )
+}
+
+accion movimientos(id: int) =>
+    sqlite.query(BASE, "SELECT * FROM movimientos WHERE producto = ? ORDER BY id DESC LIMIT 50", [id])
+
+accion borrar_producto(id: int) {
+    sqlite.exec(BASE, "DELETE FROM movimientos WHERE producto = ?", [id])
+    sqlite.exec(BASE, "DELETE FROM productos WHERE id = ?", [id])
+}

@@ -3,13 +3,27 @@
   "name": "Umbrix",
   "scopeName": "source.umbrix",
   "patterns": [
-    { "include": "#comments" },
-    { "include": "#strings" },
-    { "include": "#keywords" },
-    { "include": "#types" },
-    { "include": "#numbers" },
-    { "include": "#operators" },
-    { "include": "#functions" }
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#functions"
+    }
   ],
   "repository": {
     "comments": {
@@ -26,22 +40,72 @@
       ]
     },
     "strings": {
-      "name": "string.quoted.double.umbrix",
-      "begin": "\"",
-      "end": "\"",
       "patterns": [
         {
-          "name": "constant.character.escape.umbrix",
-          "match": "\\\\."
+          "name": "string.quoted.other.umbrix",
+          "begin": "'''",
+          "end": "'''"
         },
         {
-          "name": "meta.interpolation.umbrix",
-          "begin": "\\{",
-          "end": "\\}",
-          "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.umbrix" } },
-          "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.umbrix" } },
+          "name": "string.quoted.triple.umbrix",
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
           "patterns": [
-            { "include": "$self" }
+            {
+              "name": "constant.character.escape.umbrix",
+              "match": "\\\\."
+            },
+            {
+              "name": "meta.interpolation.umbrix",
+              "begin": "\\{",
+              "end": "\\}",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.begin.umbrix"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.end.umbrix"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.umbrix",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [
+            {
+              "name": "constant.character.escape.umbrix",
+              "match": "\\\\."
+            },
+            {
+              "name": "meta.interpolation.umbrix",
+              "begin": "\\{",
+              "end": "\\}",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.begin.umbrix"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.end.umbrix"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            }
           ]
         }
       ]
@@ -54,11 +118,11 @@
         },
         {
           "name": "storage.type.umbrix",
-          "match": "\\b(def|fijo|var|dato|act|accion|shape|estructura)\\b"
+          "match": "\\b(def|fijo|var|dato|act|accion|shape|estructura)\\b|\\b(opciones|enum)(?=\\s+[A-ZÁÉÍÓÚÑ])"
         },
         {
           "name": "support.function.builtin.umbrix",
-          "match": "\\b(say|decir|print|map|filter|sum|len|text|int|float|type_of|push|pop|upper|lower|reverse|trim|split|join|replace|contains|starts_with|ends_with|input|math|fs|path|json|http|web|time|os)\\b"
+          "match": "\\b(say|decir|print|map|filter|sum|len|text|int|float|type_of|push|pop|upper|lower|reverse|trim|split|join|replace|contains|starts_with|ends_with|input|sort|ordenar|sort_by|ordenar_por|keys|claves|values|valores|remove|quitar|slice|cortar|index_of|posicion|fail|fallar|attempt|intentar|wait|esperar|math|fs|path|json|csv|http|web|time|os|crypto|regex|sqlite)\\b"
         },
         {
           "name": "constant.language.boolean.umbrix",
@@ -68,7 +132,7 @@
     },
     "types": {
       "name": "entity.name.type.umbrix",
-      "match": "\\b(int|float|bool|text|void|any|[A-Z][A-Za-z0-9_]*)\\b"
+      "match": "\\b(int|float|bool|text|void|any|[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ0-9_]*)\\b"
     },
     "numbers": {
       "name": "constant.numeric.umbrix",
@@ -76,7 +140,7 @@
     },
     "operators": {
       "name": "keyword.operator.umbrix",
-      "match": "(\\|>|\\|\\||=>|->|\\.\\.|==|!=|<=|>=|&&|[+\\-*/%=<>!\\\\])"
+      "match": "(\\|>|\\|\\||\\?\\?|=>|->|\\.\\.|[+\\-*/%]=|==|!=|<=|>=|&&|[+\\-*/%=<>!\\\\])"
     },
     "functions": {
       "name": "entity.name.function.umbrix",

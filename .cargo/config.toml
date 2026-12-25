@@ -1,0 +1,3 @@
+# El editor en línea analiza código con mucha recursión; WebAssembly solo reserva 1 MB.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=16777216"]

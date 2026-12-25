@@ -1,10 +1,16 @@
+mod collections;
+mod datetime;
+mod http;
 pub mod native_crypto;
 pub mod native_regex;
 pub mod modules;
 pub mod server;
 mod snapshot;
+mod sqlite;
 pub mod stdlib;
+mod task;
 pub mod value;
+pub mod value_map;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -15,15 +21,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use umbrix_ast::{
-    AssignTarget, BinaryOp, Diagnostic, DiagnosticKind, Expr, ExprKind, MatchPattern, MethodDef,
+    AssignTarget, BinaryOp, Diagnostic, DiagnosticKind, Expr, ExprKind, FieldDef, MatchPattern, MethodDef,
     Param, Program, Span, Stmt, StmtKind, TemplatePart, UnaryOp,
 };
 use modules::Sources;
 use server::Response;
 use snapshot::Snapshot;
-pub use value::{AssignError, Env, ShapeInstance, UserAction, Value};
+use task::{Outcome, Task};
+pub use value::{AssignError, Env, ShapeInstance, UserAction, Value, VariantValue};
+pub use value_map::ValueMap;
 
 enum Iterable {
     Range(std::ops::Range<i64>),
@@ -75,13 +83,26 @@ pub fn set_exit_hook(hook: impl Fn() + Send + Sync + 'static) {
     let _ = EXIT_HOOK.set(Box::new(hook));
 }
 
+/// A `spawn` of this program that has not been cleaned up yet.
+struct Background {
+    task: Arc<Task>,
+    /// Whether an error in it was already shown or handed to the code that waits for it.
+    reported: bool,
+}
+
+#[derive(Clone, Default)]
+struct Shape {
+    fields: Vec<FieldDef>,
+    methods: HashMap<String, MethodDef>,
+}
+
 pub struct Interpreter {
     global_env: Rc<RefCell<Env>>,
     captured_output: Option<Vec<String>>,
     base_dir: PathBuf,
     loaded_modules: HashSet<PathBuf>,
-    spawned_threads: Vec<JoinHandle<Vec<String>>>,
-    shape_methods: HashMap<String, HashMap<String, MethodDef>>,
+    tasks: Vec<Background>,
+    shapes: HashMap<String, Shape>,
     sources: Sources,
     stack_base: usize,
     stack_budget: usize,
@@ -90,15 +111,14 @@ pub struct Interpreter {
 impl Interpreter {
     pub fn new() -> Self {
         let global_env = Env::new();
-        register_builtins(&global_env);
         stdlib::register_stdlib(&global_env);
         Self {
             global_env,
             captured_output: None,
             base_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             loaded_modules: HashSet::new(),
-            spawned_threads: Vec::new(),
-            shape_methods: HashMap::new(),
+            tasks: Vec::new(),
+            shapes: HashMap::new(),
             sources: Sources::new("<programa>", ""),
             stack_base: 0,
             stack_budget: STACK_BUDGET.get(),
@@ -138,16 +158,26 @@ impl Interpreter {
 
     pub fn eval_program(&mut self, program: &Program) -> Result<Value, Diagnostic> {
         let env = Rc::clone(&self.global_env);
-        self.eval_in(&program.stmts, &env)
+        self.eval_in(&program.stmts, &env).map(|(value, _)| value)
     }
 
-    fn eval_in(&mut self, stmts: &[Stmt], env: &Rc<RefCell<Env>>) -> Result<Value, Diagnostic> {
+    /// Runs statements up to the end or a `give`. The flag tells which one it was.
+    fn eval_in(
+        &mut self,
+        stmts: &[Stmt],
+        env: &Rc<RefCell<Env>>,
+    ) -> Result<(Value, bool), Diagnostic> {
         self.stack_base = stack_position();
         let mut last = Value::Void;
+        let mut gave = false;
         for stmt in stmts {
             match self.exec_stmt(stmt, env)? {
                 (ControlFlow::None, val) => last = val,
-                (ControlFlow::Give(v), _) => return Ok(v),
+                (ControlFlow::Give(v), _) => {
+                    last = v;
+                    gave = true;
+                    break;
+                }
                 (ControlFlow::Stop, _) => {
                     return Err(Diagnostic::new(
                         DiagnosticKind::RuntimeError,
@@ -164,16 +194,133 @@ impl Interpreter {
                 }
             }
         }
-        // Join any spawned background tasks before finishing
-        let handles = std::mem::take(&mut self.spawned_threads);
-        for handle in handles {
-            if let Ok(lines) = handle.join() {
-                if let Some(buf) = &mut self.captured_output {
-                    buf.extend(lines);
-                }
+        // Background tasks always end before the program does.
+        for background in std::mem::take(&mut self.tasks) {
+            let result = background.task.wait();
+            if let (Err(message), false) = (&*result, background.reported) {
+                eprintln!("[paralelo] {}", message);
+            }
+            if let Some(buf) = &mut self.captured_output {
+                buf.extend(background.task.take_output());
             }
         }
-        Ok(last)
+        Ok((last, gave))
+    }
+
+    /// Runs `body` on another thread, with its own copy of the variables in `env`.
+    fn start_task(
+        &mut self,
+        body: &[Stmt],
+        env: &Rc<RefCell<Env>>,
+        span: Span,
+        reported: bool,
+    ) -> Result<Arc<Task>, Diagnostic> {
+        let stmts = body.to_vec();
+        let snapshot = Snapshot::capture(env, &self.global_env);
+        let base_dir = self.base_dir.clone();
+        let loaded_modules = self.loaded_modules.clone();
+        let shapes = self.shapes.clone();
+        let sources = self.sources.clone();
+        let capture = self.captured_output.is_some();
+        let handle = thread::Builder::new()
+            .stack_size(SPAWN_STACK)
+            .spawn(move || {
+                STACK_BUDGET.set(SPAWN_STACK - STACK_RESERVE);
+                let mut worker = if capture {
+                    Interpreter::with_captured_output()
+                } else {
+                    Interpreter::new()
+                };
+                let (env, globals) = snapshot.restore_envs();
+                worker.global_env = globals;
+                worker.base_dir = base_dir;
+                worker.loaded_modules = loaded_modules;
+                worker.shapes = shapes;
+                worker.sources = sources;
+                let result = worker.eval_block_value(&stmts, &Env::extend(env));
+                Outcome {
+                    result: match result {
+                        Ok(value) => Ok(Snapshot::capture_value(&value)),
+                        Err(err) => {
+                            if reported {
+                                eprintln!("[paralelo] {}", worker.format_error(&err));
+                            }
+                            Err(err.message)
+                        }
+                    },
+                    output: worker.take_output(),
+                }
+            })
+            .map_err(|e| {
+                Diagnostic::new(
+                    DiagnosticKind::RuntimeError,
+                    format!("No se pudo iniciar la tarea en paralelo: {}", e),
+                    span,
+                )
+            })?;
+        let task = Task::new(handle);
+        // A server may start tasks forever: forget the ones that have nothing left to say.
+        if !capture {
+            self.tasks
+                .retain(|b| !(b.reported && b.task.is_finished()));
+        }
+        self.tasks.push(Background {
+            task: Arc::clone(&task),
+            reported,
+        });
+        Ok(task)
+    }
+
+    /// Runs a block and returns what it gives, or nothing.
+    fn eval_block_value(
+        &mut self,
+        stmts: &[Stmt],
+        env: &Rc<RefCell<Env>>,
+    ) -> Result<Value, Diagnostic> {
+        self.eval_in(stmts, env).map(|(value, gave)| {
+            if gave {
+                value
+            } else {
+                Value::Void
+            }
+        })
+    }
+
+    /// `esperar(tarea)` or `esperar([tareas])`.
+    fn wait_for(&mut self, value: &Value, span: Span) -> Result<Value, Diagnostic> {
+        match value {
+            Value::Task(task) => {
+                let result = task.wait();
+                for b in self.tasks.iter_mut().filter(|b| Arc::ptr_eq(&b.task, task)) {
+                    b.reported = true;
+                }
+                if let Some(buf) = &mut self.captured_output {
+                    buf.extend(task.take_output());
+                }
+                match &*result {
+                    Ok(snapshot) => Ok(snapshot.restore_value()),
+                    Err(message) => Err(Diagnostic::new(
+                        DiagnosticKind::RuntimeError,
+                        message.clone(),
+                        span,
+                    )),
+                }
+            }
+            Value::List(items) => {
+                let items = items.borrow().clone();
+                let results: Result<Vec<Value>, Diagnostic> =
+                    items.iter().map(|t| self.wait_for(t, span)).collect();
+                Ok(Value::List(Rc::new(RefCell::new(results?))))
+            }
+            other => Err(Diagnostic::new(
+                DiagnosticKind::RuntimeError,
+                format!(
+                    "esperar() necesita una tarea creada con 'paralelo', no '{}'",
+                    other.type_name()
+                ),
+                span,
+            )),
+        }
     }
 
     /// Turns runaway recursion into an error before it exhausts the native stack.
@@ -374,14 +521,31 @@ impl Interpreter {
                     }
                 }
             }
-            StmtKind::ShapeDecl { name, methods, .. } => {
-                if !methods.is_empty() {
-                    let mut mmap = HashMap::new();
-                    for m in methods {
-                        mmap.insert(m.name.clone(), m.clone());
-                    }
-                    self.shape_methods.insert(name.clone(), mmap);
-                }
+            StmtKind::ShapeDecl {
+                name,
+                fields,
+                methods,
+            } => {
+                let shape = Shape {
+                    fields: fields.clone(),
+                    methods: methods.iter().map(|m| (m.name.clone(), m.clone())).collect(),
+                };
+                self.shapes.insert(name.clone(), shape);
+                Ok((ControlFlow::None, Value::Void))
+            }
+            StmtKind::EnumDecl { name, variants } => {
+                let members: ValueMap = variants
+                    .iter()
+                    .map(|v| {
+                        let value = VariantValue {
+                            set: name.clone(),
+                            name: v.clone(),
+                        };
+                        (v.clone(), Value::Variant(Rc::new(value)))
+                    })
+                    .collect();
+                let set = Value::Map(Rc::new(RefCell::new(members)));
+                env.borrow_mut().define(name.clone(), set, false);
                 Ok((ControlFlow::None, Value::Void))
             }
             StmtKind::Use { path } => {
@@ -389,41 +553,7 @@ impl Interpreter {
                 Ok((ControlFlow::None, Value::Void))
             }
             StmtKind::Spawn { body } => {
-                let stmts = body.clone();
-                let snapshot = Snapshot::capture(env, &self.global_env);
-                let base_dir = self.base_dir.clone();
-                let loaded_modules = self.loaded_modules.clone();
-                let shape_methods = self.shape_methods.clone();
-                let sources = self.sources.clone();
-                let capture = self.captured_output.is_some();
-                let handle = thread::Builder::new()
-                    .stack_size(SPAWN_STACK)
-                    .spawn(move || {
-                        STACK_BUDGET.set(SPAWN_STACK - STACK_RESERVE);
-                        let mut worker = if capture {
-                            Interpreter::with_captured_output()
-                        } else {
-                            Interpreter::new()
-                        };
-                        let (env, globals) = snapshot.restore();
-                        worker.global_env = globals;
-                        worker.base_dir = base_dir;
-                        worker.loaded_modules = loaded_modules;
-                        worker.shape_methods = shape_methods;
-                        worker.sources = sources;
-                        if let Err(err) = worker.eval_in(&stmts, &Env::extend(env)) {
-                            eprintln!("[spawn] {}", worker.format_error(&err));
-                        }
-                        worker.take_output()
-                    })
-                    .map_err(|e| {
-                        Diagnostic::new(
-                            DiagnosticKind::RuntimeError,
-                            format!("No se pudo iniciar el hilo de 'spawn': {}", e),
-                            stmt.span,
-                        )
-                    })?;
-                self.spawned_threads.push(handle);
+                self.start_task(body, env, stmt.span, true)?;
                 Ok((ControlFlow::None, Value::Void))
             }
             StmtKind::ActDecl {
@@ -542,6 +672,45 @@ impl Interpreter {
             }
             StmtKind::LoopIn {
                 var,
+                value_var: Some(value_var),
+                iterable,
+                body,
+            } => {
+                let source = self.eval_expr(iterable, env)?;
+                let pairs: Vec<(Value, Value)> = match &source {
+                    Value::List(l) => (0..).map(Value::Int).zip(l.borrow().clone()).collect(),
+                    Value::Map(_) | Value::Shape(_) => collections::keys_and_values(&source)
+                        .map_err(|e| Diagnostic::new(DiagnosticKind::RuntimeError, e, iterable.span))?
+                        .into_iter()
+                        .map(|(k, v)| (Value::Text(k), v))
+                        .collect(),
+                    other => {
+                        return Err(Diagnostic::new(
+                            DiagnosticKind::RuntimeError,
+                            format!(
+                                "'loop clave, valor in' recorre mapas y listas, no '{}'",
+                                other.type_name()
+                            ),
+                            iterable.span,
+                        ))
+                    }
+                };
+                for (key, value) in pairs {
+                    let child = Env::extend(Rc::clone(env));
+                    child.borrow_mut().define(var.clone(), key, false);
+                    child.borrow_mut().define(value_var.clone(), value, false);
+                    let (cf, _) = self.exec_block(body, &child)?;
+                    match cf {
+                        ControlFlow::None | ControlFlow::Skip => continue,
+                        ControlFlow::Stop => break,
+                        ControlFlow::Give(v) => return Ok((ControlFlow::Give(v), Value::Void)),
+                    }
+                }
+                Ok((ControlFlow::None, Value::Void))
+            }
+            StmtKind::LoopIn {
+                var,
+                value_var: None,
                 iterable,
                 body,
             } => {
@@ -559,6 +728,12 @@ impl Interpreter {
                             .collect::<Vec<_>>()
                             .into_iter(),
                     ),
+                    // The keys, in the order they were added.
+                    Iterable::Value(Value::Map(map)) => {
+                        let keys: Vec<Value> =
+                            map.borrow().keys().cloned().map(Value::Text).collect();
+                        Box::new(keys.into_iter())
+                    }
                     Iterable::Value(other) => {
                         return Err(Diagnostic::new(
                             DiagnosticKind::RuntimeError,
@@ -653,7 +828,7 @@ impl Interpreter {
                 Ok(Value::List(Rc::new(RefCell::new(evaluated))))
             }
             ExprKind::Map(entries) => {
-                let mut map = HashMap::new();
+                let mut map = ValueMap::new();
                 for (k, vexpr) in entries {
                     let v = self.eval_expr(vexpr, env)?;
                     map.insert(k.clone(), v);
@@ -666,6 +841,7 @@ impl Interpreter {
                     .map(|p| Param {
                         name: p.clone(),
                         ty: None,
+                        default: None,
                         span: expr.span,
                     })
                     .collect();
@@ -681,10 +857,25 @@ impl Interpreter {
                 Ok(Value::Action(action))
             }
             ExprKind::ShapeInit { name, fields } => {
-                let mut map = HashMap::new();
+                // Declared fields first and in their order, whatever the order given here.
+                let mut given = ValueMap::new();
                 for (fname, fexpr) in fields {
                     let val = self.eval_expr(fexpr, env)?;
-                    map.insert(fname.clone(), val);
+                    given.insert(fname.clone(), val);
+                }
+                let mut map = ValueMap::new();
+                let declared = self.shapes.get(name).map(|s| s.fields.clone());
+                for field in declared.iter().flatten() {
+                    if let Some(val) = given.remove(&field.name) {
+                        map.insert(field.name.clone(), val);
+                    } else if let Some(default) = &field.default {
+                        let globals = Rc::clone(&self.global_env);
+                        let val = self.eval_expr(default, &globals)?;
+                        map.insert(field.name.clone(), val);
+                    }
+                }
+                for (k, v) in given.iter() {
+                    map.insert(k.clone(), v.clone());
                 }
                 Ok(Value::Shape(ShapeInstance {
                     name: name.clone(),
@@ -699,9 +890,9 @@ impl Interpreter {
                             return Ok(val);
                         }
                         if let Some(method) = self
-                            .shape_methods
+                            .shapes
                             .get(&inst.name)
-                            .and_then(|m| m.get(field))
+                            .and_then(|s| s.methods.get(field))
                             .cloned()
                         {
                             // Bind `self` into method closure
@@ -768,6 +959,43 @@ impl Interpreter {
                 exec_bridge(lang, &script, expr.span)
             }
             ExprKind::Grouping(inner) => self.eval_expr(inner, env),
+            ExprKind::If {
+                condition,
+                then_value,
+                else_value,
+            } => match self.eval_expr(condition, env)? {
+                Value::Bool(true) => self.eval_expr(then_value, env),
+                Value::Bool(false) => self.eval_expr(else_value, env),
+                other => Err(Diagnostic::new(
+                    DiagnosticKind::RuntimeError,
+                    format!(
+                        "La condición de 'when' debe ser 'bool', se obtuvo '{}'",
+                        other.type_name()
+                    ),
+                    condition.span,
+                )),
+            },
+            ExprKind::Match { subject, arms } => {
+                let target = self.eval_expr(subject, env)?;
+                for (pattern, value) in arms {
+                    let matched = match pattern {
+                        MatchPattern::Wildcard => true,
+                        MatchPattern::Expr(p) => target.equals(&self.eval_expr(p, env)?),
+                    };
+                    if matched {
+                        return self.eval_expr(value, env);
+                    }
+                }
+                Err(Diagnostic::new(
+                    DiagnosticKind::RuntimeError,
+                    format!("Ningún caso de 'match' coincide con '{}'", target),
+                    expr.span,
+                )
+                .with_hint("Agrega un caso '_' para el resto de los valores"))
+            }
+            ExprKind::Spawn { body } => self
+                .start_task(body, env, expr.span, false)
+                .map(Value::Task),
             ExprKind::Unary { op, operand } => {
                 let val = self.eval_expr(operand, env)?;
                 match (op, val) {
@@ -921,20 +1149,33 @@ impl Interpreter {
     ) -> Result<Value, Diagnostic> {
         match func_val {
             Value::Action(action) => {
-                if action.params.len() != arg_vals.len() {
+                let required = action.params.iter().filter(|p| p.default.is_none()).count();
+                if !(required..=action.params.len()).contains(&arg_vals.len()) {
+                    let expected = if required == action.params.len() {
+                        required.to_string()
+                    } else {
+                        format!("entre {} y {}", required, action.params.len())
+                    };
                     return Err(Diagnostic::new(
                         DiagnosticKind::RuntimeError,
                         format!(
                             "La acción '{}' esperaba {} argumento(s), pero recibió {}",
                             action.name,
-                            action.params.len(),
+                            expected,
                             arg_vals.len()
                         ),
                         span,
                     ));
                 }
                 let call_env = Env::extend(Rc::clone(&action.closure));
-                for (param, val) in action.params.iter().zip(arg_vals) {
+                let mut given = arg_vals.into_iter();
+                for param in &action.params {
+                    let val = match (given.next(), &param.default) {
+                        (Some(val), _) => val,
+                        // A default may use the parameters before it.
+                        (None, Some(default)) => self.eval_expr(default, &call_env)?,
+                        (None, None) => unreachable!("the number of arguments was checked"),
+                    };
                     call_env.borrow_mut().define(param.name.clone(), val, false);
                 }
                 let (cf, _) = self.exec_block(&action.body, &call_env)?;
@@ -955,6 +1196,71 @@ impl Interpreter {
                 span,
             )),
         }
+    }
+
+    /// Natives that work on values and may call actions back.
+    fn call_collection(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        span: Span,
+    ) -> Option<Result<Value, Diagnostic>> {
+        let fail = |e: String| Diagnostic::new(DiagnosticKind::RuntimeError, e, span);
+        let list = |items: Vec<Value>| Value::List(Rc::new(RefCell::new(items)));
+        Some(match (name, args) {
+            ("wait", [task]) => self.wait_for(task, span),
+            ("fail", [message]) => Err(fail(message.to_string())),
+            ("attempt", [action]) => {
+                let result = self.invoke_value(action.clone(), Vec::new(), span);
+                let (ok, value, error) = match result {
+                    Ok(v) => (true, v, String::new()),
+                    Err(e) => (false, Value::Int(0), e.message),
+                };
+                // Same fields as ok() and err() in std/result.
+                Ok(Value::Map(Rc::new(RefCell::new(ValueMap::from([
+                    ("ok".to_string(), Value::Bool(ok)),
+                    ("valor".to_string(), value),
+                    ("error".to_string(), Value::Text(error)),
+                ])))))
+            }
+            ("sort", [Value::List(l)]) => {
+                let items = l.borrow().iter().map(|v| (v.clone(), v.clone())).collect();
+                collections::sort_by_keys(items).map(list).map_err(fail)
+            }
+            ("sort_by", [Value::List(l), action]) => {
+                let items = l.borrow().clone();
+                let keyed: Result<Vec<_>, Diagnostic> = items
+                    .into_iter()
+                    .map(|v| {
+                        let key = self.invoke_value(action.clone(), vec![v.clone()], span)?;
+                        Ok((key, v))
+                    })
+                    .collect();
+                keyed.and_then(|k| collections::sort_by_keys(k).map(list).map_err(fail))
+            }
+            ("keys", [map]) => collections::keys_and_values(map)
+                .map(|kv| list(kv.into_iter().map(|(k, _)| Value::Text(k)).collect()))
+                .map_err(fail),
+            ("values", [map]) => collections::keys_and_values(map)
+                .map(|kv| list(kv.into_iter().map(|(_, v)| v).collect()))
+                .map_err(fail),
+            ("remove", [from, key]) => collections::remove(from, key).map_err(fail),
+            ("slice", [v, Value::Int(start)]) => {
+                collections::slice(v, *start, None).map_err(fail)
+            }
+            ("slice", [v, Value::Int(start), Value::Int(end)]) => {
+                collections::slice(v, *start, Some(*end)).map_err(fail)
+            }
+            ("index_of", [v, target]) => {
+                collections::index_of(v, target).map(Value::Int).map_err(fail)
+            }
+            (
+                "wait" | "fail" | "attempt" | "sort" | "sort_by" | "keys" | "values" | "remove"
+                | "slice" | "index_of",
+                _,
+            ) => Err(fail(format!("Argumentos inválidos para {}()", name))),
+            _ => return None,
+        })
     }
 
     fn exit(&mut self, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -999,12 +1305,12 @@ impl Interpreter {
                 span,
             )
         })?;
-        let canonical = target.canonicalize().unwrap_or(target);
+        let canonical = target.id();
         if !self.loaded_modules.insert(canonical.clone()) {
             return Ok(());
         }
 
-        let source = fs::read_to_string(&canonical).map_err(|e| {
+        let source = target.read().map_err(|e| {
             Diagnostic::new(
                 DiagnosticKind::RuntimeError,
                 format!("No se pudo cargar el módulo '{}': {}", rel_path, e),
@@ -1084,7 +1390,15 @@ impl Interpreter {
 
     fn handle_request(&mut self, target: &Value, req: server::Request, span: Span) -> Response {
         let (path, query) = parse_path_and_query(&req.target);
-        let mut headers: HashMap<String, Value> = HashMap::new();
+        let route = match target {
+            Value::Map(routes) => Some(find_route(&routes.borrow(), &req.method, &path)),
+            _ => None,
+        };
+        let params = match &route {
+            Some(Some((_, params))) => params.clone(),
+            _ => ValueMap::new(),
+        };
+        let mut headers = ValueMap::new();
         for (name, value) in &req.headers {
             match headers.get_mut(name) {
                 Some(Value::Text(prev)) => {
@@ -1097,7 +1411,7 @@ impl Interpreter {
                 }
             }
         }
-        let cookies: HashMap<String, Value> = headers
+        let cookies: ValueMap = headers
             .get("cookie")
             .map(|v| v.to_string())
             .unwrap_or_default()
@@ -1106,11 +1420,12 @@ impl Interpreter {
             .map(|(k, v)| (k.trim().to_string(), Value::Text(v.trim().to_string())))
             .collect();
 
-        let map = |m: HashMap<String, Value>| Value::Map(Rc::new(RefCell::new(m)));
-        let req_val = map(HashMap::from([
+        let map = |m: ValueMap| Value::Map(Rc::new(RefCell::new(m)));
+        let req_val = map(ValueMap::from([
             ("method".to_string(), Value::Text(req.method.clone())),
             ("path".to_string(), Value::Text(path.clone())),
             ("query".to_string(), map(query)),
+            ("params".to_string(), map(params)),
             ("headers".to_string(), map(headers)),
             ("cookies".to_string(), map(cookies)),
             (
@@ -1119,30 +1434,15 @@ impl Interpreter {
             ),
         ]));
 
-        let result = match target {
-            Value::Map(routes) => {
-                let route_key = format!("{} {}", req.method, path);
-                let handler = {
-                    let routes = routes.borrow();
-                    let as_get = (req.method == "HEAD").then(|| format!("GET {}", path));
-                    routes
-                        .get(&route_key)
-                        .or_else(|| routes.get(&as_get?))
-                        .or_else(|| routes.get(&path))
-                        .or_else(|| routes.get("*"))
-                        .cloned()
-                };
-                match handler {
-                    Some(h) => self.invoke_value(h, vec![req_val], span),
-                    None => {
-                        return Response::text(
-                            404,
-                            format!("404 Ruta no encontrada: {}", route_key),
-                        )
-                    }
-                }
+        let result = match route {
+            Some(Some((handler, _))) => self.invoke_value(handler, vec![req_val], span),
+            Some(None) => {
+                return Response::text(
+                    404,
+                    format!("404 Ruta no encontrada: {} {}", req.method, path),
+                )
             }
-            other => self.invoke_value(other.clone(), vec![req_val], span),
+            None => self.invoke_value(target.clone(), vec![req_val], span),
         };
 
         match result {
@@ -1170,6 +1470,9 @@ impl Interpreter {
             return self.exit(&args, span);
         }
         if let Some(res) = stdlib::call_stdlib(name, &args, span) {
+            return res;
+        }
+        if let Some(res) = self.call_collection(name, &args, span) {
             return res;
         }
         match name {
@@ -1596,26 +1899,43 @@ impl Default for Interpreter {
     }
 }
 
-fn register_builtins(env: &Rc<RefCell<Env>>) {
-    let names = [
-        "say", "print", "len", "text", "int", "float", "type_of", "push", "pop", "input", "map",
-        "filter", "sum", "upper", "lower", "reverse", "trim", "split", "join", "replace",
-        "contains", "starts_with", "ends_with",
-    ];
-    let mut e = env.borrow_mut();
-    for name in names {
-        e.define(name.to_string(), Value::Builtin(name.to_string()), false);
-    }
-}
-
 #[inline(always)]
 fn stack_position() -> usize {
     let marker = 0u8;
     std::hint::black_box(&marker) as *const u8 as usize
 }
 
+/// Chooses the handler for a request: the exact route first, then the ones with
+/// parameters in the order they were declared, and finally `*`.
+fn find_route(routes: &ValueMap, method: &str, path: &str) -> Option<(Value, ValueMap)> {
+    let methods: &[&str] = match method {
+        "HEAD" => &["HEAD", "GET"],
+        _ => &[method],
+    };
+    let exact = methods
+        .iter()
+        .find_map(|m| routes.get(&format!("{} {}", m, path)))
+        .or_else(|| routes.get(path));
+    if let Some(handler) = exact {
+        return Some((handler.clone(), ValueMap::new()));
+    }
+    let with_params = routes.iter().find_map(|(key, handler)| {
+        let pattern = match key.split_once(' ') {
+            Some((m, pattern)) if methods.contains(&m) => pattern,
+            None if key.starts_with('/') => key,
+            _ => return None,
+        };
+        let params = server::match_path(pattern, path)?
+            .into_iter()
+            .map(|(k, v)| (k, Value::Text(percent_decode(&v))))
+            .collect();
+        Some((handler.clone(), params))
+    });
+    with_params.or_else(|| Some((routes.get("*")?.clone(), ValueMap::new())))
+}
+
 /// Turns the map returned by `web.html`, `web.json`, etc. into an HTTP response.
-fn build_response(m: &HashMap<String, Value>) -> Response {
+fn build_response(m: &ValueMap) -> Response {
     let mut status = match m.get("status") {
         Some(Value::Int(c)) => *c,
         _ => 200,
@@ -1663,31 +1983,34 @@ fn build_response(m: &HashMap<String, Value>) -> Response {
     }
 }
 
-fn parse_path_and_query(raw: &str) -> (String, HashMap<String, Value>) {
-    let mut query = HashMap::new();
-    let (path, qs) = match raw.split_once('?') {
-        Some((p, q)) => (p.to_string(), q),
-        None => return (raw.to_string(), query),
-    };
-    for pair in qs.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        query.insert(url_decode(k), Value::Text(url_decode(v)));
+fn parse_path_and_query(raw: &str) -> (String, ValueMap) {
+    match raw.split_once('?') {
+        Some((path, query)) => (path.to_string(), parse_form(query)),
+        None => (raw.to_string(), ValueMap::new()),
     }
-    (path, query)
+}
+
+/// Reads `a=1&b=dos+palabras`, the format of query strings and HTML forms.
+fn parse_form(text: &str) -> ValueMap {
+    text.split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (url_decode(k), Value::Text(url_decode(v)))
+        })
+        .collect()
 }
 
 fn url_decode(s: &str) -> String {
+    percent_decode(&s.replace('+', " "))
+}
+
+fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
             if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
                 if let Ok(b) = u8::from_str_radix(hex, 16) {
                     out.push(b);

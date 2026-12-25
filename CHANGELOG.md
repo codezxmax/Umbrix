@@ -1,5 +1,56 @@
 # Cambios
 
+## 1.3.0 — 2026-12-25
+
+### Lenguaje
+
+- `+=`, `-=`, `*=`, `/=` y `%=`.
+- Comillas dentro de la interpolación: `"{persona["nombre"]}"`.
+- Textos de varias líneas con `"""` (con interpolación) y `'''` (tal cual, para CSS o JSON).
+- Valores por defecto en parámetros y campos: `accion saludar(nombre: text = "mundo")`.
+- `si` y `segun` se pueden usar como valor.
+- `opciones Estado { Activo, Inactivo }` para datos con un conjunto cerrado de valores.
+- `bucle clave, valor en mapa` y `bucle indice, valor en lista`. Los mapas conservan el orden en que se escriben.
+- `paralelo { ... }` puede devolver un resultado, que se lee con `esperar`.
+- Lambdas de varios parámetros sin paréntesis (`\a, b => a + b`) y sin parámetros (`\() => 1`).
+
+### Funciones nuevas
+
+- `ordenar`, `ordenar_por`, `claves`, `valores`, `quitar`, `cortar`, `posicion`, `fallar`, `intentar` y `esperar`.
+- `math.round`, `random`, `random_int`, `log`, `log10`, `exp`, `tan` y `trunc`.
+- `fs.append`, `fs.remove_dir`, `os.args`, `os.cwd`, `os.name` y `os.notify`.
+- `http.put`, `patch`, `delete` y `http.request`, que da el código y las cabeceras de la respuesta.
+- `web.form` para formularios HTML, y rutas con parámetros (`/usuarios/:id`) en `web.serve` y `std/router`.
+- `std/datetime`: sumar días y meses, comparar, dar formato y leer fechas, en la hora local.
+- `std/csv` entiende celdas entre comillas y otros separadores.
+- `std/sql` funciona sin Python, con el SQLite del sistema.
+- `std/notify` muestra notificaciones reales.
+
+### Detección de errores
+
+- Avisa de funciones nativas que no existen, campos sin valor y casos que faltan en `segun`, y sugiere el nombre correcto cuando algo está mal escrito.
+
+### Herramientas
+
+- Editor en línea en https://codezxmax.github.io/Umbrix/
+- Descargas e instalador para Linux y macOS, y `umbrix update` también en esos sistemas.
+- `umbrix test` ejecuta las pruebas del proyecto.
+- La librería estándar va dentro del programa: `umbrix` es un solo archivo.
+- Extensión de VS Code 1.1.0: autocompletado en español, plantillas y sugerencias en los errores.
+- `examples/inventario`: una aplicación completa.
+
+### Cambios que pueden afectar a programas existentes
+
+- Crear una estructura sin todos sus campos es un error. Agrega los que falten o dales un valor por defecto.
+- `fecha_hoy` y `hora_actual` usan la hora local; antes daban la de UTC.
+- `sql_query` lanza un error si la consulta está mal, en vez de devolver una lista vacía.
+- `json.parse`, `claves` y los bucles entregan los campos en su orden original.
+
+### Correcciones
+
+- Un índice o una llamada después de una expresión de varias líneas (`f(...)[0]`) se ignoraba.
+- `umbrix fmt` ya no modifica un archivo que contiene errores.
+
 ## 1.2.0 — 2026-12-25
 
 ### Cambios que pueden afectar a programas existentes

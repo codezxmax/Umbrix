@@ -1,0 +1,27 @@
+name: Reportar un error
+description: Algo no funciona como dice el manual, o Umbrix se cierra
+labels: [ error ]
+body:
+  - type: textarea
+    id: codigo
+    attributes:
+      label: Programa que lo reproduce
+      description: Lo más corto posible. También sirve un enlace del editor en línea.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: resultado
+    attributes:
+      label: Qué ocurrió y qué esperabas
+      description: Copia el mensaje de error completo si lo hay.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versión y sistema
+      description: Lo que muestra 'umbrix --version', y si usas Windows, Linux o macOS.
+      placeholder: Umbrix 1.3.0, Windows 11
+    validations:
+      required: true

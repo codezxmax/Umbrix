@@ -1,7 +1,7 @@
 //! `umbrix build --web`: turns a program into one self-contained HTML page.
 //!
 //! Statements become JavaScript control flow, while values and scopes go through the
-//! small runtime in `web_runtime.js`, which reproduces the interpreter's rules (64-bit
+//! small runtime in `runtime.js`, which reproduces the interpreter's rules (64-bit
 //! integers, immutable bindings, rescues, shapes...).
 
 use umbrix_ast::visit::walk_stmts;
@@ -11,8 +11,8 @@ use umbrix_ast::{
 };
 use umbrix_eval::stdlib::escape_html;
 
-const RUNTIME: &str = include_str!("web_runtime.js");
-const PAGE: &str = include_str!("web_page.html");
+const RUNTIME: &str = include_str!("runtime.js");
+const PAGE: &str = include_str!("page.html");
 
 pub struct Page {
     pub html: String,
@@ -39,7 +39,7 @@ pub fn build_page(program: &Program, title: &str) -> Page {
             script.replace("</", "<\\/").replace("<!--", "<\\!--"),
         ),
     ] {
-        let (before, after) = rest.split_once(mark).expect("placeholder in web_page.html");
+        let (before, after) = rest.split_once(mark).expect("placeholder in page.html");
         html.push_str(before);
         html.push_str(&value);
         rest = after;
@@ -58,7 +58,8 @@ fn unavailable_natives(program: &Program) -> Vec<String> {
             ExprKind::Bridge { lang, .. } => format!("bridge {}", lang),
             ExprKind::FieldAccess { object, field } => match &object.kind {
                 ExprKind::Ident(module) => match (module.as_str(), field.as_str()) {
-                    ("fs" | "os", _)
+                    ("fs" | "sqlite", _)
+                    | ("os", "env" | "exit" | "cwd" | "notify" | "launch_window")
                     | ("web" | "http", "serve")
                     | ("web", "file")
                     | ("time", "sleep")
@@ -131,11 +132,21 @@ impl Generator {
     fn function(&mut self, name: &str, params: &[Param], body: &[Stmt], env: &str) -> String {
         let inner = self.fresh();
         let names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+        // Default values are functions of the call's scope, where the earlier ones exist.
+        let defaults: Vec<String> = params
+            .iter()
+            .filter_map(|p| p.default.as_ref())
+            .map(|d| {
+                let scope = self.fresh();
+                format!("({scope}) => ({})", self.expr(d, &scope))
+            })
+            .collect();
         format!(
-            "__act({}, {}, {env}, function ({inner}) {{\n{}  }})",
+            "__act({}, {}, {env}, function ({inner}) {{\n{}  }}, [{}])",
             js_str(name),
             js_names(&names),
-            self.block(body, &inner, 2)
+            self.block(body, &inner, 2),
+            defaults.join(", ")
         )
     }
 
@@ -196,7 +207,23 @@ impl Generator {
                 js_str(name),
                 self.function(name, params, body, env)
             ),
-            StmtKind::ShapeDecl { name, methods, .. } => {
+            StmtKind::EnumDecl { name, variants } => format!(
+                "__def({env}, {name}, new Map({}.map((v) => [v, new __Variant({name}, v)])), false);",
+                js_names(variants),
+                name = js_str(name),
+            ),
+            StmtKind::ShapeDecl {
+                name,
+                fields,
+                methods,
+            } => {
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|f| match &f.default {
+                        None => format!("[{}]", js_str(&f.name)),
+                        Some(d) => format!("[{}, () => ({})]", js_str(&f.name), self.expr(d, "$0")),
+                    })
+                    .collect();
                 let methods: Vec<String> = methods
                     .iter()
                     .map(|m| {
@@ -214,15 +241,16 @@ impl Generator {
                         )
                     })
                     .collect();
-                format!("__shape({}, {{{}}});", js_str(name), methods.join(", "))
+                format!(
+                    "__shape({}, [{}], {{{}}});",
+                    js_str(name),
+                    fields.join(", "),
+                    methods.join(", ")
+                )
             }
             StmtKind::Use { .. } => String::new(),
             StmtKind::Spawn { body } => {
-                let inner = self.fresh();
-                format!(
-                    "__spawn({env}, ({inner}) => {{\n{}{ind}}});",
-                    self.block(body, &inner, level + 1)
-                )
+                format!("__spawn({env}, {}, true);", self.task(body, level))
             }
             StmtKind::Give(Some(e)) => format!("return {};", self.expr(e, env)),
             StmtKind::Give(None) => "return __void;".into(),
@@ -278,6 +306,22 @@ impl Generator {
             ),
             StmtKind::LoopIn {
                 var,
+                value_var: Some(value_var),
+                iterable,
+                body,
+            } => {
+                let (key, value, inner) = (self.fresh(), self.fresh(), self.fresh());
+                format!(
+                    "for (const [{key}, {value}] of __pairs({})) {{\n{ind}  const {inner} = __scope({env});\n{ind}  __def({inner}, {}, {key}, false);\n{ind}  __def({inner}, {}, {value}, false);\n{}{ind}}}",
+                    self.expr(iterable, env),
+                    js_str(var),
+                    js_str(value_var),
+                    self.block(body, &inner, level + 1)
+                )
+            }
+            StmtKind::LoopIn {
+                var,
+                value_var: None,
                 iterable,
                 body,
             } => {
@@ -311,8 +355,53 @@ impl Generator {
         format!("{ind}{line}\n")
     }
 
+    /// Body of a background task, as a function of its own scope.
+    fn task(&mut self, body: &[Stmt], level: usize) -> String {
+        let inner = self.fresh();
+        format!(
+            "({inner}) => {{\n{}{}}}",
+            self.block(body, &inner, level + 1),
+            "  ".repeat(level)
+        )
+    }
+
     fn expr(&mut self, expr: &Expr, env: &str) -> String {
         match &expr.kind {
+            ExprKind::If {
+                condition,
+                then_value,
+                else_value,
+            } => format!(
+                "(__cond({}, \"when\") ? {} : {})",
+                self.expr(condition, env),
+                self.expr(then_value, env),
+                self.expr(else_value, env)
+            ),
+            ExprKind::Match { subject, arms } => {
+                let subject = self.expr(subject, env);
+                let value = self.fresh();
+                let mut out = format!("(({value}) => ");
+                let mut open = true;
+                for (pattern, result) in arms {
+                    let result = self.expr(result, env);
+                    match pattern {
+                        MatchPattern::Expr(p) => {
+                            let p = self.expr(p, env);
+                            out.push_str(&format!("__eq({value}, {p}) ? {result} : "));
+                        }
+                        MatchPattern::Wildcard => {
+                            out.push_str(&result);
+                            open = false;
+                            break;
+                        }
+                    }
+                }
+                if open {
+                    out.push_str(&format!("__noCase({value})"));
+                }
+                format!("{out})({subject})")
+            }
+            ExprKind::Spawn { body } => format!("__spawn({env}, {}, false)", self.task(body, 2)),
             // Integers are BigInt and decimals are Number, which keeps both types apart.
             ExprKind::Int(v) => format!("{}n", v),
             ExprKind::Float(v) => format!("{:?}", v),
@@ -344,7 +433,7 @@ impl Generator {
                 )
             }
             ExprKind::ShapeInit { name, fields } => format!(
-                "new __Shape({}, new Map([{}]))",
+                "__newShape({}, new Map([{}]))",
                 js_str(name),
                 self.entries(fields, env)
             ),

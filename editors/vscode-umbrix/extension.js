@@ -1,200 +1,196 @@
 const vscode = require("vscode");
+const path = require("path");
 const { execFile } = require("child_process");
 
-const STDLIB_MEMBERS = {
-  math: [
-    ["sqrt(x)", "Raíz cuadrada de x"],
-    ["pow(a, b)", "Eleva a a la potencia b"],
-    ["abs(x)", "Valor absoluto"],
-    ["floor(x)", "Redondea hacia abajo"],
-    ["ceil(x)", "Redondea hacia arriba"],
-    ["sin(x)", "Seno de x"],
-    ["cos(x)", "Coseno de x"],
-    ["min(a, b)", "Mínimo entre a y b"],
-    ["max(a, b)", "Máximo entre a y b"],
-    ["pi", "Constante Pi (3.14159...)"],
-    ["e", "Constante de Euler (2.71828...)"],
-  ],
-  fs: [
-    ["read(ruta)", "Lee un archivo como text"],
-    ["write(ruta, contenido)", "Escribe texto en un archivo"],
-    ["exists(ruta)", "Devuelve true si el archivo existe"],
-    ["remove(ruta)", "Elimina un archivo"],
-    ["list(dir)", "Lista archivos y carpetas con metadatos"],
-    ["walk(dir)", "Recorre recursivamente un directorio"],
-    ["stat(ruta)", "Devuelve metadatos (exists, is_dir, size, name)"],
-    ["mkdir(dir)", "Crea directorios recursivamente"],
-    ["copy(src, dst)", "Copia un archivo"],
-    ["rename(src, dst)", "Renombra o mueve un archivo"],
-  ],
-  path: [
-    ["join(a, b)", "Une dos rutas"],
-    ["name(ruta)", "Nombre del archivo"],
-    ["ext(ruta)", "Extensión del archivo"],
-    ["parent(ruta)", "Directorio padre"],
-  ],
-  json: [
-    ["stringify(valor)", "Convierte un valor Umbrix a JSON"],
-    ["parse(texto)", "Convierte texto JSON en valor Umbrix"],
-  ],
-  http: [
-    ["get(url)", "Realiza una petición HTTP/HTTPS GET"],
-    ["post(url, body)", "Realiza una petición HTTP/HTTPS POST"],
-    ["serve(puerto, handler)", "Inicia un servidor web local"],
-  ],
-  web: [
-    ["serve(puerto, rutas)", "Inicia servidor web con router y JSON/HTML"],
-    ["html(contenido)", "Respuesta HTTP 200 text/html"],
-    ["json(valor)", "Respuesta HTTP 200 application/json"],
-    ["text(contenido)", "Respuesta HTTP 200 text/plain"],
-    ["status(codigo, msg)", "Respuesta con código HTTP personalizado"],
-    ["file(ruta)", "Sirve un archivo con detección MIME automática"],
-  ],
-  time: [
-    ["now()", "Timestamp actual en milisegundos"],
-    ["sleep(ms)", "Pausa el hilo actual por ms milisegundos"],
-  ],
-};
+// Nombres y firmas de las funciones nativas ("", "math", "fs"...) y de cada módulo std.
+// Se genera desde el código de Umbrix: ver CONTRIBUTING.md.
+const CATALOG = require("./completions.json");
 
 const KEYWORDS = [
-  "def", "var", "act", "give", "say", "when", "else", "match",
-  "shape", "loop", "in", "while", "stop", "skip", "use", "spawn",
-  "bridge", "or", "true", "false",
+  ["fijo", "def", "Valor que no cambia"],
+  ["dato", "var", "Valor que puede cambiar"],
+  ["accion", "act", "Declara una acción (función)"],
+  ["dar", "give", "Devuelve un resultado"],
+  ["decir", "say", "Muestra en pantalla"],
+  ["si", "when", "Condición"],
+  ["sino", "else", "Rama alternativa"],
+  ["segun", "match", "Elige entre varios casos"],
+  ["bucle", "loop", "Repite"],
+  ["en", "in", "Recorre una lista, un mapa o un rango"],
+  ["mientras", "while", "Repite mientras se cumpla"],
+  ["parar", "stop", "Termina el bucle"],
+  ["seguir", "skip", "Pasa a la siguiente vuelta"],
+  ["si_falla", "or", "Valor de rescate si hay un error"],
+  ["estructura", "shape", "Declara una estructura"],
+  ["opciones", "enum", "Declara un conjunto de opciones"],
+  ["usar", "use", "Importa un módulo"],
+  ["paralelo", "spawn", "Ejecuta en segundo plano"],
+  ["puente", "bridge", "Ejecuta código de otro lenguaje"],
+  ["verdadero", "true", "Valor lógico"],
+  ["falso", "false", "Valor lógico"],
 ];
 
-const BUILTINS = [
-  "map", "filter", "sum", "len", "text", "int", "float",
-  "type_of", "push", "pop", "upper", "lower", "reverse", "trim",
-  "split", "join", "replace", "contains", "starts_with", "ends_with", "input",
-  "math", "fs", "path", "json", "http", "web", "time",
+const SNIPPETS = [
+  ["accion", "Acción con bloque", "accion ${1:nombre}(${2:x: int}) -> ${3:int} {\n\t$0\n}"],
+  ["accion corta", "Acción de una línea", "accion ${1:nombre}(${2:x: int}) => $0"],
+  ["si", "Condición", "si ${1:condicion} {\n\t$0\n}"],
+  ["si sino", "Condición con alternativa", "si ${1:condicion} {\n\t$2\n} sino {\n\t$0\n}"],
+  ["bucle en", "Recorrer una lista", "bucle ${1:item} en ${2:lista} {\n\t$0\n}"],
+  ["bucle clave valor", "Recorrer un mapa", "bucle ${1:clave}, ${2:valor} en ${3:mapa} {\n\t$0\n}"],
+  ["bucle mientras", "Repetir mientras se cumpla", "bucle mientras ${1:condicion} {\n\t$0\n}"],
+  ["segun", "Elegir entre casos", "segun ${1:valor} {\n\t${2:caso} => $3\n\t_ => $0\n}"],
+  ["estructura", "Estructura con campos", "estructura ${1:Nombre} {\n\t${2:campo}: ${3:text},$0\n}"],
+  ["opciones", "Conjunto de opciones", "opciones ${1:Estado} { ${2:Activo}, ${3:Inactivo} }$0"],
 ];
 
-let umbrixTerminal = null;
+let terminal = null;
 
 function getTerminal() {
-  if (!umbrixTerminal || umbrixTerminal.exitStatus !== undefined) {
-    umbrixTerminal = vscode.window.createTerminal("Umbrix");
+  if (!terminal || terminal.exitStatus !== undefined) {
+    terminal = vscode.window.createTerminal("Umbrix");
   }
-  return umbrixTerminal;
+  return terminal;
+}
+
+/** Convierte la salida de `umbrix check` en diagnósticos del documento abierto. */
+function parseErrors(document, output) {
+  const lines = output.split(/\r?\n/);
+  const found = [];
+  lines.forEach((line, i) => {
+    const error = /^(Error [^:]+):\s*(.+)$/.exec(line);
+    if (!error) return;
+    let message = `${error[1]}: ${error[2]}`;
+    const at = /-->\s*(.*):(\d+):(\d+)\s*$/.exec(lines[i + 1] || "");
+    let position = new vscode.Position(0, 0);
+    if (at) {
+      const file = path.resolve(path.dirname(document.uri.fsPath), at[1]);
+      if (path.basename(file) === path.basename(document.uri.fsPath)) {
+        position = new vscode.Position(Math.max(0, at[2] - 1), Math.max(0, at[3] - 1));
+      } else {
+        // El error está en un módulo importado: se muestra arriba, diciendo dónde.
+        message += ` (en ${at[1]}, línea ${at[2]})`;
+      }
+    }
+    for (let j = i + 1; j < lines.length && !/^Error /.test(lines[j]); j++) {
+      const hint = /^\s*ayuda: (.+)$/.exec(lines[j]);
+      if (hint) message += `\n${hint[1]}`;
+    }
+    const range =
+      document.getWordRangeAtPosition(position) ||
+      new vscode.Range(position, position.translate(0, 1));
+    found.push(new vscode.Diagnostic(range, message, vscode.DiagnosticSeverity.Error));
+  });
+  return found;
 }
 
 function runDiagnostics(document, collection) {
-  if (!document || document.languageId !== "umbrix" || document.uri.scheme !== "file") {
-    return;
-  }
-  const filePath = document.uri.fsPath;
-  execFile("umbrix", ["check", filePath], (err, _stdout, stderr) => {
-    if (!err) {
-      collection.set(document.uri, []);
-      return;
-    }
-    const diagnostics = [];
-    const lines = (stderr || "").split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const msgMatch = lines[i].match(/^(Error [^:]+):\s*(.+)$/);
-      if (msgMatch) {
-        let lineNum = 0;
-        let colNum = 0;
-        if (i + 1 < lines.length) {
-          const locMatch = lines[i + 1].match(/-->.*:(\d+):(\d+)/);
-          if (locMatch) {
-            lineNum = Math.max(0, parseInt(locMatch[1], 10) - 1);
-            colNum = Math.max(0, parseInt(locMatch[2], 10) - 1);
-          }
-        }
-        const range = new vscode.Range(lineNum, colNum, lineNum, colNum + 10);
-        diagnostics.push(
-          new vscode.Diagnostic(
-            range,
-            `${msgMatch[1]}: ${msgMatch[2]}`,
-            vscode.DiagnosticSeverity.Error
-          )
-        );
-      }
-    }
-    collection.set(document.uri, diagnostics);
+  if (!document || document.languageId !== "umbrix" || document.uri.scheme !== "file") return;
+  const file = document.uri.fsPath;
+  execFile("umbrix", ["check", file], { cwd: path.dirname(file) }, (err, _stdout, stderr) => {
+    collection.set(document.uri, err ? parseErrors(document, stderr || "") : []);
   });
+}
+
+function functionItem([name, signature], detail) {
+  const isValue = signature.startsWith("=");
+  const kind = vscode.CompletionItemKind[isValue ? "Constant" : "Function"];
+  const item = new vscode.CompletionItem(name, kind);
+  item.detail = `${name}${isValue ? " " : signature.startsWith("(") ? "" : ": "}${signature}`;
+  item.documentation = detail;
+  return item;
+}
+
+function provideCompletions(document, position) {
+  const before = document.lineAt(position).text.slice(0, position.character);
+
+  if (/\b(?:usar|use)\s+"[^"]*$/.test(before)) {
+    return Object.keys(CATALOG)
+      .filter((name) => name.startsWith("std/"))
+      .map((name) => {
+        const item = new vscode.CompletionItem(name, vscode.CompletionItemKind.Module);
+        item.range = new vscode.Range(
+          position.translate(0, -/[^"]*$/.exec(before)[0].length),
+          position
+        );
+        return item;
+      });
+  }
+
+  const member = /\b([a-z]\w*)\.\w*$/.exec(before);
+  if (member) return (CATALOG[member[1]] || []).map((f) => functionItem(f, member[1]));
+
+  const items = [];
+  for (const [spanish, short, detail] of KEYWORDS) {
+    for (const word of [spanish, short]) {
+      const item = new vscode.CompletionItem(word, vscode.CompletionItemKind.Keyword);
+      item.detail = `${detail} (${spanish} / ${short})`;
+      // Las palabras en español aparecen primero.
+      item.sortText = `${word === spanish ? "1" : "3"}${word}`;
+      items.push(item);
+    }
+  }
+  for (const [label, detail, body] of SNIPPETS) {
+    const item = new vscode.CompletionItem(label, vscode.CompletionItemKind.Snippet);
+    item.detail = detail;
+    item.insertText = new vscode.SnippetString(body);
+    item.sortText = `2${label}`;
+    items.push(item);
+  }
+  items.push(...CATALOG[""].map((f) => functionItem(f, "Función integrada")));
+  for (const name of Object.keys(CATALOG)) {
+    if (name && !name.startsWith("std/")) {
+      items.push(new vscode.CompletionItem(name, vscode.CompletionItemKind.Module));
+    }
+  }
+  // Acciones de los módulos std que este archivo importa.
+  for (const [, name] of document.getText().matchAll(/^\s*(?:usar|use)\s+"(std\/\w+)"/gm)) {
+    items.push(...(CATALOG[name] || []).map((f) => functionItem(f, name)));
+  }
+  return items;
 }
 
 function activate(context) {
   const diagnostics = vscode.languages.createDiagnosticCollection("umbrix");
-  context.subscriptions.push(diagnostics);
+  vscode.workspace.textDocuments.forEach((doc) => runDiagnostics(doc, diagnostics));
 
-  if (vscode.window.activeTextEditor) {
-    runDiagnostics(vscode.window.activeTextEditor.document, diagnostics);
-  }
+  const onActiveFile = (action) => async () => {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) return;
+    await editor.document.save();
+    action(editor.document.uri.fsPath);
+  };
+  const inTerminal = (command) =>
+    onActiveFile((file) => {
+      getTerminal().show(true);
+      getTerminal().sendText(`umbrix ${command} "${file}"`);
+    });
 
   context.subscriptions.push(
+    diagnostics,
     vscode.workspace.onDidOpenTextDocument((doc) => runDiagnostics(doc, diagnostics)),
     vscode.workspace.onDidSaveTextDocument((doc) => runDiagnostics(doc, diagnostics)),
-    vscode.workspace.onDidCloseTextDocument((doc) => diagnostics.delete(doc.uri))
+    vscode.workspace.onDidCloseTextDocument((doc) => diagnostics.delete(doc.uri)),
+    vscode.commands.registerCommand("umbrix.runFile", inTerminal("run")),
+    vscode.commands.registerCommand("umbrix.testFile", inTerminal("test")),
+    vscode.commands.registerCommand("umbrix.buildFile", inTerminal("build")),
+    vscode.commands.registerCommand(
+      "umbrix.formatFile",
+      onActiveFile((file) =>
+        execFile("umbrix", ["fmt", file], (err, _stdout, stderr) => {
+          if (err) vscode.window.showErrorMessage(`No se pudo formatear: ${stderr || err.message}`);
+        })
+      )
+    ),
+    vscode.languages.registerCompletionItemProvider(
+      "umbrix",
+      { provideCompletionItems: provideCompletions },
+      ".",
+      "/",
+      '"'
+    )
   );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand("umbrix.runFile", async () => {
-      const editor = vscode.window.activeTextEditor;
-      if (!editor) return;
-      await editor.document.save();
-      const term = getTerminal();
-      term.show(true);
-      term.sendText(`umbrix run "${editor.document.uri.fsPath}"`);
-    }),
-    vscode.commands.registerCommand("umbrix.buildFile", async () => {
-      const editor = vscode.window.activeTextEditor;
-      if (!editor) return;
-      await editor.document.save();
-      const term = getTerminal();
-      term.show(true);
-      term.sendText(`umbrix build "${editor.document.uri.fsPath}"`);
-    }),
-    vscode.commands.registerCommand("umbrix.formatFile", async () => {
-      const editor = vscode.window.activeTextEditor;
-      if (!editor) return;
-      await editor.document.save();
-      execFile("umbrix", ["fmt", editor.document.uri.fsPath], (err) => {
-        if (err) {
-          vscode.window.showErrorMessage(`Error formateando Umbrix: ${err.message}`);
-        }
-      });
-    })
-  );
-
-  const completionProvider = vscode.languages.registerCompletionItemProvider(
-    "umbrix",
-    {
-      provideCompletionItems(document, position) {
-        const linePrefix = document.lineAt(position).text.slice(0, position.character);
-        const dotMatch = linePrefix.match(/\b(math|fs|path|json|http|web|time)\.$/);
-        if (dotMatch) {
-          const mod = dotMatch[1];
-          return STDLIB_MEMBERS[mod].map(([label, detail]) => {
-            const item = new vscode.CompletionItem(
-              label,
-              label.includes("(")
-                ? vscode.CompletionItemKind.Function
-                : vscode.CompletionItemKind.Constant
-            );
-            item.insertText = label.split("(")[0];
-            item.detail = detail;
-            return item;
-          });
-        }
-
-        const items = [];
-        for (const kw of KEYWORDS) {
-          items.push(new vscode.CompletionItem(kw, vscode.CompletionItemKind.Keyword));
-        }
-        for (const bi of BUILTINS) {
-          items.push(new vscode.CompletionItem(bi, vscode.CompletionItemKind.Function));
-        }
-        return items;
-      },
-    },
-    "."
-  );
-  context.subscriptions.push(completionProvider);
 }
 
 function deactivate() {}
 
-module.exports = { activate, deactivate };
+module.exports = { activate, deactivate, provideCompletions, parseErrors };

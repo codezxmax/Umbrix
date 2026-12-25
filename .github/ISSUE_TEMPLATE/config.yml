@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Problema de seguridad
+    url: https://github.com/codezxmax/Umbrix/security/advisories/new
+    about: Repórtalo en privado para que haya un arreglo antes de publicarlo.

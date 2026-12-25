@@ -150,6 +150,28 @@ pub fn serve(listener: TcpListener, cors: Cors, mut handle: impl FnMut(Request) 
     }
 }
 
+/// Values of the `:name` segments when `path` fits `pattern`, e.g. `/usuarios/:id`.
+/// A final `*` accepts the rest of the path, available as `*`.
+pub fn match_path(pattern: &str, path: &str) -> Option<Vec<(String, String)>> {
+    let mut params = Vec::new();
+    let mut parts = path.split('/');
+    for expected in pattern.split('/') {
+        if expected == "*" {
+            let rest: Vec<&str> = parts.collect();
+            params.push(("*".to_string(), rest.join("/")));
+            return Some(params);
+        }
+        let actual = parts.next()?;
+        match expected.strip_prefix(':') {
+            Some(name) if !actual.is_empty() => params.push((name.to_string(), actual.to_string())),
+            Some(_) => return None,
+            None if expected == actual => {}
+            None => return None,
+        }
+    }
+    parts.next().is_none().then_some(params)
+}
+
 struct ActiveGuard(Arc<AtomicUsize>);
 
 impl Drop for ActiveGuard {
@@ -374,6 +396,24 @@ mod tests {
         };
         assert!(!open.is_foreign_write(&post(&[host, ("origin", "https://app.example")])));
         assert!(open.is_foreign_write(&post(&[host, ("origin", "https://evil.example")])));
+    }
+
+    #[test]
+    fn paths_with_parameters() {
+        let get = |pattern, path| {
+            match_path(pattern, path).map(|p| {
+                p.iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+        };
+        assert_eq!(get("/u/:id", "/u/7").as_deref(), Some("id=7"));
+        assert_eq!(get("/u/:id/f/:n", "/u/7/f/x").as_deref(), Some("id=7 n=x"));
+        assert_eq!(get("/a/*", "/a/b/c.png").as_deref(), Some("*=b/c.png"));
+        for (pattern, path) in [("/u/:id", "/u/"), ("/u/:id", "/u"), ("/u/:id", "/u/7/x"), ("/u", "/v")] {
+            assert_eq!(get(pattern, path), None, "{pattern} {path}");
+        }
     }
 
     #[test]

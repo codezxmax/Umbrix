@@ -1,4 +1,5 @@
 pub mod ast;
+pub mod natives;
 pub mod span;
 pub mod types;
 pub mod visit;

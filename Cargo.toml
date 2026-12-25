@@ -8,11 +8,12 @@ members = [
     "crates/umbrix-eval",
     "crates/umbrix-vm",
     "crates/umbrix-ffi",
+    "crates/umbrix-web",
     "crates/umbrix-cli",
 ]
 
 [workspace.package]
-version = "1.2.0"
+version = "1.3.0"
 edition = "2021"
 authors = ["codezxmax"]
 description = "Umbrix (.urx) — A modern, expressive, pipeline-first programming language built from scratch in Rust"

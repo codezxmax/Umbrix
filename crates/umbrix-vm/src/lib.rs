@@ -15,8 +15,23 @@ struct Frame {
 
 /// Native functions available in the VM.
 const BUILTINS: [&str; 17] = [
-    "say", "len", "text", "int", "float", "sum", "upper", "lower", "trim", "reverse", "split",
-    "join", "replace", "contains", "starts_with", "ends_with", "type_of",
+    "say",
+    "len",
+    "text",
+    "int",
+    "float",
+    "sum",
+    "upper",
+    "lower",
+    "trim",
+    "reverse",
+    "split",
+    "join",
+    "replace",
+    "contains",
+    "starts_with",
+    "ends_with",
+    "type_of",
 ];
 
 const MAX_FRAMES: usize = 100_000;
@@ -293,12 +308,28 @@ impl Vm {
                         return Err(vm_err("Los operadores '&&' y '||' requieren booleanos"));
                     }
                 }
+                OpCode::Dup => {
+                    let top = self.stack.last().cloned();
+                    self.stack.push(top.ok_or_else(|| vm_err("Pila vacía en VM"))?);
+                }
+                OpCode::NoCase => {
+                    let value = self.pop()?;
+                    return Err(vm_err(&format!(
+                        "Ningún caso de 'match' coincide con '{}'",
+                        value
+                    )));
+                }
                 OpCode::PopN(n) => {
                     let keep = self.stack.len().saturating_sub(n);
                     self.stack.truncate(keep);
                 }
                 OpCode::Jump(target) => {
                     frame.ip = target;
+                }
+                OpCode::JumpIfGiven(slot, target) => {
+                    if !matches!(self.stack[frame.base + slot], VmValue::Missing) {
+                        frame.ip = target;
+                    }
                 }
                 OpCode::JumpIfFalse(target) => {
                     match self.pop()? {
@@ -312,8 +343,11 @@ impl Vm {
                     let callee = self.stack[callee_pos].clone();
                     match callee {
                         VmValue::Function(func) => {
-                            if func.arity != arity {
+                            if !(func.required..=func.arity).contains(&arity) {
                                 return Err(vm_err("Número incorrecto de argumentos en VM"));
+                            }
+                            for _ in arity..func.arity {
+                                self.stack.push(VmValue::Missing);
                             }
                             if self.frames.len() >= MAX_FRAMES {
                                 return Err(vm_err("Recursión demasiado profunda"));
@@ -448,7 +482,7 @@ fn call_pure(name: &str, args: &[VmValue]) -> Result<VmValue, Diagnostic> {
                 Text(_) => "text",
                 List(_) => "list",
                 VmValue::Function(_) | VmValue::Builtin(_) => "act",
-                VmValue::Void => "void",
+                VmValue::Void | VmValue::Missing => "void",
             }
             .to_string(),
         ),

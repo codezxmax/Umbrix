@@ -1,10 +1,9 @@
 ###
-  std/notify.urx — Notificaciones nativas de escritorio en Windows desde Umbrix (.urx)
+  std/notify.urx — Notificaciones nativas de escritorio en Windows, macOS y Linux
 ###
 
-usar "std/interop"
-
+# Muestra la notificación. Devuelve "OK", o el motivo si el sistema no la admite.
 accion notificar(titulo: text, mensaje: text) -> text {
-    fijo script = "import subprocess; ps = \"[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; Write-Output 'OK'\"; print(" + py_valor("NOTIFICACION: " + titulo + " - " + mensaje) + ")"
-    dar py_run(script)
+    fijo intento = intentar(\() => os.notify(titulo, mensaje))
+    dar si intento.ok { "OK" } sino { "[Notificación no disponible] " + intento.error }
 }

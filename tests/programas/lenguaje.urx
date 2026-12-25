@@ -120,6 +120,119 @@ decir regex.find_all("([a-z]+)[0-9]", "ab1 cd2")
 decir [path.join("a/b", "c.txt"), path.name("a/b.tar.gz"), path.ext("a/b.tar.gz"), path.parent("a/b/c")]
 fijo dividir = \a, b => a / b
 decir dividir(9, 3)
+# Asignación abreviada y textos con comillas dentro de la interpolación
+dato total = 10
+total += 5
+total -= 1
+total *= 2
+total /= 4
+total %= 4
+decir total
+fijo caja = { cuenta: 1, lista: [1, 2] }
+caja.cuenta += 9
+caja["lista"][0] -= 5
+decir "{caja["cuenta"]} {caja.lista[0]} {join(["a", "b"], "-")} {"anidado {caja["cuenta"] + 1}"}"
+decir "{join(map([1, 2], \x => x * 2), "}")} {upper(\"viejo estilo\")}"
+
+# Textos de varias líneas
+fijo quien = "Ana"
+decir """
+    Hola {quien}:
+      sangría \{literal\}
+    fin "comillas" {1 + 1}
+    """
+decir '''
+  body { color: "red"; }
+    {sin} \\n cambios
+  '''
+decir """una {quien} sola"""
+
+# si y segun como valores
+fijo edad = 20
+decir si edad >= 18 { "adulto" } sino { "menor" }
+accion tamano(n: int) -> text => si n < 10 => "chico" sino si n < 100 => "medio" sino => "grande"
+decir [tamano(5), tamano(50), tamano(500)]
+accion dia(n: int) -> text => segun n {
+    1 => "lunes"
+    2 => "martes",
+    _ => "otro"
+}
+decir "{dia(1)} {dia(2)} {dia(9)} {1 + segun edad { 20 => 5, _ => 0 }}"
+
+# Opciones
+opciones Estado { Activo, Inactivo, Baja }
+accion color(e: Estado) -> text => segun e {
+    Estado.Activo => "verde"
+    Estado.Inactivo => "gris"
+    Estado.Baja => "rojo"
+}
+decir "{Estado.Activo} {color(Estado.Baja)} {Estado.Activo == Estado.Baja} {type_of(Estado.Baja)}"
+decir "{Estado["Baja"]} {Estado["Nada"] ?? "no existe"} {json.stringify({ e: Estado.Baja })}"
+bucle nombre_estado, valor en Estado { decir "{nombre_estado}: {color(valor)}" }
+fijo opciones = ["sigue", "siendo", "un nombre válido"]
+decir len(opciones)
+
+# Valores por defecto
+accion saludar(nombre: text = "mundo", signo: text = "!", veces: int = len(nombre)) -> text =>
+    "Hola {nombre}{signo} {veces}"
+decir "{saludar()} {saludar("Ana")} {saludar("Ana", "?", 1)}"
+estructura Producto {
+    nombre: text,
+    precio: float = 9.5,
+    etiquetas: [text] = [],
+    accion con_iva(tasa: float = 0.19) -> float => math.round(self.precio * (1.0 + tasa), 2)
+}
+fijo prod = Producto { nombre: "Pan" }
+push(prod.etiquetas, "nuevo")
+decir "{prod} {prod.con_iva()} {prod.con_iva(0.0)} {Producto { precio: 1.0, nombre: "Té" }}"
+
+# Recorrer mapas y listas con clave y valor: se conserva el orden de escritura
+fijo ficha = { nombre: "Ana", edad: 30, ciudad: "Talca" }
+bucle clave en ficha { decir clave }
+bucle clave, valor en ficha { decir "{clave}={valor}" }
+bucle i, letra en ["a", "b"] { decir "{i}:{letra}" }
+decir "{claves(ficha)} {valores(ficha)} {quitar(ficha, "edad")} {claves(ficha)}"
+
+# Ordenar, cortar y buscar
+decir ordenar([3, 1.5, 2])
+decir ordenar(["Zoe", "ñu", "álvaro", "nube", "Ana"])
+decir ordenar_por([{ n: "b", v: 2 }, { n: "a", v: 2 }, { n: "c", v: 1 }], \x => x.v) |> map(\x => x.n)
+decir ordenar([1, "a"]) ?? "no se mezclan"
+decir "{cortar("ñandú", 0, 3)} {cortar("ñandú", -2)} {cortar([1, 2, 3, 4], 1, -1)} {cortar("abc", 9)}"
+decir "{posicion("camión 🚀 azul", "azul")} {posicion([4, 5], 5)} {posicion("a", "z")}"
+fijo pila = [1, 2, 3]
+decir "{quitar(pila, 1)} {pila} {quitar(pila, 9) ?? "fuera"}"
+
+# Errores propios
+accion retirar(saldo: int, monto: int) -> int {
+    si monto > saldo => fallar("Saldo insuficiente: {saldo}")
+    dar saldo - monto
+}
+fijo intento = intentar(\() => retirar(10, 50))
+decir "{retirar(10, 5)} {retirar(10, 50) ?? -1} {intento.ok} {intento.error}"
+
+# Matemáticas, CSV y fechas
+decir "{math.round(2.5)} {math.round(-2.5)} {math.round(3.14159, 2)} {math.trunc(-2.7)} {math.log(8, 2)} {math.log10(1000)}"
+fijo azar = math.random_int(1, 6)
+decir "{azar >= 1 && azar <= 6} {math.random() < 1.0}"
+decir csv.parse("a, b\n\"x,y\",\"di \"\"hola\"\"\"\n\n1,")
+decir csv.parse("a;b", ";")
+fijo momento = time.parse("2026-12-25T14:05:09-03:00")
+decir "{momento} {time.format(momento, "dddd DD de MMMM de YYYY, HH:mm:ss", verdadero)}"
+decir "{time.parts(momento, verdadero)} {time.make({ anio: 2024, mes: 2, dia: 29 }, verdadero)}"
+decir "{time.parse("30/02/2026") ?? "no existe"} {time.parse("ayer") ?? "no es fecha"} {time.parse("29/02/2024 10:30Z")}"
+decir time.parse(time.format(momento, "YYYY-MM-DD HH:mm:ss")) == momento
+
+# Tareas con resultado
+fijo tareas = map([1, 2, 3], \x => paralelo { dar x * x })
+decir "{esperar(tareas)} {type_of(tareas[0])}"
+fijo mala = paralelo { fallar("se rompió") }
+decir esperar(mala) ?? "tarea fallida"
+fijo doble_espera = paralelo { dar { n: 1 } }
+fijo copia = esperar(doble_espera)
+copia.n += 5
+decir esperar(doble_espera)
+
 # Al final: los hilos terminan en cualquier momento, pero siempre antes que el programa.
 paralelo {
     n = 100

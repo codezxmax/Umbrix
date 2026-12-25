@@ -31,7 +31,8 @@ $stdEntries = Get-ChildItem "std\*.urx" | Sort-Object Name | ForEach-Object {
 }
 $stdBlock = $stdEntries -join "`n"
 $umbrixBin = (Join-Path $root "target\release\umbrix.exe").Replace('\', '\\')
-$vsixBin = (Join-Path $root "editors\umbrix-lang-1.0.0.vsix").Replace('\', '\\')
+$vsix = Get-ChildItem "editors\umbrix-lang-*.vsix" | Sort-Object { [version]($_.BaseName -replace "umbrix-lang-", "") } | Select-Object -Last 1
+$vsixBin = $vsix.FullName.Replace('\', '\\')
 
 $setupRs = @"
 use std::env;
@@ -105,7 +106,7 @@ fn main() {
 
     print!("[4/4] Instalando extension de VS Code (.urx) ... ");
     let _ = io::stdout().flush();
-    let tmp_vsix = env::temp_dir().join("umbrix-lang-1.0.0.vsix");
+    let tmp_vsix = env::temp_dir().join("$($vsix.Name)");
     let _ = fs::write(&tmp_vsix, VSIX_BYTES);
     let code_cmd = PathBuf::from(&local_app).join("Programs\\Microsoft VS Code\\bin\\code.cmd");
     if code_cmd.exists() {

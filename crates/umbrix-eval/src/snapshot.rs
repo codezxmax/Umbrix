@@ -5,13 +5,16 @@
 //! rebuilt on the other side. The background block works on its own copy: it sees
 //! every variable, but its changes do not reach the original program.
 
-use crate::value::{Env, ShapeInstance, UserAction, Value};
+use crate::task::Task;
+use crate::value::{Env, ShapeInstance, UserAction, Value, VariantValue};
+use crate::value_map::ValueMap;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use umbrix_ast::{Param, Stmt};
 
+#[derive(Clone)]
 enum FlatValue {
     Int(i64),
     Float(f64),
@@ -23,6 +26,8 @@ enum FlatValue {
     Map(usize),
     Shape(String, usize),
     Action(usize),
+    Variant(VariantValue),
+    Task(Arc<Task>),
 }
 
 enum Node {
@@ -42,12 +47,46 @@ enum Node {
 
 pub struct Snapshot {
     nodes: Vec<Node>,
-    env: usize,
-    globals: usize,
+    root: Root,
+}
+
+enum Root {
+    Envs { env: usize, globals: usize },
+    Value(FlatValue),
+}
+
+/// Everything rebuilt from a snapshot, by node number.
+struct Restored {
+    lists: HashMap<usize, ListRef>,
+    maps: HashMap<usize, MapRef>,
+    envs: HashMap<usize, EnvRef>,
+    actions: HashMap<usize, Rc<UserAction>>,
+}
+
+impl Restored {
+    fn value(&self, v: &FlatValue) -> Value {
+        match v {
+            FlatValue::Int(v) => Value::Int(*v),
+            FlatValue::Float(v) => Value::Float(*v),
+            FlatValue::Bool(v) => Value::Bool(*v),
+            FlatValue::Text(v) => Value::Text(v.clone()),
+            FlatValue::Builtin(v) => Value::Builtin(v.clone()),
+            FlatValue::Void => Value::Void,
+            FlatValue::List(i) => Value::List(Rc::clone(&self.lists[i])),
+            FlatValue::Map(i) => Value::Map(Rc::clone(&self.maps[i])),
+            FlatValue::Shape(name, i) => Value::Shape(ShapeInstance {
+                name: name.clone(),
+                fields: Rc::clone(&self.maps[i]),
+            }),
+            FlatValue::Action(i) => Value::Action(Rc::clone(&self.actions[i])),
+            FlatValue::Variant(v) => Value::Variant(Rc::new(v.clone())),
+            FlatValue::Task(t) => Value::Task(Arc::clone(t)),
+        }
+    }
 }
 
 type ListRef = Rc<RefCell<Vec<Value>>>;
-type MapRef = Rc<RefCell<HashMap<String, Value>>>;
+type MapRef = Rc<RefCell<ValueMap>>;
 type EnvRef = Rc<RefCell<Env>>;
 
 enum Pending {
@@ -83,6 +122,8 @@ impl Freezer {
             Value::Text(v) => FlatValue::Text(v.clone()),
             Value::Builtin(v) => FlatValue::Builtin(v.clone()),
             Value::Void => FlatValue::Void,
+            Value::Variant(v) => FlatValue::Variant((**v).clone()),
+            Value::Task(t) => FlatValue::Task(Arc::clone(t)),
             Value::List(l) => {
                 FlatValue::List(self.id(Rc::as_ptr(l).cast(), || Pending::List(Rc::clone(l))))
             }
@@ -107,6 +148,23 @@ impl Snapshot {
         let mut fz = Freezer::default();
         let globals = fz.env(globals);
         let env = fz.env(env);
+        Self {
+            nodes: Self::freeze(fz),
+            root: Root::Envs { env, globals },
+        }
+    }
+
+    /// Copies a single value, for the result of a task.
+    pub fn capture_value(value: &Value) -> Self {
+        let mut fz = Freezer::default();
+        let root = Root::Value(fz.value(value));
+        Self {
+            nodes: Self::freeze(fz),
+            root,
+        }
+    }
+
+    fn freeze(mut fz: Freezer) -> Vec<Node> {
         let mut nodes = Vec::new();
         // The queue grows while it is processed; node ids follow queue order.
         while nodes.len() < fz.queue.len() {
@@ -149,32 +207,47 @@ impl Snapshot {
             };
             nodes.push(node);
         }
-        Self {
-            nodes,
-            env,
-            globals,
+        nodes
+    }
+
+    /// Rebuilds the environments on the current thread. Returns `(env, globals)`.
+    pub fn restore_envs(&self) -> (EnvRef, EnvRef) {
+        let restored = self.rebuild();
+        match &self.root {
+            Root::Envs { env, globals } => (
+                Rc::clone(&restored.envs[env]),
+                Rc::clone(&restored.envs[globals]),
+            ),
+            Root::Value(_) => unreachable!("this snapshot holds a single value"),
         }
     }
 
-    /// Rebuilds the graph on the current thread. Returns `(env, globals)`.
-    pub fn restore(self) -> (EnvRef, EnvRef) {
-        let n = self.nodes.len();
-        let mut lists: HashMap<usize, ListRef> = HashMap::new();
-        let mut maps: HashMap<usize, MapRef> = HashMap::new();
-        let mut envs: HashMap<usize, EnvRef> = HashMap::new();
-        let mut actions: HashMap<usize, Rc<UserAction>> = HashMap::with_capacity(n);
+    /// Rebuilds a value captured with `capture_value`. Each call makes a new copy.
+    pub fn restore_value(&self) -> Value {
+        match &self.root {
+            Root::Value(v) => self.rebuild().value(v),
+            Root::Envs { .. } => unreachable!("this snapshot holds environments"),
+        }
+    }
 
+    fn rebuild(&self) -> Restored {
+        let mut out = Restored {
+            lists: HashMap::new(),
+            maps: HashMap::new(),
+            envs: HashMap::new(),
+            actions: HashMap::new(),
+        };
         // Empty shells first, so cyclic references have something to point at.
         for (i, node) in self.nodes.iter().enumerate() {
             match node {
                 Node::List(_) => {
-                    lists.insert(i, Rc::default());
+                    out.lists.insert(i, Rc::default());
                 }
                 Node::Map(_) => {
-                    maps.insert(i, Rc::default());
+                    out.maps.insert(i, Rc::default());
                 }
                 Node::Env { .. } => {
-                    envs.insert(i, Env::new());
+                    out.envs.insert(i, Env::new());
                 }
                 Node::Action { .. } => {}
             }
@@ -191,46 +264,35 @@ impl Snapshot {
                     name: name.clone(),
                     params: params.clone(),
                     body: Arc::clone(body),
-                    closure: Rc::clone(&envs[closure]),
+                    closure: Rc::clone(&out.envs[closure]),
                 };
-                actions.insert(i, Rc::new(action));
+                out.actions.insert(i, Rc::new(action));
             }
         }
-
-        let thaw = |v: FlatValue| match v {
-            FlatValue::Int(v) => Value::Int(v),
-            FlatValue::Float(v) => Value::Float(v),
-            FlatValue::Bool(v) => Value::Bool(v),
-            FlatValue::Text(v) => Value::Text(v),
-            FlatValue::Builtin(v) => Value::Builtin(v),
-            FlatValue::Void => Value::Void,
-            FlatValue::List(i) => Value::List(Rc::clone(&lists[&i])),
-            FlatValue::Map(i) => Value::Map(Rc::clone(&maps[&i])),
-            FlatValue::Shape(name, i) => Value::Shape(ShapeInstance {
-                name,
-                fields: Rc::clone(&maps[&i]),
-            }),
-            FlatValue::Action(i) => Value::Action(Rc::clone(&actions[&i])),
-        };
-        for (i, node) in self.nodes.into_iter().enumerate() {
+        for (i, node) in self.nodes.iter().enumerate() {
             match node {
                 Node::List(items) => {
-                    *lists[&i].borrow_mut() = items.into_iter().map(thaw).collect();
+                    let items = items.iter().map(|v| out.value(v)).collect();
+                    *out.lists[&i].borrow_mut() = items;
                 }
                 Node::Map(items) => {
-                    *maps[&i].borrow_mut() = items.into_iter().map(|(k, v)| (k, thaw(v))).collect();
+                    let items = items
+                        .iter()
+                        .map(|(k, v)| (k.clone(), out.value(v)))
+                        .collect();
+                    *out.maps[&i].borrow_mut() = items;
                 }
                 Node::Env { values, parent } => {
-                    let mut e = envs[&i].borrow_mut();
+                    let mut e = out.envs[&i].borrow_mut();
                     e.values = values
-                        .into_iter()
-                        .map(|(k, v, mutable)| (k, (thaw(v), mutable)))
+                        .iter()
+                        .map(|(k, v, mutable)| (k.clone(), (out.value(v), *mutable)))
                         .collect();
-                    e.parent = parent.map(|p| Rc::clone(&envs[&p]));
+                    e.parent = parent.map(|p| Rc::clone(&out.envs[&p]));
                 }
                 Node::Action { .. } => {}
             }
         }
-        (Rc::clone(&envs[&self.env]), Rc::clone(&envs[&self.globals]))
+        out
     }
 }

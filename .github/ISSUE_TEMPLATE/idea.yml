@@ -1,0 +1,17 @@
+name: Proponer una mejora
+description: Una función nueva o un cambio en el lenguaje
+labels: [ mejora ]
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Qué quieres lograr
+      description: Cuéntanos el problema antes que la solución.
+    validations:
+      required: true
+  - type: textarea
+    id: ejemplo
+    attributes:
+      label: Cómo se vería en Umbrix
+      description: Un ejemplo de código con la mejora, si aplica.
+      render: text
