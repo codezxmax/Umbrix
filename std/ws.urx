@@ -1,0 +1,60 @@
+###
+  std/ws.urx — WebSockets: el servidor y las páginas abiertas se escriben cuando quieran
+
+  Una ruta "WS /..." de web.serve() o router_ws() recibe conexiones en vez de peticiones:
+
+    usar "std/ws"
+    dato sala = Sala {}
+    web.serve(8080, {
+        "GET /": \_req => web.file("chat.html"),
+        "WS /chat": {
+            abrir: \c { sala.entrar(c) },
+            mensaje: \c, texto { sala.difundir(texto) },
+            cerrar: \c { sala.salir(c) }
+        }
+    })
+
+  y la página se conecta con: new WebSocket("ws://" + location.host + "/chat")
+
+  - 'c' es la conexión: trae id, ip, path, params, query, headers y cookies como cualquier
+    petición, y c.datos, un mapa vacío para guardar lo que haga falta (el nombre, por ejemplo).
+  - Si 'abrir' da falso o una respuesta como web.status(401), la conexión se rechaza. Es el
+    lugar para comprobar la sesión: session_leer(DB, c.cookies["sesion"] ?? "").
+  - Los mensajes son textos de hasta 1 MB. Los binarios llegan como una lista de bytes.
+  - Otras páginas web no pueden conectarse salvo que web.serve() lo permita con 'cors'.
+  - Las acciones se ejecutan de una en una, junto con las demás peticiones.
+###
+
+# Envía un texto, o cualquier otro valor convertido a JSON. No espera a que llegue; da falso
+# si la conexión ya está cerrada.
+accion ws_enviar(conexion: any, mensaje: any) -> bool => web.send(conexion, mensaje)
+
+# Se despide después de enviar lo pendiente. Los códigos propios van de 3000 a 4999.
+accion ws_cerrar(conexion: any, motivo: text = "", codigo: int = 1000) => web.close(conexion, codigo, motivo)
+
+# Un grupo de conexiones que reciben lo mismo.
+estructura Sala {
+    conexiones: map = {}
+
+    accion entrar(self, conexion: any) { self.conexiones[text(conexion.id)] = conexion }
+
+    accion salir(self, conexion: any) {
+        si contains(self.conexiones, text(conexion.id)) { quitar(self.conexiones, text(conexion.id)) }
+    }
+
+    # Lo envía a todas, menos a la indicada en 'excepto'. Da a cuántas llegó.
+    accion difundir(self, mensaje: any, excepto: any = nulo) -> int {
+        # Se convierte una sola vez, aunque haya muchas conexiones.
+        fijo listo = si type_of(mensaje) == "text" { mensaje } sino { json.stringify(mensaje) }
+        dato enviados = 0
+        bucle conexion en valores(self.conexiones) {
+            si excepto == nulo || conexion.id != excepto.id {
+                si web.send(conexion, listo) { enviados += 1 }
+            }
+        }
+        dar enviados
+    }
+
+    accion lista(self) => valores(self.conexiones)
+    accion cuantas(self) -> int => len(self.conexiones)
+}

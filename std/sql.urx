@@ -15,13 +15,14 @@ usar "std/interop"
 accion __sql_nativo() -> bool => intentar(\() => sqlite.query(":memory:", "SELECT 1")).ok
 
 accion __sql_script(archivo_db: text, cuerpo: text) -> text =>
-    "import sqlite3, json\n"
+    # Sin la carpeta actual, donde puede haber un "json.py" de otra persona.
+    "import sys\nsys.path[:] = [p for p in sys.path if p]\nimport sqlite3, json\n"
     + "c = sqlite3.connect(" + py_valor(archivo_db) + ")\n"
     + "c.row_factory = sqlite3.Row\n"
     + cuerpo + "\n"
     + "c.commit()\nc.close()\n"
 
-accion __sql_resultado(intento) -> text =>
+accion __sql_resultado(intento: any) -> text =>
     si intento.ok { "OK" } sino { "[Error SQL] " + intento.error }
 
 # Ejecuta una o varias sentencias separadas por ';'. Devuelve "OK" o "[Error SQL] detalle".
@@ -32,17 +33,24 @@ accion sql_exec(archivo_db: text, consulta: text) -> text {
 }
 
 # Ejecuta una sentencia sustituyendo cada '?' por el parámetro correspondiente.
-accion sql_exec_params(archivo_db: text, consulta: text, params) -> text {
+accion sql_exec_params(archivo_db: text, consulta: text, params: any) -> text {
     si __sql_nativo() => dar __sql_resultado(intentar(\() => sqlite.exec(archivo_db, consulta, params)))
     fijo script = __sql_script(archivo_db, "c.execute(" + py_valor(consulta) + ", " + py_valor(params) + ")")
     dar __sql_resultado(intentar(\() => bridge python script))
 }
 
 # Devuelve las filas como mapas. Si la consulta tiene un error, lo lanza: rescátalo con ??.
-accion sql_query_params(archivo_db: text, consulta: text, params) {
+accion sql_query_params(archivo_db: text, consulta: text, params: any) {
     si __sql_nativo() => dar sqlite.query(archivo_db, consulta, params)
     fijo script = __sql_script(archivo_db, "print(json.dumps([dict(r) for r in c.execute(" + py_valor(consulta) + ", " + py_valor(params) + ").fetchall()], default=str))")
     dar json.parse(bridge python script)
 }
 
 accion sql_query(archivo_db: text, consulta: text) => sql_query_params(archivo_db, consulta, [])
+
+# Todo lo que haga la acción en esa base se guarda junto, o nada si falla:
+#   sql_transaccion(DB, \ { sql_query_params(DB, "UPDATE ...", [a])
+#       sql_query_params(DB, "UPDATE ...", [b]) })
+# sql_exec() no falla, solo da el texto del error: compruébalo y usa fallar() para deshacer.
+# Para no escribir SQL mira std/tabla.
+accion sql_transaccion(archivo_db: text, tarea: any) => sqlite.transaction(archivo_db, tarea)

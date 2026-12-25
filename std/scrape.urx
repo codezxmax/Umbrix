@@ -1,29 +1,68 @@
 ###
-  std/scrape.urx — Web Scraping y Extracción de HTML real desde Umbrix (.urx)
+  std/scrape.urx — Sacar datos de páginas web: título, enlaces y texto
+
+    fijo pagina = scrape_url("https://ejemplo.com")
+    decir "{pagina.titulo}: {len(pagina.enlaces)} enlaces"
+
+  Los enlaces y textos vienen de otra persona: escápalos con web.escape() antes de mostrarlos
+  en una página tuya.
 ###
 
-usar "std/regex"
-
 accion scrape_titulo(html: text) -> text {
-    fijo matches = regex_buscar_todos("<title[^>]*>(.*?)</title>", html)
-    si len(matches) > 0 => dar trim(matches[0])
-    dar ""
+    fijo hallados = regex.find_all("(?is)<title[^>]*>(.*?)</title>", html)
+    dar si len(hallados) > 0 { scrape_texto_limpio(hallados[0]) } sino { "" }
 }
 
-accion scrape_enlaces(html: text) =>
-    regex_buscar_todos("href=\"([^\"]+)\"", html)
+# La dirección de cada <a href>, con comillas de cualquier tipo o sin ellas.
+accion scrape_enlaces(html: text) -> [text] =>
+    map(regex.matches("(?is)<a\\s[^>]*?href\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", _sin_codigo(html)), \m =>
+            _entidades(trim(m.grupos[0] ?? m.grupos[1] ?? m.grupos[2])))
 
-accion scrape_texto_limpio(html: text) -> text {
-    fijo sin_tags = regex_reemplazar("<[^>]+>", " ", html)
-    dar trim(regex_reemplazar("\\s+", " ", sin_tags))
+# Dentro de los comentarios y de estas etiquetas no hay nada que vea una persona.
+accion _sin_codigo(html: text) -> text {
+    dato queda = regex.replace("(?s)<!--.*?-->", "", html)
+    bucle etiqueta en ["script", "style", "template"] {
+        queda = regex.replace("(?is)<{etiqueta}\\b.*?</{etiqueta}\\s*>", " ", queda)
+    }
+    dar queda
 }
 
-accion scrape_url(url: text) {
-    fijo html = http.get(url) si_falla ""
+# El texto que vería una persona, en una sola línea.
+accion scrape_texto_limpio(html: text) -> text =>
+    trim(regex.replace("\\s+", " ", _entidades(regex.replace("<[^>]+>", " ", _sin_codigo(html)))))
+
+fijo _NOMBRES = {
+    amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " ", copy: "©", euro: "€", hellip: "…", mdash: "—", ndash: "–",
+    aacute: "á", eacute: "é", iacute: "í", oacute: "ó", uacute: "ú", uuml: "ü", ntilde: "ñ",
+    Aacute: "Á", Eacute: "É", Iacute: "Í", Oacute: "Ó", Uacute: "Ú", Uuml: "Ü", Ntilde: "Ñ", iexcl: "¡", iquest: "¿"
+}
+
+# De una sola pasada: "&amp;lt;" es "&lt;" y no "<".
+accion _entidades(s: text) -> text {
+    si !contains(s, "&") => dar s
+    fijo partes = []
+    dato desde = 0
+    bucle m en regex.matches("&(?:#(\\d+)|#[xX]([0-9a-fA-F]+)|(\\w+));", s) {
+        push(partes, cortar(s, desde, m.inicio))
+        fijo [decimal, hexa, nombre] = m.grupos
+        push(partes, si nombre != nulo { _NOMBRES[nombre] ?? m.texto } sino { caracter(si decimal != nulo { int(decimal) } sino { _hexa(hexa) }) ?? m.texto })
+        desde = m.fin
+    }
+    push(partes, cortar(s, desde))
+    dar join(partes, "")
+}
+
+accion _hexa(cifras: text) -> int => reducir(split(lower(cifras), ""), 0, \n, c => n * 16 + posicion("0123456789abcdef", c))
+
+# Descarga la página. Si no se pudo, 'error' dice por qué y lo demás queda vacío.
+accion scrape_url(url: text) -> map {
+    fijo intento = intentar(\() => http.request("GET", url, { timeout: 30 }))
+    fijo html = si intento.ok { intento.valor.body } sino { "" }
     dar {
         url: url,
         titulo: scrape_titulo(html),
         enlaces: scrape_enlaces(html),
-        texto: scrape_texto_limpio(html)
+        texto: scrape_texto_limpio(html),
+        error: si !intento.ok { intento.error } sino si intento.valor.ok { "" } sino { "Código {intento.valor.status}" }
     }
 }

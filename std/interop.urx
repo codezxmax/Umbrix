@@ -1,50 +1,64 @@
 ###
-  std/interop.urx — Capa de Compatibilidad Universal de Umbrix v1.0.0 (.urx)
-  Compatible con: Python, JavaScript, TypeScript, PHP, Go, Java, C/C++, C#, Rust y Shell,
-  además de la librería dinámica C-ABI `umbrix_ffi.dll` (`umbrix.h`).
+  std/interop.urx — Usar otros lenguajes y programas desde Umbrix (.urx)
+  Python, JavaScript, TypeScript, PHP y la terminal del sistema, además de la librería C-ABI
+  `umbrix_ffi` (`umbrix.h`) para llamar a Umbrix desde C, C++, C#, Go y otros.
+
+  Para ejecutar un programa con datos de otras personas usa os.run("programa", [datos]): cada
+  dato viaja aparte y la terminal nunca lo interpreta.
 ###
 
 # Pasa un valor de Umbrix a un script de Python: devuelve una expresión que lo reconstruye.
 # Viaja en Base64, así comillas, tildes o saltos de línea nunca se mezclan con el código.
-act py_valor(valor) -> text =>
+accion py_valor(valor: any) -> text =>
     "__import__('json').loads(__import__('base64').b64decode('" + crypto.b64_encode(json.stringify(valor)) + "'))"
 
-act py_run(codigo: text) -> text => (bridge python codigo) ?? "[Error o Python no disponible]"
+accion py_run(codigo: text) -> text => (puente python codigo) ?? "[Error o Python no disponible]"
 
-act py_eval_json(expresion: text) {
-    def script = "import json; print(json.dumps(" + expresion + "))"
-    def raw = (bridge python script) ?? "null"
-    give json.parse(raw) ?? raw
+# Como py_run, pero sin importar archivos .py de la carpeta actual: un "json.py" que otra
+# persona dejó ahí no se ejecuta. Es para guiones que solo usan módulos instalados.
+accion py_aislado(codigo: text) -> text =>
+    # Python la agrega como "" o, en Windows, con su ruta completa.
+    py_run("import sys, os\nsys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != os.path.realpath(os.getcwd())]\n" + codigo)
+
+accion py_eval_json(expresion: text) {
+    fijo salida = (puente python("import json; print(json.dumps(" + expresion + "))")) ?? "null"
+    dar json.parse(salida) ?? salida
 }
 
-act js_run(codigo: text) -> text => (bridge js codigo) ?? "[Error o Node.js no disponible]"
+accion js_run(codigo: text) -> text => (puente js codigo) ?? "[Error o Node.js no disponible]"
 
-act js_eval_json(expresion: text) {
-    def script = "console.log(JSON.stringify(" + expresion + "))"
-    def raw = (bridge js script) ?? "null"
-    give json.parse(raw) ?? raw
+accion js_eval_json(expresion: text) {
+    fijo salida = (puente js("console.log(JSON.stringify(" + expresion + "))")) ?? "null"
+    dar json.parse(salida) ?? salida
 }
 
-act shell_run(comando: text) -> text {
-    def c_j = py_valor(comando)
-    def script = "import subprocess, json; r = subprocess.run(" + c_j + ", shell=True, capture_output=True, text=True); print((r.stdout or r.stderr or '').strip())"
-    give py_run(script)
+# Lo que mostró un programa, o su error si no mostró nada.
+accion _salida(programa: text, datos: [text], ausente: text) -> text {
+    fijo r = os.run(programa, datos) ?? nulo
+    si r == nulo => dar ausente
+    dar trim(si trim(r.salida) != "" { r.salida } sino { r.error })
 }
 
-act php_run(codigo: text) -> text {
-    def c_j = py_valor(codigo)
-    def script = "import subprocess, json; r = subprocess.run(['php', '-r', " + c_j + "], capture_output=True, text=True); print((r.stdout or r.stderr or '').strip())"
-    give py_run(script)
+# Ejecuta una línea completa en la terminal (sh, o cmd en Windows). Nunca le agregues datos de
+# otras personas: podrían terminar la orden y empezar otra.
+accion shell_run(comando: text) -> text {
+    si os.name() != "windows" => dar _salida("sh", ["-c", comando], "[No se pudo abrir la terminal]")
+    # cmd lee las comillas a su manera; Python sabe pasárselas.
+    si !contains(comando, "\"") => dar _salida("cmd", ["/C", comando], "[No se pudo abrir la terminal]")
+    dar py_aislado("import subprocess; r = subprocess.run(" + py_valor(comando) + ", shell=True, capture_output=True, text=True); print((r.stdout or r.stderr or '').strip())")
 }
 
-act ts_run(codigo: text) -> text {
-    def c_j = py_valor(codigo)
-    def script = "import subprocess, json; r = subprocess.run(['node', '--experimental-strip-types', '-e', " + c_j + "], capture_output=True, text=True); print((r.stdout or r.stderr or '').strip())"
-    give py_run(script)
-}
+accion php_run(codigo: text) -> text => _salida("php", ["-r", codigo], "[PHP no disponible]")
 
-act compat_detectar() {
-    def script = "import shutil, json; tools = dict(python=bool(shutil.which('python') or shutil.which('python3') or shutil.which('py')), node=bool(shutil.which('node')), rust=bool(shutil.which('rustc')), php=bool(shutil.which('php')), go=bool(shutil.which('go')), java=bool(shutil.which('java')), gcc=bool(shutil.which('gcc')), dotnet=bool(shutil.which('dotnet'))); print(json.dumps(tools))"
-    def raw = py_run(script)
-    give json.parse(raw) ?? {}
+accion ts_run(codigo: text) -> text =>
+    _salida("node", ["--experimental-strip-types", "--no-warnings", "--input-type=module-typescript", "-e", codigo], "[Node.js no disponible]")
+
+# Qué lenguajes hay instalados: { python, node, rust, php, go, java, gcc, dotnet }
+accion compat_detectar() -> map {
+    fijo buscar = si os.name() == "windows" { \p => os.run("where", [p]) } sino { \p => os.run("sh", ["-c", "command -v \"$1\"", "sh", p]) }
+    fijo hay = \programas => len(filter(programas, \p => (buscar(p).codigo ?? 1) == 0)) > 0
+    dar {
+        python: hay(["python", "python3", "py"]), node: hay(["node"]), rust: hay(["rustc"]), php: hay(["php"]),
+        go: hay(["go"]), java: hay(["java"]), gcc: hay(["gcc"]), dotnet: hay(["dotnet"])
+    }
 }

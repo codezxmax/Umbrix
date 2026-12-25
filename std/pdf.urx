@@ -3,19 +3,19 @@
   Inspirado en Stirling-PDF: extrae texto, cuenta páginas y une PDFs (requiere pypdf en Python).
 ###
 
-use "std/interop"
+usar "std/interop"
 
-act pdf_info(ruta: text) -> text {
-    def script = "import pypdf; r = pypdf.PdfReader(" + py_valor(ruta) + "); print('Paginas: ' + str(len(r.pages)))"
-    give py_run(script)
+accion pdf_info(ruta: text) -> text {
+    fijo script = "import pypdf; r = pypdf.PdfReader(" + py_valor(ruta) + "); print('Paginas: ' + str(len(r.pages)))"
+    dar py_aislado(script)
 }
 
-act pdf_extraer_texto(ruta: text) -> text {
-    def script = "import pypdf; r = pypdf.PdfReader(" + py_valor(ruta) + "); print('\\n'.join((p.extract_text() or '') for p in r.pages))"
-    give py_run(script)
+accion pdf_extraer_texto(ruta: text) -> text {
+    fijo script = "import pypdf; r = pypdf.PdfReader(" + py_valor(ruta) + "); print('\\n'.join((p.extract_text() or '') for p in r.pages))"
+    dar py_aislado(script)
 }
 
-act pdf_unir(rutas, salida: text) -> text {
-    def script = "import pypdf; w = pypdf.PdfWriter(); [w.append(p) for p in " + py_valor(rutas) + "]; w.write(" + py_valor(salida) + "); print('OK: PDF generado')"
-    give py_run(script)
+accion pdf_unir(rutas: any, salida: text) -> text {
+    fijo script = "import pypdf; w = pypdf.PdfWriter(); [w.append(p) for p in " + py_valor(rutas) + "]; w.write(" + py_valor(salida) + "); print('OK: PDF generado')"
+    dar py_aislado(script)
 }

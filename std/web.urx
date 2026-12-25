@@ -1,46 +1,89 @@
 ###
-  std/web.urx — Helpers web escritos 100% en Umbrix (.urx)
+  std/web.urx — Respuestas para un servidor web: JSON, páginas, cookies y archivos
+
+    web.serve(8080, {
+        "GET /": \_req => pagina_html("Inicio", "<h1>Hola</h1>"),
+        "GET /api/datos": \_req => ok_json([1, 2, 3]),
+        "GET /publico/*": carpeta_publica("publico")
+    })
 ###
 
-act ok_json(datos) => web.json({
-    ok: true,
-    data: datos
-})
+accion ok_json(datos: any) => web.json({ ok: verdadero, data: datos })
 
-act error_json(mensaje: text) => web.json({
-    ok: false,
-    error: mensaje
-})
+accion error_json(mensaje: text) => web.json({ ok: falso, error: mensaje })
 
-act pagina_html(titulo: text, contenido: text) {
-    def doc = "<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"UTF-8\"><title>"
-        + web.escape(titulo)
-        + "</title><style>body\{font-family:system-ui;background:#0b0f19;color:#e6edf7;padding:32px;\}</style></head><body>"
-        + contenido
-        + "</body></html>"
-    give web.html(doc)
-}
+# El título se escapa; el contenido es HTML. Los datos de personas van con web.escape().
+accion pagina_html(titulo: text, contenido: text) => web.html("""
+    <!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{web.escape(titulo)}</title><style>body\{font-family:system-ui;background:#0b0f19;color:#e6edf7;padding:32px;\}</style></head><body>{contenido}</body></html>
+    """)
 
 # Agrega una cabecera a una respuesta: con_cabecera(web.json(datos), "Cache-Control", "no-store")
-act con_cabecera(respuesta, nombre: text, valor: text) {
-    when !contains(respuesta, "headers") {
-        respuesta["headers"] = {}
-    }
+accion con_cabecera(respuesta: any, nombre: text, valor: text) {
+    si !contains(respuesta, "headers") { respuesta["headers"] = {} }
     respuesta.headers[nombre] = valor
-    give respuesta
+    dar respuesta
 }
 
-# Agrega una cookie de sesión que el JavaScript de la página no puede leer. Se puede
-# llamar varias veces. El valor llega en las siguientes peticiones como req.cookies[nombre].
-act con_cookie(respuesta, nombre: text, valor: text) {
-    when !contains(respuesta, "headers") {
-        respuesta["headers"] = {}
-    }
-    when !contains(respuesta.headers, "Set-Cookie") {
-        respuesta.headers["Set-Cookie"] = []
-    }
-    push(respuesta.headers["Set-Cookie"], "{nombre}={valor}; Path=/; HttpOnly; SameSite=Lax")
-    give respuesta
+# Cambia el código de una respuesta: con_codigo(error_json("No existe"), 404)
+accion con_codigo(respuesta: any, codigo: int) {
+    respuesta.status = codigo
+    dar respuesta
 }
 
-act redirigir(destino: text) => con_cabecera(web.status(303, ""), "Location", destino)
+# Agrega una cookie que el JavaScript de la página no puede leer. Se puede llamar varias
+# veces. El valor llega en las siguientes peticiones como req.cookies[nombre].
+#   dias:   cuánto dura; sin ellos, hasta que se cierre el navegador
+#   segura: solo viaja por https. Úsala siempre que el sitio esté en internet.
+accion con_cookie(respuesta: any, nombre: text, valor: text, dias: int? = nulo, segura: bool = falso) {
+    # Un ';' o un salto de línea en los datos agregaría otras opciones a la cookie.
+    bucle parte en [nombre, valor] {
+        bucle c en parte {
+            si contains(";, \"\\", c) || codigo(c) < 33 || codigo(c) > 126 {
+                fallar("La cookie '{nombre}' solo admite letras sin tilde, números y signos como - _ . =. Para guardar otros datos usa crypto.b64_encode()")
+            }
+        }
+    }
+    si nombre == "" || contains(nombre, "=") => fallar("El nombre de una cookie no puede estar vacío ni llevar '='")
+    si !contains(respuesta, "headers") { respuesta["headers"] = {} }
+    si !contains(respuesta.headers, "Set-Cookie") { respuesta.headers["Set-Cookie"] = [] }
+    fijo duracion = si dias == nulo { "" } sino { "; Max-Age={dias * 86400}" }
+    fijo solo_https = si segura { "; Secure" } sino { "" }
+    push(respuesta.headers["Set-Cookie"], "{nombre}={valor}; Path=/; HttpOnly; SameSite=Lax{duracion}{solo_https}")
+    dar respuesta
+}
+
+# Hace que el navegador olvide una cookie.
+accion sin_cookie(respuesta: any, nombre: text) => con_cookie(respuesta, nombre, "", dias: 0)
+
+# Manda al navegador a otra dirección. Si el destino viene de la petición, pásalo antes por
+# destino_local(): si no, un enlace tuyo podría llevar a un sitio ajeno.
+accion redirigir(destino: text) => con_cabecera(web.status(303, ""), "Location", destino)
+
+# El destino si es una página de este mismo sitio, o el respaldo si no lo es.
+accion destino_local(destino: text, respaldo: text = "/") -> text {
+    fijo propio = starts_with(destino, "/") && !starts_with(destino, "//") && !contains(destino, "\\")
+        && len(filter(split(destino, ""), \c => codigo(c) < 33)) == 0
+    dar si propio { destino } sino { respaldo }
+}
+
+# Une una carpeta con una ruta que escribió otra persona, o da nulo si esa ruta intenta salir
+# de la carpeta ("../clave.txt", "/etc/passwd") o apunta a algo oculto (".env").
+accion ruta_segura(carpeta: text, ruta: text) -> text? {
+    fijo partes = split(ruta, "/")
+    bucle p en partes {
+        si p == "" || starts_with(p, ".") || contains(p, "\\") || contains(p, ":") || contains(p, caracter(0)) => dar nulo
+    }
+    dar path.join(carpeta, ruta)
+}
+
+# La acción para una ruta terminada en /*, que entrega los archivos de una carpeta y nada de
+# afuera: router_get(rutas, "/publico/*", carpeta_publica("publico"))
+accion carpeta_publica(carpeta: text) => \req => _archivo(carpeta, req.params["*"] ?? "")
+
+accion _archivo(carpeta: text, pedida: text) {
+    fijo entera = si pedida == "" || ends_with(pedida, "/") { pedida + "index.html" } sino { pedida }
+    fijo ruta = ruta_segura(carpeta, entera)
+    si ruta == nulo || !fs.stat(ruta).is_file => dar web.status(404, "404 No existe")
+    # Sin esto el navegador podría ejecutar como página un archivo que dice ser otra cosa.
+    dar con_cabecera(web.file(ruta), "X-Content-Type-Options", "nosniff")
+}

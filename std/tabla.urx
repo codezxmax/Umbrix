@@ -1,0 +1,798 @@
+###
+  std/tabla.urx — Guardar y buscar en SQLite sin escribir SQL
+
+    usar "std/tabla"
+    fijo bd = base_datos("tienda.sqlite")
+    fijo clientes = bd.tabla("clientes", {
+        nombre: "text",
+        correo: "text unico",
+        edad: "int?",
+        saldo: "decimal = 0",
+        activo: "bool = verdadero"
+    })
+
+    fijo ana = clientes.crear({ nombre: "Ana", correo: "ana@ejemplo.com" })
+    ana.edad = 30
+    clientes.guardar(ana)
+    clientes.buscar(ana.id)                          # o nulo si no existe
+    clientes.donde("edad", ">=", 18).donde("nombre", "contiene", "an").orden("nombre").limite(10).todos()
+    clientes.donde("activo", falso).borrar()
+
+  Cada columna se describe con su tipo: text, int, float, bool, decimal (dinero exacto),
+  fecha (AAAA-MM-DD) o json (listas y mapas). Después puede llevar:
+    ?          puede quedar en nulo
+    unico      no se puede repetir
+    indice     se busca más rápido por ella
+    = valor    lo que vale si no se indica: "int = 0", "bool = falso", "text = pendiente"
+  Todas las tablas tienen además 'id', un número que se asigna solo.
+
+  La tabla se crea si no existe. Si más adelante la descripción tiene columnas nuevas, se
+  agregan solas y los datos se conservan. Para cambios más profundos está bd.migrar().
+
+  Los valores siempre viajan aparte de la consulta: lo que escriba una persona nunca se
+  interpreta como SQL.
+###
+
+usar "std/decimal"
+
+# ---------- La base ----------
+
+estructura Base {
+    ruta: text
+
+    # Prepara una tabla. Con 'forma', los registros salen convertidos en tu estructura:
+    #   bd.tabla("clientes", { nombre: "text" }, \f => Cliente { id: f.id, nombre: f.nombre })
+    accion tabla(self, nombre: text, columnas: map, forma: any = nulo) -> Tabla {
+        si !_es_nombre(nombre) => fallar("'{nombre}' no sirve como nombre de tabla: usa letras, números y _")
+        fijo descritas = {}
+        bucle columna, descripcion en columnas { descritas[columna] = _leer_columna(columna, descripcion) }
+        fijo t = Tabla { base: self, nombre: nombre, columnas: descritas, forma: forma }
+        _preparar(t)
+        dar t
+    }
+
+    # Todo lo que haga la acción se guarda junto, o nada si falla:
+    #   bd.transaccion(\ { cuentas.guardar(a)
+    #       cuentas.guardar(b) })
+    # También hace mucho más rápido guardar muchas cosas seguidas. Da lo que dé la acción.
+    # Una tarea creada adentro con 'paralelo' queda afuera de la transacción.
+    accion transaccion(self, tarea: any) => sqlite.transaction(self.ruta, tarea)
+
+    # Para lo que no se pueda con las tablas. Usa ? en el lugar de cada valor.
+    accion consultar(self, sql: text, valores_sql: [any] = []) -> [any] => sqlite.query(self.ruta, sql, valores_sql)
+    accion ejecutar(self, sql: text, valores_sql: [any] = []) -> int => sqlite.exec(self.ruta, sql, valores_sql)
+
+    # Los nombres de las tablas que hay en el archivo.
+    accion tablas(self) -> [text] =>
+        map(self.consultar("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite~_%' ESCAPE '~' ORDER BY name"), \t => t.name)
+        |> filter(\n => n != "_migraciones")
+
+    # Copia completa de la base en otro archivo, aunque se esté usando.
+    accion respaldar(self, destino: text) { self.ejecutar("VACUUM INTO ?", [destino]) }
+
+    # Cambios a bases que ya existen. Cada paso tiene un nombre y se hace una sola vez, en
+    # orden y completo: si falla, no cambia nada. Llámalo antes de bd.tabla():
+    #   bd.migrar([
+    #       ["2026-01 teléfono", \m { m.renombrar_columna("clientes", "fono", "telefono") }],
+    #       ["2026-03 sin fax", \m { m.quitar_columna("clientes", "fax") }]
+    #   ])
+    # Una base nueva nace con la forma actual, así que ahí solo se anotan como hechos. Los
+    # cambios a una tabla que todavía no existe se saltan por lo mismo. Da los nombres de los
+    # pasos que hizo.
+    accion migrar(self, pasos: [any]) -> [text] {
+        fijo nueva = len(self.tablas()) == 0
+        self.ejecutar("CREATE TABLE IF NOT EXISTS _migraciones (nombre TEXT PRIMARY KEY, fecha INTEGER NOT NULL)")
+        fijo hechos = []
+        bucle paso en pasos {
+            fijo nombre = paso[0]
+            fijo tarea = paso[1]
+            fijo intento = intentar(\() => self.transaccion(\ {
+                si len(self.consultar("SELECT 1 FROM _migraciones WHERE nombre = ?", [nombre])) > 0 => dar falso
+                si !nueva { tarea(Cambios { base: self }) }
+                self.ejecutar("INSERT INTO _migraciones VALUES (?, ?)", [nombre, time.now()])
+                dar !nueva
+            }))
+            si !intento.ok => fallar("La migración '{nombre}' falló y no cambió nada: {intento.error}")
+            si intento.valor { push(hechos, nombre) }
+        }
+        dar hechos
+    }
+}
+
+# Abre un archivo de SQLite, o lo crea al guardar algo. Usa la copia de SQLite que incluye el
+# sistema operativo.
+accion base_datos(ruta: text) -> Base {
+    si ruta == "" || ruta == ":memory:" => fallar("Una base necesita un archivo donde guardarse")
+    dar Base { ruta: ruta }
+}
+
+# ---------- Una tabla ----------
+
+estructura Tabla {
+    base: Base
+    nombre: text
+    columnas: map
+    forma: any = nulo
+
+    # Guarda un registro nuevo, desde un mapa o una estructura. Da el registro con su id.
+    accion crear(self, datos: any) {
+        fijo fila = _fila_completa(self, datos)
+        fijo nombres = claves(fila)
+        fijo id = _con_errores(self, \() => self.base.transaccion(\ {
+            si len(nombres) == 0 {
+                self.base.ejecutar("INSERT INTO {_sql(self.nombre)} DEFAULT VALUES")
+            } sino {
+                fijo huecos = join(map(nombres, \_n => "?"), ", ")
+                self.base.ejecutar(
+                    "INSERT INTO {_sql(self.nombre)} ({join(map(nombres, _sql), ", ")}) VALUES ({huecos})",
+                    map(nombres, \n => _a_sql(self, n, fila[n])))
+            }
+            dar self.base.consultar("SELECT last_insert_rowid() AS id")[0].id
+        }))
+        dar _dar_forma(self, { id: id, ...fila })
+    }
+
+    # Varios de una vez. Si uno falla no se guarda ninguno.
+    accion crear_varios(self, lista: [any]) -> [any] =>
+        self.base.transaccion(\() => map(lista, \d => self.crear(d)))
+
+    # Actualiza el registro si ya tiene id, o lo crea si no. Da el registro guardado.
+    accion guardar(self, registro: any) {
+        fijo campos = _campos(registro)
+        fijo id = campos["id"] ?? 0
+        si id == 0 => dar self.crear(registro)
+        fijo cambios = {}
+        bucle nombre en claves(self.columnas) {
+            si contains(campos, nombre) { cambios[nombre] = campos[nombre] }
+        }
+        si len(cambios) > 0 && self.actualizar(id, cambios) == 0 => fallar("No existe el registro {id} en '{self.nombre}'")
+        dar self.buscar(id)
+    }
+
+    # Si ya hay uno con ese valor en la columna lo actualiza, y si no lo crea:
+    #   clientes.guardar_por("correo", { correo: "ana@ejemplo.com", nombre: "Ana" })
+    accion guardar_por(self, columna: text, datos: any) => self.base.transaccion(\ {
+        fijo campos = _campos(datos)
+        si !contains(campos, columna) => fallar("Falta '{columna}' en los datos")
+        fijo anterior = self.donde(columna, campos[columna])._filas(1)
+        dar si len(anterior) == 0 { self.crear(datos) } sino { self.guardar({ ...campos, id: anterior[0].id }) }
+    })
+
+    # El registro con ese id, o nulo.
+    accion buscar(self, id: int) => self.donde("id", id).primero()
+
+    # Cambia solo las columnas indicadas. Da 1, o 0 si no existe.
+    accion actualizar(self, id: int, cambios: map) -> int => self.donde("id", id).actualizar(cambios)
+
+    # Da si existía.
+    accion borrar(self, id: int) -> bool => self.donde("id", id).borrar() > 0
+
+    accion todos(self) -> [any] => self.consulta().todos()
+    accion contar(self) -> int => self.consulta().contar()
+    accion consulta(self) -> Consulta => Consulta { _tabla: self }
+
+    # Empieza una búsqueda. Mira Consulta para todo lo que se puede pedir.
+    accion donde(self, columna: any, comparacion: any = _FALTA, valor: any = _FALTA) -> Consulta =>
+        self.consulta().donde(columna, comparacion, valor)
+    accion donde_alguno(self, condiciones: [any]) -> Consulta => self.consulta().donde_alguno(condiciones)
+    accion orden(self, columna: text, descendente: bool = falso) -> Consulta =>
+        self.consulta().orden(columna, descendente)
+    accion pagina(self, numero: int, por_pagina: int = 20) -> Consulta => self.consulta().pagina(numero, por_pagina)
+
+    # Sobre todos los registros. Para algunos, después de donde().
+    accion sumar(self, columna: text) => self.consulta().sumar(columna)
+    accion valores_de(self, columna: text) -> [any] => self.consulta().valores_de(columna)
+    accion contar_por(self, columna: text) -> [any] => self.consulta().contar_por(columna)
+}
+
+# ---------- Buscar ----------
+
+# Cada acción da una consulta nueva, así que se puede partir de una para hacer otras.
+estructura Consulta {
+    _tabla: Tabla
+    _filtros: [any] = []
+    _orden: [text] = []
+    _limite: int = -1
+    _saltar: int = 0
+
+    # donde("ciudad", "Talca"), donde("edad", ">=", 18) o donde({ ciudad: "Talca", activo: verdadero })
+    #   = != < <= > >=               con nulo, "=" y "!=" buscan los vacíos o los llenos
+    #   contiene empieza termina     textos, sin distinguir mayúsculas
+    #   en, no en                    una lista: donde("ciudad", "en", ["Talca", "Curicó"])
+    #   entre                        dos límites que también cuentan: donde("edad", "entre", [18, 30])
+    # Varias condiciones seguidas deben cumplirse todas.
+    accion donde(self, columna: any, comparacion: any = _FALTA, valor: any = _FALTA) -> Consulta {
+        si type_of(columna) == "map" {
+            fijo todas = map(claves(columna), \c => _condicion(self._tabla, c, "=", columna[c]))
+            dar self._con([...self._filtros, ...todas])
+        }
+        si _no_dado(comparacion) => fallar("donde(\"{columna}\", ...) necesita el valor que se busca")
+        si _no_dado(valor) => dar self._con([...self._filtros, _condicion(self._tabla, columna, "=", comparacion)])
+        dar self._con([...self._filtros, _condicion(self._tabla, columna, comparacion, valor)])
+    }
+
+    # Basta con que se cumpla una: donde_alguno([["nombre", "contiene", q], ["correo", "contiene", q]])
+    accion donde_alguno(self, condiciones: [any]) -> Consulta {
+        si len(condiciones) == 0 => dar self._con([...self._filtros, { sql: "0", datos: [] }])
+        fijo todas = map(condiciones, \c =>
+                si len(c) == 2 { _condicion(self._tabla, c[0], "=", c[1]) } sino { _condicion(self._tabla, c[0], c[1], c[2]) })
+        fijo unidas = { sql: "(" + join(map(todas, \c => c.sql), " OR ") + ")", datos: _unir(map(todas, \c => c.datos)) }
+        dar self._con([...self._filtros, unidas])
+    }
+
+    # Se puede llamar varias veces: ordena por la primera y desempata con las siguientes.
+    accion orden(self, columna: text, descendente: bool = falso) -> Consulta {
+        fijo expresion = _valor_sql(self._tabla, columna) + si _tipo(self._tabla, columna) == "text" { " COLLATE NOCASE" } sino { "" }
+        fijo nueva = self._con(self._filtros)
+        nueva._orden = [...self._orden, expresion + si descendente { " DESC" } sino { "" }]
+        dar nueva
+    }
+
+    accion limite(self, cantidad: int) -> Consulta {
+        fijo nueva = self._con(self._filtros)
+        nueva._limite = int(math.max(0, cantidad))
+        dar nueva
+    }
+
+    accion saltar(self, cantidad: int) -> Consulta {
+        fijo nueva = self._con(self._filtros)
+        nueva._saltar = int(math.max(0, cantidad))
+        dar nueva
+    }
+
+    # La página 1 trae los primeros.
+    accion pagina(self, numero: int, por_pagina: int = 20) -> Consulta =>
+        self.limite(por_pagina).saltar((int(math.max(1, numero)) - 1) * por_pagina)
+
+    accion todos(self) -> [any] => map(self._filas(self._limite), \f => _dar_forma(self._tabla, f))
+
+    # El primero que cumpla, o nulo.
+    accion primero(self) {
+        fijo filas = self._filas(1)
+        dar si len(filas) == 0 { nulo } sino { _dar_forma(self._tabla, filas[0]) }
+    }
+
+    accion existe(self) -> bool => len(self._filas(1)) > 0
+
+    accion contar(self) -> int => self._calcular("count(*)")
+
+    # La suma de una columna, en su mismo tipo. Sin registros es 0.
+    accion sumar(self, columna: text) {
+        fijo tipo = _tipo(self._tabla, columna)
+        si !contains(["int", "float", "decimal"], tipo) => fallar("No se puede sumar '{columna}', que es {tipo}")
+        # Los decimales se suman aquí: SQLite los convertiría a float.
+        si tipo == "decimal" => dar reducir(filter(self.valores_de(columna), \v => v != nulo), decimal(0), \a, b => a + b)
+        fijo cero = si tipo == "int" { "0" } sino { "0.0" }
+        dar self._calcular("coalesce(sum({_sql(columna)}), {cero})")
+    }
+
+    # Solo los valores de una columna.
+    accion valores_de(self, columna: text) -> [any] {
+        fijo filas = self._consultar(_sql(_existente(self._tabla, columna)) + " AS v", self._limite)
+        dar map(filas, \f => _de_sql(_tipo(self._tabla, columna), f.v))
+    }
+
+    # Cuántos hay de cada valor, del más repetido al menos: [{ valor, veces }, ...]
+    accion contar_por(self, columna: text) -> [any] {
+        fijo c = _sql(_existente(self._tabla, columna))
+        fijo [donde_sql, datos] = self._donde()
+        fijo filas = self._tabla.base.consultar("SELECT {c} AS valor, count(*) AS veces FROM {_sql(self._tabla.nombre)}{donde_sql} GROUP BY {c} ORDER BY veces DESC, valor", datos)
+        dar map(filas, \f => { valor: _de_sql(_tipo(self._tabla, columna), f.valor), veces: f.veces })
+    }
+
+    # Cambia esas columnas en todos los que cumplan. Da cuántos eran.
+    accion actualizar(self, cambios: map) -> int {
+        si len(cambios) == 0 => dar 0
+        fijo t = self._tabla
+        bucle nombre en claves(cambios) {
+            si nombre == "id" => fallar("El id de un registro no se puede cambiar")
+        }
+        fijo partes = join(map(claves(cambios), \n => "{_sql(_existente(t, n))} = ?"), ", ")
+        fijo nuevos = map(claves(cambios), \n => _a_sql(t, n, _revisar(t, n, cambios[n])))
+        fijo [donde_sql, datos] = self._elegidos()
+        dar _con_errores(t, \() => t.base.ejecutar("UPDATE {_sql(t.nombre)} SET {partes}{donde_sql}", [...nuevos, ...datos]))
+    }
+
+    # Borra todos los que cumplan. Da cuántos eran.
+    accion borrar(self) -> int {
+        fijo [donde_sql, datos] = self._elegidos()
+        dar self._tabla.base.ejecutar("DELETE FROM {_sql(self._tabla.nombre)}{donde_sql}", datos)
+    }
+
+    # ---- Internas ----
+
+    accion _con(self, filtros: [any]) -> Consulta => Consulta {
+        _tabla: self._tabla, _filtros: filtros, _orden: self._orden, _limite: self._limite, _saltar: self._saltar
+    }
+
+    accion _donde(self) {
+        si len(self._filtros) == 0 => dar ["", []]
+        dar [" WHERE " + join(map(self._filtros, \f => f.sql), " AND "), _unir(map(self._filtros, \f => f.datos))]
+    }
+
+    accion _cola(self, limite: int) -> text {
+        # El id al final hace que el orden sea siempre el mismo entre una página y otra.
+        fijo orden = " ORDER BY " + join([...self._orden, "id"], ", ")
+        fijo sin_tope = limite < 0 && self._saltar == 0
+        dar orden + si sin_tope { "" } sino { " LIMIT {limite} OFFSET {self._saltar}" }
+    }
+
+    # Los que se cambian o borran. Con límite hay que elegirlos antes.
+    accion _elegidos(self) {
+        fijo [donde_sql, datos] = self._donde()
+        si self._limite < 0 && self._saltar == 0 => dar [donde_sql, datos]
+        dar [" WHERE id IN (SELECT id FROM {_sql(self._tabla.nombre)}{donde_sql}{self._cola(self._limite)})", datos]
+    }
+
+    accion _consultar(self, que: text, limite: int) -> [any] {
+        fijo [donde_sql, datos] = self._donde()
+        dar self._tabla.base.consultar("SELECT {que} FROM {_sql(self._tabla.nombre)}{donde_sql}{self._cola(limite)}", datos)
+    }
+
+    accion _filas(self, limite: int) -> [any] {
+        fijo t = self._tabla
+        # primero() y existe() no deben traer más de lo que el límite deja.
+        fijo tope = si self._limite >= 0 && self._limite < limite { self._limite } sino { limite }
+        fijo filas = self._consultar(join(["id", ...map(claves(t.columnas), _sql)], ", "), tope)
+        bucle f en filas {
+            bucle nombre, c en t.columnas { f[nombre] = _de_sql(c.tipo, f[nombre]) }
+        }
+        dar filas
+    }
+
+    accion _calcular(self, formula: text) {
+        fijo [donde_sql, datos] = self._elegidos()
+        dar self._tabla.base.consultar("SELECT {formula} AS r FROM {_sql(self._tabla.nombre)}{donde_sql}", datos)[0].r
+    }
+}
+
+# ---------- Migraciones ----------
+
+# Lo que puede hacer un paso de bd.migrar(). Todos los cambios conservan los datos, menos los
+# de lo que se pide quitar.
+estructura Cambios {
+    base: Base
+
+    accion existe(self, tabla: text) -> bool => contains(self.base.tablas(), tabla)
+    accion consultar(self, sql: text, valores_sql: [any] = []) -> [any] => self.base.consultar(sql, valores_sql)
+    accion ejecutar(self, sql: text, valores_sql: [any] = []) -> int => self.base.ejecutar(sql, valores_sql)
+
+    accion renombrar_tabla(self, antes: text, despues: text) {
+        si !self.existe(antes) => dar nulo
+        si !_es_nombre(despues) => fallar("'{despues}' no sirve como nombre de tabla")
+        self.ejecutar("ALTER TABLE {_sql(antes)} RENAME TO {_sql(despues)}")
+    }
+
+    accion quitar_tabla(self, tabla: text) { self.ejecutar("DROP TABLE IF EXISTS {_sql(tabla)}") }
+
+    accion renombrar_columna(self, tabla: text, antes: text, despues: text) {
+        si !self._hay(tabla, antes) => dar nulo
+        si !_es_nombre(despues) => fallar("'{despues}' no sirve como nombre de columna")
+        self.ejecutar("ALTER TABLE {_sql(tabla)} RENAME COLUMN {_sql(antes)} TO {_sql(despues)}")
+    }
+
+    # Con la misma descripción que en bd.tabla(). Solo hace falta para llenarla en el mismo
+    # paso: las columnas nuevas se agregan solas.
+    accion agregar_columna(self, tabla: text, columna: text, descripcion: any) {
+        si !self.existe(tabla) || self._hay(tabla, columna) => dar nulo
+        _agregar(self.base, tabla, _leer_columna(columna, descripcion))
+    }
+
+    accion quitar_columna(self, tabla: text, columna: text) {
+        si !self._hay(tabla, columna) => dar nulo
+        _rehacer(self.base, tabla, filter(_columnas_reales(self.base, tabla), \c => c.nombre != columna))
+    }
+
+    # Cambia el tipo o las condiciones de una columna. 'convertir' recibe cada valor anterior,
+    # salvo los nulos, y da el nuevo; sin ella se conserva lo que haya:
+    #   m.cambiar_columna("clientes", "edad", "int?", \v => int(v) ?? nulo)
+    accion cambiar_columna(self, tabla: text, columna: text, descripcion: any, convertir: any = nulo) {
+        si !self._hay(tabla, columna) => dar nulo
+        fijo nueva = _leer_columna(columna, descripcion)
+        fijo provisional = "_nueva_" + columna
+        # Se llena una columna aparte y al final se cambian los nombres.
+        fijo con_nulos = { ...nueva, nombre: provisional, nulo: verdadero }
+        _agregar(self.base, tabla, con_nulos)
+        bucle fila en self.consultar("SELECT id, {_sql(columna)} AS v FROM {_sql(tabla)}") {
+            dato valor = si convertir == nulo || fila.v == nulo { _de_sql(nueva.tipo, fila.v) } sino { convertir(fila.v) }
+            si valor == nulo && nueva.nulo => seguir
+            si valor == nulo { valor = nueva.defecto }
+            fijo listo = _revisar_valor(nueva, valor) ?? fallar("el registro {fila.id} tiene '{fila.v}' en '{columna}', que no sirve como {nueva.tipo}. Indica cómo convertirlo")
+            self.ejecutar("UPDATE {_sql(tabla)} SET {_sql(provisional)} = ? WHERE id = ?", [_guardable(nueva, listo), fila.id])
+        }
+        fijo finales = map(_columnas_reales(self.base, tabla), \c =>
+                si c.nombre == provisional { { ...c, exigida: !nueva.nulo } } sino { c })
+        _rehacer(self.base, tabla, filter(finales, \c => c.nombre != columna))
+        self.ejecutar("ALTER TABLE {_sql(tabla)} RENAME COLUMN {_sql(provisional)} TO {_sql(columna)}")
+    }
+
+    accion _hay(self, tabla: text, columna: text) -> bool =>
+        len(filter(_columnas_reales(self.base, tabla), \c => c.nombre == columna)) > 0
+}
+
+# ---------- Descripción de las columnas ----------
+
+# Marca los argumentos que no se dieron. Un nulo sí es un valor que se puede buscar, y un texto
+# también: nada de lo que escriba una persona puede ser esta marca.
+estructura _Falta {}
+fijo _FALTA = _Falta {}
+
+accion _no_dado(valor: any) -> bool => type_of(valor) == "_Falta"
+
+fijo _TIPOS_SQL = { text: "TEXT", int: "INTEGER", float: "REAL", bool: "INTEGER", decimal: "TEXT", fecha: "TEXT", json: "TEXT" }
+
+# De "text? unico = Ana" a { nombre, tipo, nulo, unico, indice, defecto }.
+accion _leer_columna(nombre: text, descripcion: any) -> map {
+    si !_es_nombre(nombre) => fallar("'{nombre}' no sirve como nombre de columna: usa letras, números y _")
+    si lower(nombre) == "id" => fallar("La columna 'id' ya existe en todas las tablas")
+    fijo c = { nombre: nombre, tipo: "", nulo: falso, unico: falso, indice: falso, defecto: nulo }
+    si type_of(descripcion) != "text" => fallar("La descripción de '{nombre}' es un texto como \"text\" o \"int = 0\"")
+    fijo igual = posicion(descripcion, "=")
+    fijo condiciones = si igual < 0 { descripcion } sino { cortar(descripcion, 0, igual) }
+    bucle i, palabra en filter(split(replace(condiciones, "?", " ? "), " "), \p => p != "") {
+        segun palabra {
+            "?" => c.nulo = verdadero
+            "unico" | "único" => c.unico = verdadero
+            "indice" | "índice" => c.indice = verdadero
+            _ => {
+                si i > 0 || !contains(_TIPOS_SQL, palabra) {
+                    fallar("No se entiende '{palabra}' en la columna '{nombre}'. Los tipos son {join(claves(_TIPOS_SQL), ", ")}")
+                }
+                c.tipo = palabra
+            }
+        }
+    }
+    si c.tipo == "" => fallar("Falta el tipo de la columna '{nombre}'")
+    si igual >= 0 {
+        fijo escrito = trim(cortar(descripcion, igual + 1))
+        c.defecto = _revisar_valor(c, _leer_defecto(c.tipo, escrito)) ?? fallar("'{escrito}' no sirve como valor de '{nombre}', que es {c.tipo}")
+    }
+    dar c
+}
+
+accion _leer_defecto(tipo: text, escrito: text) => segun tipo {
+    "int" => int(escrito)
+    "float" => float(escrito)
+    "decimal" => decimal(escrito)
+    "bool" => segun escrito { "verdadero" | "true" => verdadero, "falso" | "false" => falso, _ => fallar("no es bool") }
+    "json" => json.parse(escrito)
+    # Las comillas son opcionales: text = '' es un texto vacío.
+    _ => si len(escrito) >= 2 && starts_with(escrito, "'") && ends_with(escrito, "'") { cortar(escrito, 1, -1) } sino { escrito }
+}
+
+accion _es_nombre(s: text) -> bool {
+    si s == "" || len(s) > 64 || (s[0] >= "0" && s[0] <= "9") => dar falso
+    bucle c en lower(s) {
+        si codigo(c) < 128 && !contains("abcdefghijklmnopqrstuvwxyz0123456789_", c) => dar falso
+    }
+    dar !starts_with(lower(s), "sqlite_")
+}
+
+accion _sql(nombre: text) -> text => "\"" + replace(nombre, "\"", "\"\"") + "\""
+
+# SQLite tomaría un nombre desconocido entre comillas como un texto, y la búsqueda no
+# encontraría nada sin avisar. Por eso se comprueba antes.
+accion _existente(t: Tabla, columna: text) -> text {
+    si columna == "id" || contains(t.columnas, columna) => dar columna
+    dar fallar("La tabla '{t.nombre}' no tiene la columna '{columna}'. Tiene: id, {join(claves(t.columnas), ", ")}")
+}
+
+accion _tipo(t: Tabla, columna: text) -> text => si _existente(t, columna) == "id" { "int" } sino { t.columnas[columna].tipo }
+
+# ---------- Condiciones ----------
+
+fijo _COMPARACIONES = ["=", "!=", "<", "<=", ">", ">=", "contiene", "empieza", "termina", "en", "no en", "entre"]
+
+# Un decimal se guarda como texto para no perder cifras, pero se compara como número.
+accion _valor_sql(t: Tabla, columna: text) -> text =>
+    si _tipo(t, columna) == "decimal" { "CAST({_sql(columna)} AS REAL)" } sino { _sql(columna) }
+
+accion _condicion(t: Tabla, columna: text, comparacion: any, valor: any) -> map {
+    si !contains(_COMPARACIONES, comparacion) => fallar("Comparación desconocida '{comparacion}'. Hay: {join(_COMPARACIONES, ", ")}")
+    fijo lado = _valor_sql(t, columna)
+    fijo hueco = si _tipo(t, columna) == "decimal" { "CAST(? AS REAL)" } sino { "?" }
+    fijo dato_sql = \v => _a_sql(t, columna, _revisar(t, columna, v))
+    si valor == nulo {
+        si comparacion == "=" => dar { sql: "{lado} IS NULL", datos: [] }
+        si comparacion == "!=" => dar { sql: "{lado} IS NOT NULL", datos: [] }
+        fallar("Con nulo solo se puede usar = y !=")
+    }
+    si contains(["contiene", "empieza", "termina"], comparacion) {
+        # Un % o un _ de la persona son letras, no comodines.
+        fijo limpio = replace(text(valor), "~", "~~") |> replace("%", "~%") |> replace("_", "~_")
+        fijo patron = (si comparacion == "empieza" { "" } sino { "%" }) + limpio + si comparacion == "termina" { "" } sino { "%" }
+        dar { sql: "{_sql(columna)} LIKE ? ESCAPE '~'", datos: [patron] }
+    }
+    si comparacion == "en" || comparacion == "no en" {
+        si type_of(valor) != "list" => fallar("'{comparacion}' necesita una lista")
+        si len(valor) == 0 => dar { sql: si comparacion == "en" { "0" } sino { "1" }, datos: [] }
+        fijo no = si comparacion == "en" { "" } sino { "NOT " }
+        dar { sql: "{lado} {no}IN ({join(map(valor, \_v => hueco), ", ")})", datos: map(valor, dato_sql) }
+    }
+    si comparacion == "entre" {
+        si type_of(valor) != "list" || len(valor) != 2 => fallar("'entre' necesita una lista con dos valores")
+        dar { sql: "{lado} BETWEEN {hueco} AND {hueco}", datos: map(valor, dato_sql) }
+    }
+    # Quien busca los distintos de algo también espera los vacíos.
+    si comparacion == "!=" => dar { sql: "{lado} IS NOT {hueco}", datos: [dato_sql(valor)] }
+    dar { sql: "{lado} {comparacion} {hueco}", datos: [dato_sql(valor)] }
+}
+
+accion _unir(listas: [any]) -> [any] => reducir(listas, [], \a, b => [...a, ...b])
+
+# ---------- Valores ----------
+
+accion _campos(registro: any) -> map => segun type_of(registro) {
+    "map" => registro
+    "text" | "int" | "float" | "bool" | "list" | "void" | "act" => fallar("Se esperaba un mapa o una estructura, no '{type_of(registro)}'")
+    _ => { ...registro }
+}
+
+accion _dar_forma(t: Tabla, fila: map) {
+    si t.forma == nulo => dar fila
+    fijo forma = t.forma
+    dar forma(fila)
+}
+
+# Todas las columnas con su valor, ya revisado.
+accion _fila_completa(t: Tabla, datos: any) -> map {
+    fijo campos = _campos(datos)
+    bucle nombre en claves(campos) { _existente(t, nombre) }
+    fijo fila = {}
+    bucle nombre, c en t.columnas {
+        fila[nombre] = _revisar(t, nombre, si contains(campos, nombre) { campos[nombre] } sino { c.defecto })
+    }
+    dar fila
+}
+
+accion _revisar(t: Tabla, columna: text, valor: any) {
+    si columna == "id" => dar si type_of(valor) == "int" { valor } sino { fallar("El id es un número entero, no '{valor}'") }
+    fijo c = t.columnas[_existente(t, columna)]
+    si valor == nulo && !c.nulo => fallar("Falta '{columna}' en '{t.nombre}'")
+    si valor == nulo => dar nulo
+    dar _revisar_valor(c, valor) ?? fallar("'{columna}' de '{t.nombre}' es {c.tipo} y no puede guardar '{valor}'")
+}
+
+# El valor como lo ve el programa. Falla si no es del tipo de la columna.
+accion _revisar_valor(c: map, valor: any) {
+    si valor == nulo => dar nulo
+    fijo tipo = type_of(valor)
+    dar segun c.tipo {
+        "text" => si tipo == "text" { valor } sino { _nombre_de_opcion(valor) }
+        "int" => si tipo == "int" { valor } sino { fallar("no es int") }
+        "float" => si tipo == "int" || tipo == "float" { float(valor) } sino { fallar("no es float") }
+        "bool" => si tipo == "bool" { valor } sino { fallar("no es bool") }
+        "decimal" => decimal(valor)
+        "fecha" => time.format(time.parse(valor), "YYYY-MM-DD")
+        # Va y vuelve para guardar una copia y no la misma lista.
+        _ => json.parse(json.stringify(valor))
+    }
+}
+
+# Una opción sin datos, como Estado.Activo, se guarda con su nombre.
+accion _nombre_de_opcion(valor: any) -> text {
+    fijo escrito = json.stringify(valor)
+    si !starts_with(escrito, "\"") => fallar("no es text")
+    dar json.parse(escrito)
+}
+
+accion _a_sql(t: Tabla, columna: text, valor: any) =>
+    si columna == "id" { valor } sino { _guardable(t.columnas[columna], valor) }
+
+accion _guardable(c: map, valor: any) {
+    si valor == nulo => dar nulo
+    dar segun c.tipo {
+        "decimal" => text(valor)
+        "json" => json.stringify(valor)
+        _ => valor
+    }
+}
+
+accion _de_sql(tipo: text, valor: any) {
+    si valor == nulo => dar nulo
+    dar segun tipo {
+        "bool" => valor != 0
+        "decimal" => decimal(valor)
+        "json" => json.parse(valor)
+        "float" => float(valor)
+        _ => valor
+    }
+}
+
+accion _con_errores(t: Tabla, tarea: any) {
+    fijo intento = intentar(tarea)
+    si intento.ok => dar intento.valor
+    fijo marca = "UNIQUE constraint failed: {t.nombre}."
+    si starts_with(intento.error, marca) => fallar("Ya hay un registro en '{t.nombre}' con ese '{replace(cortar(intento.error, len(marca)), ", {t.nombre}.", "' y '")}'")
+    dar fallar(intento.error)
+}
+
+# ---------- Crear y cambiar tablas ----------
+
+accion _literal(c: map) -> text {
+    fijo valor = _guardable(c, c.defecto)
+    dar segun type_of(valor) {
+        "text" => "'" + replace(valor, "'", "''") + "'"
+        "bool" => si valor { "1" } sino { "0" }
+        _ => text(valor)
+    }
+}
+
+accion _definicion(c: map) -> text =>
+    "{_sql(c.nombre)} {_TIPOS_SQL[c.tipo]}{si c.nulo { "" } sino { " NOT NULL" }}{si c.defecto == nulo { "" } sino { " DEFAULT " + _literal(c) }}"
+
+accion _indice(tabla: text, c: map) -> text => "{tabla}_{c.nombre}_{si c.unico { "unico" } sino { "indice" }}"
+
+accion _crear_indice(tabla: text, c: map) -> text =>
+    "CREATE {si c.unico { "UNIQUE " } sino { "" }}INDEX {_sql(_indice(tabla, c))} ON {_sql(tabla)} ({_sql(c.nombre)})"
+
+# Las columnas que hay de verdad en el archivo, sin el id.
+accion _columnas_reales(b: Base, tabla: text) -> [any] =>
+    filter(b.consultar("SELECT * FROM pragma_table_info(?)", [tabla]), \c => c.name != "id")
+    |> map(\c => { nombre: c.name, tipo_sql: c["type"], exigida: c["notnull"] != 0, defecto_sql: c.dflt_value })
+
+accion _agregar(b: Base, tabla: text, c: map) {
+    fijo vacia = len(b.consultar("SELECT 1 FROM {_sql(tabla)} LIMIT 1")) == 0
+    si !c.nulo && c.defecto == nulo {
+        si !vacia {
+            fallar("'{c.nombre}' es una columna nueva y '{tabla}' ya tiene registros: di cuánto vale en ellos con \"{c.tipo} = valor\", o deja que falte con \"{c.tipo}?\"")
+        }
+        fijo nuevas = [..._columnas_reales(b, tabla), { nombre: c.nombre, tipo_sql: _TIPOS_SQL[c.tipo], exigida: verdadero, defecto_sql: nulo, nueva: verdadero }]
+        dar _rehacer(b, tabla, nuevas)
+    }
+    b.ejecutar("ALTER TABLE {_sql(tabla)} ADD COLUMN {_definicion(c)}")
+}
+
+# SQLite no sabe cambiar una columna: se hace una tabla nueva, se copian los datos y se deja
+# con el nombre de la anterior, junto con sus índices, lo que no se puede repetir y su cuenta
+# de id.
+accion _rehacer(b: Base, tabla: text, columnas: [any]) {
+    _exigir_simple(b, tabla)
+    fijo provisional = "_nueva_" + tabla
+    fijo partes = map(columnas, \c =>
+            "{_sql(c.nombre)} {c.tipo_sql}{si c.exigida { " NOT NULL" } sino { "" }}{_defecto(c.defecto_sql)}")
+    fijo copiadas = join(["id", ...map(filter(columnas, \c => !(c["nueva"] ?? falso)), \c => _sql(c.nombre))], ", ")
+    fijo adjuntos = b.consultar("SELECT name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND tbl_name = ? AND sql IS NOT NULL", [tabla])
+    fijo unicas = _unicas(b, tabla)
+    fijo cuenta = b.consultar("SELECT seq FROM sqlite_sequence WHERE name = ?", [tabla])[0].seq ?? 0
+    b.ejecutar("CREATE TABLE {_sql(provisional)} ({join(["id INTEGER PRIMARY KEY AUTOINCREMENT", ...partes], ", ")})")
+    b.ejecutar("INSERT INTO {_sql(provisional)} ({copiadas}) SELECT {copiadas} FROM {_sql(tabla)}")
+    fijo quedan = map(columnas, \c => c.nombre)
+    fijo de_quitadas = filter(_columnas_reales(b, tabla), \c => !contains(quedan, c.nombre))
+    b.ejecutar("DROP TABLE {_sql(tabla)}")
+    b.ejecutar("ALTER TABLE {_sql(provisional)} RENAME TO {_sql(tabla)}")
+    b.ejecutar("DELETE FROM sqlite_sequence WHERE name = ?", [tabla])
+    b.ejecutar("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", [tabla, cuenta])
+    bucle a en adjuntos {
+        # El índice de una columna que ya no está se va con ella.
+        si len(filter(de_quitadas, \c => contains(a.sql, _sql(c.nombre)))) == 0 { b.ejecutar(a.sql) }
+    }
+    bucle u en unicas {
+        si len(filter(u, \n => n != "id" && !contains(quedan, n))) == 0 {
+            # Con otro final que los de _indice(), que se quitan si la descripción no los pide.
+            fijo nombre = "{tabla}_{join(u, "_")}_conservado"
+            b.ejecutar("CREATE UNIQUE INDEX {_sql(nombre)} ON {_sql(tabla)} ({join(map(u, _sql), ", ")})")
+        }
+    }
+}
+
+# Un cálculo necesita paréntesis, y una palabra suelta no los admite.
+accion _defecto(escrito: any) -> text {
+    si escrito == nulo => dar ""
+    si regex.is_match("^(?:\\w+|\"[^\"]*\")$", escrito) => dar " DEFAULT {escrito}"
+    dar " DEFAULT ({escrito})"
+}
+
+# Las columnas de cada UNIQUE escrito al crear la tabla, que no tiene un índice que copiar.
+accion _unicas(b: Base, tabla: text) -> [any] =>
+    b.consultar("SELECT name FROM pragma_index_list(?) WHERE origin IN ('u', 'pk')", [tabla])
+    |> map(\i => map(b.consultar("SELECT name FROM pragma_index_info(?) ORDER BY seqno", [i.name]), \c => c.name))
+    |> filter(\u => u != ["id"])
+
+# Lo que se perdería en la tabla nueva. Son palabras que no pueden ser nombres sin comillas.
+fijo _REGLAS = { "CHECK": "CHECK", "REFERENCES": "REFERENCES", "FOREIGN": "FOREIGN KEY", "COLLATE": "COLLATE", "AS": "GENERATED", "ON": "ON CONFLICT" }
+
+accion _exigir_simple(b: Base, tabla: text) {
+    fijo original = b.consultar("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", [tabla])[0].sql
+    # Sin los textos, los nombres entre comillas ni los comentarios.
+    fijo solo_sql = regex.replace("(?s)'[^']*'|\"[^\"]*\"|`[^`]*`|\\[[^\\]]*\\]|--[^\n]*|/\\*.*?\\*/", " ", original)
+    fijo palabras = regex.find_all("\\w+", upper(solo_sql))
+    fijo halladas = map(filter(claves(_REGLAS), \r => contains(palabras, r)), \r => _REGLAS[r])
+    # Este va después del último paréntesis; adentro puede ser el nombre de una columna.
+    si contains(reverse(split(upper(solo_sql), ")"))[0], "STRICT") { push(halladas, "STRICT") }
+    si len(halladas) == 0 => dar nulo
+    fallar("La tabla '{tabla}' tiene reglas que se perderían al cambiarla: {join(halladas, ", ")}. "
+            + "Describe sus columnas obligatorias tal como están, o haz el cambio con tu propio SQL: m.ejecutar() dentro de bd.migrar()")
+}
+
+# Deja la tabla como dice su descripción, sin perder nada de lo guardado.
+accion _preparar(t: Tabla) {
+    si _al_dia(t) => dar nulo
+    t.base.transaccion(\ {
+        fijo b = t.base
+        fijo descritas = valores(t.columnas)
+        si !contains(b.tablas(), t.nombre) {
+            fijo partes = ["id INTEGER PRIMARY KEY AUTOINCREMENT", ...map(descritas, _definicion)]
+            b.ejecutar("CREATE TABLE {_sql(t.nombre)} ({join(partes, ", ")})")
+        } sino {
+            bucle c en descritas {
+                fijo reales = _columnas_reales(b, t.nombre)
+                fijo real = filter(reales, \r => r.nombre == c.nombre)[0] ?? nulo
+                si real == nulo {
+                    _agregar(b, t.nombre, c)
+                } sino {
+                    si upper(real.tipo_sql) != _TIPOS_SQL[c.tipo] {
+                        fallar("La columna '{c.nombre}' de '{t.nombre}' está guardada como {real.tipo_sql} y ahora es {c.tipo}. Conviértela con bd.migrar() y m.cambiar_columna()")
+                    }
+                    si real.exigida == c.nulo { _cambiar_exigida(b, t.nombre, c, reales) }
+                }
+            }
+            # Las que ya no se describen se conservan, pero no pueden exigir un valor que el
+            # programa no conoce.
+            fijo reales = _columnas_reales(b, t.nombre)
+            si len(filter(reales, \r => _estorba(t, r))) > 0 {
+                _rehacer(b, t.nombre, map(reales, \r => si _estorba(t, r) { { ...r, exigida: falso } } sino { r }))
+            }
+        }
+        _preparar_indices(t)
+    })
+}
+
+accion _estorba(t: Tabla, real: map) -> bool =>
+    real.exigida && real.defecto_sql == nulo && !contains(t.columnas, real.nombre)
+
+accion _cambiar_exigida(b: Base, tabla: text, c: map, reales: [any]) {
+    si !c.nulo {
+        si c.defecto != nulo {
+            b.ejecutar("UPDATE {_sql(tabla)} SET {_sql(c.nombre)} = ? WHERE {_sql(c.nombre)} IS NULL", [_guardable(c, c.defecto)])
+        }
+        fijo vacios = b.consultar("SELECT count(*) AS n FROM {_sql(tabla)} WHERE {_sql(c.nombre)} IS NULL")[0].n
+        si vacios > 0 => fallar("'{c.nombre}' ya no puede faltar, pero {vacios} registro(s) de '{tabla}' no la tienen. Agrega \"= valor\" para completarlos")
+    }
+    _rehacer(b, tabla, map(reales, \r => si r.nombre == c.nombre { { ...r, exigida: !c.nulo } } sino { r }))
+}
+
+accion _indices_reales(t: Tabla) -> [text] =>
+    map(t.base.consultar("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL", [t.nombre]), \i => i.name)
+
+accion _indices_descritos(t: Tabla) -> [text] =>
+    map(filter(valores(t.columnas), \c => c.unico || c.indice), \c => _indice(t.nombre, c))
+
+accion _preparar_indices(t: Tabla) {
+    fijo hay = _indices_reales(t)
+    fijo debe = _indices_descritos(t)
+    # Solo los que crea este módulo: los hechos a mano se respetan.
+    bucle c en valores(t.columnas) {
+        bucle final en ["unico", "indice"] {
+            fijo nombre = "{t.nombre}_{c.nombre}_{final}"
+            si contains(hay, nombre) && !contains(debe, nombre) { t.base.ejecutar("DROP INDEX {_sql(nombre)}") }
+        }
+        si (c.unico || c.indice) && !contains(hay, _indice(t.nombre, c)) {
+            fijo intento = intentar(\() => t.base.ejecutar(_crear_indice(t.nombre, c)))
+            si !intento.ok => fallar(si starts_with(intento.error, "UNIQUE") { "'{c.nombre}' no puede ser único: hay valores repetidos en '{t.nombre}'" } sino { intento.error })
+        }
+    }
+}
+
+# Mirar es rápido y no bloquea a los demás; cambiar solo hace falta de vez en cuando.
+accion _al_dia(t: Tabla) -> bool {
+    fijo reales = {}
+    bucle r en _columnas_reales(t.base, t.nombre) { reales[r.nombre] = r }
+    si len(reales) == 0 || len(filter(valores(reales), \r => _estorba(t, r))) > 0 => dar falso
+    bucle c en valores(t.columnas) {
+        fijo r = reales[c.nombre] ?? nulo
+        si r == nulo || upper(r.tipo_sql) != _TIPOS_SQL[c.tipo] || r.exigida == c.nulo => dar falso
+    }
+    fijo hay = _indices_reales(t)
+    fijo debe = _indices_descritos(t)
+    bucle nombre en debe {
+        si !contains(hay, nombre) => dar falso
+    }
+    bucle c en valores(t.columnas) {
+        bucle final en ["unico", "indice"] {
+            fijo nombre = "{t.nombre}_{c.nombre}_{final}"
+            si contains(hay, nombre) && !contains(debe, nombre) => dar falso
+        }
+    }
+    dar verdadero
+}

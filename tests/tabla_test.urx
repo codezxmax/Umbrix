@@ -1,0 +1,229 @@
+# std/tabla: guardar, buscar, transacciones y migraciones sobre SQLite.
+usar "std/test"
+usar "std/tabla"
+usar "std/decimal"
+
+fijo ARCHIVO = "tests/.tabla_test.sqlite"
+fijo COPIA = "tests/.tabla_copia.sqlite"
+accion borrar_archivos() {
+    bucle a en [ARCHIVO, COPIA] {
+        si fs.exists(a) { fs.remove(a) }
+    }
+}
+accion error_de(tarea) -> text => intentar(tarea).error
+borrar_archivos()
+
+# ---------- Crear y leer ----------
+fijo bd = base_datos(ARCHIVO)
+fijo COLUMNAS = {
+    nombre: "text",
+    correo: "text unico",
+    edad: "int?",
+    saldo: "decimal = 0",
+    nota: "float = 1",
+    activo: "bool = verdadero",
+    nacimiento: "fecha?",
+    etiquetas: "json = []"
+}
+fijo clientes = bd.tabla("clientes", COLUMNAS)
+fijo ana = clientes.crear({ nombre: "Ana", correo: "ana@x.cl", edad: 30, nacimiento: "5/3/1996", etiquetas: ["vip", { a: 1 }] })
+test_igual("crear da el registro completo", [ana.id, ana.saldo, ana.activo, ana.nacimiento, ana.nota], [1, decimal(0), verdadero, "1996-03-05", 1.0])
+test_igual("lo guardado vuelve igual", clientes.buscar(1), ana)
+test_igual("los tipos se conservan", map(["saldo", "activo", "etiquetas", "nota"], \c => type_of(clientes.buscar(1)[c])), ["Decimal", "bool", "list", "float"])
+test_igual("buscar lo que no existe da nulo", clientes.buscar(99), nulo)
+
+fijo raro = "O'Brien \"Ñandú\"; DROP TABLE clientes; -- 100%"
+clientes.crear_varios([
+    { nombre: raro, correo: "raro@x.cl", edad: 17, saldo: decimal("1234567890123456789.01") },
+    { nombre: "Leo", correo: "leo@x.cl", saldo: "9.50", activo: falso },
+    { nombre: "ana maría", correo: "am@x.cl", edad: 45, saldo: decimal("10.00") }
+])
+test_igual("los textos raros se guardan tal cual", clientes.donde("nombre", raro).primero().correo, "raro@x.cl")
+test_igual("un decimal no pierde cifras", text(clientes.buscar(2).saldo), "1234567890123456789.01")
+
+# ---------- Buscar ----------
+fijo nombres = \consulta => map(consulta.todos(), \c => c.nombre)
+test_igual("igual", nombres(clientes.donde("edad", 30)), ["Ana"])
+test_igual("mayor o igual", nombres(clientes.donde("edad", ">=", 30).orden("edad", verdadero)), ["ana maría", "Ana"])
+test_igual("contiene no distingue mayúsculas", nombres(clientes.donde("nombre", "contiene", "ANA")), ["Ana", "ana maría"])
+test_igual("un % es una letra más", clientes.donde("nombre", "contiene", "%").contar(), 1)
+test_igual("empieza y termina", [clientes.donde("correo", "empieza", "a").contar(), clientes.donde("correo", "termina", "x.cl").contar()], [2, 4])
+test_igual("nulo", [nombres(clientes.donde("edad", nulo)), clientes.donde("edad", "!=", nulo).contar()], [["Leo"], 3])
+test_igual("distinto incluye los vacíos", clientes.donde("edad", "!=", 30).contar(), 3)
+test_igual("en y no en", [clientes.donde("id", "en", [1, 3, 9]).contar(), clientes.donde("edad", "en", []).contar(), clientes.donde("id", "no en", [1]).contar()], [2, 0, 3])
+test_igual("entre", nombres(clientes.donde("edad", "entre", [17, 30]).orden("edad")), [raro, "Ana"])
+test_igual("los decimales se comparan como números", nombres(clientes.donde("saldo", ">", decimal("9.5")).orden("saldo")), ["ana maría", raro])
+test_igual("9.50 es 9.5", clientes.donde("saldo", decimal("9.5")).contar(), 1)
+test_igual("varias condiciones", nombres(clientes.donde({ activo: verdadero }).donde("edad", "<", 40).orden("nombre")), ["Ana", raro])
+test_igual("alguna de varias", nombres(clientes.donde_alguno([["edad", 45], ["correo", "contiene", "leo"]]).orden("id")), ["Leo", "ana maría"])
+test_igual("orden sin distinguir mayúsculas", nombres(clientes.donde("id", "!=", 2).orden("nombre")), ["Ana", "ana maría", "Leo"])
+fijo todas = clientes.orden("id")
+test_igual("páginas", [nombres(todas.pagina(2, 3)), nombres(todas.limite(1)), nombres(todas.saltar(3)), len(todas.todos())], [["ana maría"], ["Ana"], ["ana maría"], 4])
+test_igual("primero de una página vacía", todas.limite(0).primero(), nulo)
+test_igual("sumar", [text(clientes.consulta().sumar("saldo")), clientes.consulta().sumar("edad"), clientes.donde("id", 99).sumar("edad")], ["1234567890123456808.51", 92, 0])
+test_igual("contar_por", clientes.consulta().contar_por("activo"), [{ valor: verdadero, veces: 3 }, { valor: falso, veces: 1 }])
+test_igual("valores_de", clientes.orden("id").valores_de("correo")[2], "leo@x.cl")
+test_igual("existe", [clientes.donde("edad", 45).existe(), clientes.donde("edad", 46).existe()], [verdadero, falso])
+
+# ---------- Cambiar ----------
+ana.edad = 31
+ana.etiquetas = []
+test_igual("guardar actualiza", [clientes.guardar(ana).edad, clientes.contar()], [31, 4])
+test_igual("actualizar varios", clientes.donde("edad", nulo).actualizar({ edad: 1, activo: verdadero }), 1)
+test_igual("actualizar con límite", clientes.orden("id").limite(2).actualizar({ nota: 7 }), 2)
+test_igual("solo cambió los elegidos", clientes.donde("nota", 7.0).contar(), 2)
+test_igual("actualizar uno que no existe", clientes.actualizar(99, { edad: 1 }), 0)
+clientes.guardar_por("correo", { correo: "leo@x.cl", nombre: "Leonardo" })
+clientes.guardar_por("correo", { correo: "eva@x.cl", nombre: "Eva" })
+test_igual("guardar_por actualiza o crea", [clientes.buscar(3).nombre, clientes.contar()], ["Leonardo", 5])
+test_igual("borrar", [clientes.borrar(5), clientes.borrar(5), clientes.contar()], [verdadero, falso, 4])
+test_igual("un id no se vuelve a usar", clientes.crear({ nombre: "Z", correo: "z@x.cl" }).id, 6)
+clientes.borrar(6)
+
+# ---------- Errores ----------
+bucle caso en [
+    ["repetido", \() => clientes.crear({ nombre: "Otra", correo: "ana@x.cl" }), "Ya hay un registro en 'clientes' con ese 'correo'"],
+    ["falta", \() => clientes.crear({ correo: "b@x.cl" }), "Falta 'nombre' en 'clientes'"],
+    ["tipo", \() => clientes.crear({ nombre: "B", correo: "b@x.cl", edad: "30" }), "'edad' de 'clientes' es int y no puede guardar '30'"],
+    ["columna", \() => clientes.donde("clave", 1), "La tabla 'clientes' no tiene la columna 'clave'"],
+    ["columna con SQL", \() => clientes.orden("id; DROP TABLE clientes"), "no tiene la columna"],
+    ["comparación con SQL", \() => clientes.donde("id", "= 1 OR 1 =", 1), "Comparación desconocida"],
+    ["nombre de tabla", \() => bd.tabla("a\"b", {}), "no sirve como nombre de tabla"],
+    ["descripción", \() => bd.tabla("x", { a: "numero" }), "No se entiende 'numero'"],
+    ["defecto", \() => bd.tabla("x", { a: "int = hola" }), "'hola' no sirve como valor de 'a'"],
+    ["sin valor", \() => clientes.donde("edad"), "necesita el valor que se busca"],
+    ["id", \() => clientes.actualizar(1, { id: 5 }), "no se puede cambiar"]
+] {
+    test_contiene("error: {caso[0]}", error_de(caso[1]), caso[2])
+}
+test_igual("un error en crear_varios no deja nada", [error_de(\() => clientes.crear_varios([{ nombre: "N", correo: "n@x.cl" }, { nombre: "N", correo: "n@x.cl" }])) != "", clientes.contar()], [verdadero, 4])
+
+# ---------- Transacciones ----------
+fijo intento = intentar(\() => bd.transaccion(\ {
+    clientes.borrar(1)
+    test_igual("adentro se ve el cambio", clientes.buscar(1), nulo)
+    fallar("me arrepentí")
+}))
+test_igual("si falla no cambia nada", [intento.error, clientes.buscar(1).nombre], ["me arrepentí", "Ana"])
+fijo dado = bd.transaccion(\ {
+    clientes.actualizar(1, { edad: 50 })
+    # Una adentro de otra solo deshace lo suyo.
+    intentar(\() => bd.transaccion(\ {
+        clientes.actualizar(1, { edad: 60 })
+        fallar("no")
+    }))
+    dar clientes.buscar(1).edad
+})
+test_igual("da lo que dé la acción", [dado, clientes.buscar(1).edad], [50, 50])
+
+# ---------- Estructuras ----------
+opciones Estado { Activa, Cerrada }
+estructura Tarea {
+    id: int = 0
+    titulo: text
+    estado: Estado = Estado.Activa
+    accion lista(self) -> bool => self.estado == Estado.Cerrada
+}
+fijo tareas = bd.tabla("tareas", { titulo: "text", estado: "text = Activa indice" }, \f => Tarea { id: f.id, titulo: f.titulo, estado: Estado[f.estado] })
+fijo nueva = tareas.crear(Tarea { titulo: "Lavar" })
+nueva.estado = Estado.Cerrada
+tareas.guardar(nueva)
+test_igual("con estructuras", [nueva.id, tareas.buscar(1), tareas.buscar(1).lista()], [1, Tarea { id: 1, titulo: "Lavar", estado: Estado.Cerrada }, verdadero])
+test_igual("se busca por una opción", len(tareas.donde("estado", Estado.Cerrada).todos()), 1)
+
+# ---------- La descripción cambia: los datos quedan ----------
+fijo clientes2 = bd.tabla("clientes", { ...COLUMNAS, edad: "int = 18", telefono: "text?", nivel: "int = 1 ", correo: "text" })
+test_igual("las columnas nuevas se agregan", [clientes2.buscar(3).nivel, clientes2.buscar(3).telefono, clientes2.contar()], [1, nulo, 4])
+clientes2.crear({ nombre: "Otra Ana", correo: "ana@x.cl" })
+test_igual("dejó de ser único", clientes2.donde("correo", "ana@x.cl").contar(), 2)
+test_contiene("no se puede volver a único con repetidos", error_de(\() => bd.tabla("clientes", COLUMNAS)), "hay valores repetidos")
+clientes2.borrar(clientes2.donde("nombre", "Otra Ana").primero().id)
+fijo clientes3 = bd.tabla("clientes", { ...COLUMNAS, nivel: "int = 1", telefono: "text?" })
+test_contiene("y ahora sí", error_de(\() => clientes3.crear({ nombre: "X", correo: "ana@x.cl" })), "con ese 'correo'")
+test_contiene("una columna exigida necesita un valor", error_de(\() => bd.tabla("clientes", { ...COLUMNAS, rut: "text" })), "ya tiene registros")
+clientes3.actualizar(2, { edad: nulo })
+test_contiene("no puede faltar si ya falta en alguno", error_de(\() => bd.tabla("clientes", { ...COLUMNAS, edad: "int" })), "1 registro(s)")
+test_igual("se completa con el valor por defecto", bd.tabla("clientes", { ...COLUMNAS, edad: "int = 5" }).buscar(2).edad, 5)
+test_contiene("otro tipo pide una migración", error_de(\() => bd.tabla("clientes", { ...COLUMNAS, edad: "text" })), "m.cambiar_columna()")
+
+# ---------- Migraciones ----------
+dato veces = 0
+fijo pasos = [
+    ["1 teléfono", \m {
+        veces += 1
+        m.renombrar_columna("clientes", "telefono", "fono")
+        m.ejecutar("UPDATE clientes SET fono = ? WHERE id = 1", ["123"])
+    }],
+    ["2 fono a número", \m { m.cambiar_columna("clientes", "fono", "int?", \v => int(v)) }],
+    ["3 sin nota", \m {
+        m.quitar_columna("clientes", "nota")
+        m.quitar_columna("no_existe", "x")
+    }],
+    ["4 tareas", \m { m.renombrar_tabla("tareas", "pendientes") }]
+]
+fijo antes = clientes3.valores_de("nombre")
+test_igual("se hacen en orden", bd.migrar(pasos), map(pasos, \p => p[0]))
+test_igual("y una sola vez", [bd.migrar(pasos), veces], [[], 1])
+fijo clientes4 = bd.tabla("clientes", { nombre: "text", correo: "text unico", fono: "int?", saldo: "decimal = 0" })
+test_igual("los datos siguen", [clientes4.valores_de("nombre"), clientes4.buscar(1).fono, clientes4.buscar(3).fono], [antes, 123, nulo])
+test_contiene("los índices también", error_de(\() => clientes4.crear({ nombre: "X", correo: "ana@x.cl" })), "con ese 'correo'")
+test_igual("y la cuenta de los id", clientes4.crear({ nombre: "Y", correo: "y@x.cl" }).id > 6, verdadero)
+test_igual("la columna quitada no está", filter(bd.consultar("SELECT name FROM pragma_table_info('clientes')"), \c => c.name == "nota"), [])
+test_igual("tablas", bd.tablas(), ["clientes", "pendientes"])
+fijo mala = error_de(\() => bd.migrar([...pasos, ["5 mala", \m {
+    m.quitar_tabla("clientes")
+    m.ejecutar("SELECT * FROM nada")
+}]]))
+test_contiene("una migración que falla lo explica", mala, "La migración '5 mala' falló y no cambió nada")
+test_igual("y no cambia nada", clientes4.contar(), 5)
+test_contiene("un valor que no se puede convertir", error_de(\() => bd.migrar([["6", \m { m.cambiar_columna("clientes", "nombre", "int") }]])), "que no sirve como int")
+
+bd.respaldar(COPIA)
+fijo copia = base_datos(COPIA)
+test_igual("respaldar copia todo", copia.tabla("clientes", { nombre: "text" }).contar(), 5)
+fs.remove(COPIA)
+test_igual("en una base nueva solo se anotan", [copia.migrar(pasos), copia.tablas(), copia.migrar(pasos)], [[], [], []])
+
+# ---------- Tablas hechas con SQL ----------
+bd.ejecutar("CREATE TABLE socios (id INTEGER PRIMARY KEY, correo TEXT NOT NULL UNIQUE, \"check\" TEXT DEFAULT 'x) CHECK (y', rut TEXT, pais TEXT, "
+        + "alta TEXT NOT NULL DEFAULT (date('now')), tipo TEXT DEFAULT normal, clave TEXT NOT NULL, UNIQUE (rut, pais)) -- COLLATE")
+bd.ejecutar("INSERT INTO socios (correo, rut, pais, clave) VALUES ('a@x.cl', '1', 'cl', 'k')")
+# La clave no se describe: la tabla se rehace para que no la exija.
+fijo socios = bd.tabla("socios", { correo: "text", rut: "text?", pais: "text?" })
+fijo socio = socios.crear({ correo: "b@x.cl", rut: "2", pais: "cl" })
+test_igual("rehacer conserva los valores por defecto", bd.consultar("SELECT alta = date('now') AS hoy, tipo, \"check\" AS c FROM socios WHERE id = ?", [socio.id]), [{ hoy: 1, tipo: "normal", c: "x) CHECK (y" }])
+test_contiene("y lo que no se podía repetir", error_de(\() => socios.crear({ correo: "a@x.cl" })), "con ese 'correo'")
+test_contiene("aunque sean varias columnas", error_de(\() => socios.crear({ correo: "c@x.cl", rut: "2", pais: "cl" })), "con ese 'rut' y 'pais'")
+bd.tabla("socios", { correo: "text", rut: "text?", pais: "text?", nota: "text?" })
+bd.migrar([["socios sin tipo", \m { m.quitar_columna("socios", "tipo") }]])
+test_contiene("también después de otro cambio", error_de(\() => socios.crear({ correo: "a@x.cl" })), "con ese 'correo'")
+bucle regla, columna en {
+    CHECK: "saldo INTEGER CHECK (saldo >= 0)", REFERENCES: "socio INTEGER REFERENCES socios (id)", COLLATE: "nombre TEXT COLLATE NOCASE",
+    GENERATED: "doble INTEGER AS (id * 2)", "ON CONFLICT": "n INTEGER UNIQUE ON CONFLICT REPLACE"
+} {
+    bd.ejecutar("DROP TABLE IF EXISTS reglas")
+    bd.ejecutar("CREATE TABLE reglas (id INTEGER PRIMARY KEY, {columna}, clave TEXT NOT NULL)")
+    test_contiene("no se pierde un {regla} en silencio", error_de(\() => bd.tabla("reglas", { otra: "text?" })), "se perderían al cambiarla: {regla}.")
+}
+bd.ejecutar("DROP TABLE reglas")
+
+# ---------- Varios a la vez ----------
+fijo cuentas = bd.tabla("cuentas", { total: "int = 0" })
+cuentas.crear({})
+esperar(map(0..8, \_i => paralelo {
+    bucle 5 {
+        bd.transaccion(\ {
+            fijo c = cuentas.buscar(1)
+            cuentas.actualizar(1, { total: c.total + 1 })
+        })
+    }
+}))
+test_igual("las transacciones de varias tareas no se pisan", cuentas.buscar(1).total, 40)
+
+# ---------- Lo que escribe una persona es solo un valor ----------
+fijo raros = map(["\" OR 1=1 --", "%", caracter(0) + "falta"], \x => [cuentas_de(x, "="), cuentas_de(x, "!=")])
+test_igual("ningún texto cambia la búsqueda", raros, [[0, 5], [0, 5], [0, 5]])
+accion cuentas_de(correo: text, comparacion: text) -> int => clientes4.donde("correo", comparacion, correo).contar()
+
+borrar_archivos()
+test_resumen()

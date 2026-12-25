@@ -6,17 +6,22 @@
 
 accion router_nuevo() => {}
 
-accion __router_agregar(r, metodo: text, ruta: text, handler) {
+accion __router_agregar(r: any, metodo: text, ruta: text, handler: any) {
     r[metodo + " " + ruta] = handler
     dar r
 }
 
-accion router_get(r, ruta: text, handler) => __router_agregar(r, "GET", ruta, handler)
-accion router_post(r, ruta: text, handler) => __router_agregar(r, "POST", ruta, handler)
-accion router_put(r, ruta: text, handler) => __router_agregar(r, "PUT", ruta, handler)
-accion router_patch(r, ruta: text, handler) => __router_agregar(r, "PATCH", ruta, handler)
-accion router_delete(r, ruta: text, handler) => __router_agregar(r, "DELETE", ruta, handler)
+accion router_get(r: any, ruta: text, handler: any) => __router_agregar(r, "GET", ruta, handler)
+accion router_post(r: any, ruta: text, handler: any) => __router_agregar(r, "POST", ruta, handler)
+accion router_put(r: any, ruta: text, handler: any) => __router_agregar(r, "PUT", ruta, handler)
+accion router_patch(r: any, ruta: text, handler: any) => __router_agregar(r, "PATCH", ruta, handler)
+accion router_delete(r: any, ruta: text, handler: any) => __router_agregar(r, "DELETE", ruta, handler)
 
-accion router_iniciar(r, puerto: int) {
-    web.serve(puerto, r)
+# Una ruta de WebSocket, con lo que hace al abrir, al recibir un mensaje y al cerrar. Los
+# detalles están en std/ws.
+accion router_ws(r: any, ruta: text, acciones: any) => __router_agregar(r, "WS", ruta, acciones)
+
+# Las opciones son las de web.serve(): { cors, proxy, solo_local }.
+accion router_iniciar(r: any, puerto: int, opciones: map = {}) {
+    web.serve(puerto, r, opciones)
 }

@@ -1,0 +1,145 @@
+###
+  juego.urx — La serpiente, un juego completo con std/lienzo
+
+  Jugar:      umbrix run examples/juego.urx
+  Publicar:   umbrix build --web examples/juego.urx -o juego.html
+
+  Se maneja con las flechas o con W A S D. También se puede tocar la pantalla hacia donde
+  la serpiente debe ir.
+###
+
+usar "std/lienzo"
+
+fijo LADO = 20
+fijo COLUMNAS = 24
+fijo FILAS = 18
+fijo ANCHO = COLUMNAS * LADO
+fijo ALTO_TABLERO = FILAS * LADO
+fijo ALTO_BARRA = 36
+
+opciones Momento { Inicio, Jugando, Fin }
+
+estructura Juego {
+    momento: Momento = Momento.Inicio
+    cuerpo: [[int]] = [[8, 9], [7, 9], [6, 9]]
+    rumbo: [int] = [1, 0]
+    # Los giros esperan su turno: dos teclas rápidas dan dos giros.
+    giros: [[int]] = []
+    manzana: [int] = [16, 9]
+    puntos: int = 0
+    espera: float = 0.0
+
+    # Segundos entre dos pasos. Cada manzana acelera un poco.
+    accion ritmo(self) -> float => math.max(0.07, 0.16 - float(self.puntos) * 0.004)
+
+    accion girar(self, nuevo: [int]) {
+        fijo ultimo = self.giros[len(self.giros) - 1] ?? self.rumbo
+        fijo da_la_vuelta = nuevo[0] == 0 - ultimo[0] && nuevo[1] == 0 - ultimo[1]
+        si nuevo != ultimo && !da_la_vuelta && len(self.giros) < 3 { push(self.giros, nuevo) }
+    }
+
+    accion paso(self) {
+        si len(self.giros) > 0 { self.rumbo = quitar(self.giros, 0) }
+        fijo cabeza = [self.cuerpo[0][0] + self.rumbo[0], self.cuerpo[0][1] + self.rumbo[1]]
+        fijo come = cabeza == self.manzana
+        # Si no come, la cola deja libre su lugar.
+        fijo resto = si come { self.cuerpo } sino { cortar(self.cuerpo, 0, -1) }
+        fijo afuera = cabeza[0] < 0 || cabeza[1] < 0 || cabeza[0] >= COLUMNAS || cabeza[1] >= FILAS
+        si afuera || contains(resto, cabeza) {
+            self.momento = Momento.Fin
+            dar nulo
+        }
+        self.cuerpo = [cabeza, ...resto]
+        si come {
+            self.puntos += 1
+            self.poner_manzana()
+        }
+    }
+
+    accion poner_manzana(self) {
+        fijo libres = []
+        bucle x en 0..COLUMNAS {
+            bucle y en 0..FILAS {
+                si !contains(self.cuerpo, [x, y]) { push(libres, [x, y]) }
+            }
+        }
+        si len(libres) == 0 {
+            self.momento = Momento.Fin
+        } sino {
+            self.manzana = libres[math.random_int(0, len(libres) - 1)]
+        }
+    }
+
+    accion avanzar(self, segundos: float) {
+        self.espera += segundos
+        bucle mientras self.momento == Momento.Jugando && self.espera >= self.ritmo() {
+            self.espera -= self.ritmo()
+            self.paso()
+        }
+    }
+
+    accion dibujar(self) {
+        dibujar_fondo("#10161d")
+        bucle x en 0..COLUMNAS {
+            bucle y en 0..FILAS {
+                si (x + y) % 2 == 0 { dibujar_rectangulo(x * LADO, ALTO_BARRA + y * LADO, LADO, LADO, "#151d26") }
+            }
+        }
+        dibujar_texto("Puntos: {self.puntos}", 12, 9, "blanco", 18)
+        dibujar_texto("Récord: {record}", ANCHO - 12, 9, "gris", 18, "derecha")
+
+        dibujar_circulo(centro(self.manzana[0]), ALTO_BARRA + centro(self.manzana[1]), 8, "rojo")
+        bucle i, parte en self.cuerpo {
+            fijo color = si i == 0 { "#69db7c" } sino { "verde" }
+            dibujar_rectangulo(parte[0] * LADO + 1, ALTO_BARRA + parte[1] * LADO + 1, LADO - 2, LADO - 2, color)
+        }
+    }
+}
+
+fijo RUMBOS = {
+    izquierda: [-1, 0], derecha: [1, 0], arriba: [0, -1], abajo: [0, 1],
+    a: [-1, 0], d: [1, 0], w: [0, -1], s: [0, 1]
+}
+
+dato juego = Juego {}
+dato record = 0
+
+accion centro(casilla: int) -> int => casilla * LADO + LADO / 2
+
+# Hacia dónde tocó la persona, visto desde la cabeza de la serpiente.
+accion rumbo_del_toque(x: any, y: any) -> [int] {
+    fijo dx = float(x) - float(centro(juego.cuerpo[0][0]))
+    fijo dy = float(y) - float(ALTO_BARRA + centro(juego.cuerpo[0][1]))
+    si math.abs(dx) > math.abs(dy) { dar [si dx > 0.0 { 1 } sino { -1 }, 0] }
+    dar [0, si dy > 0.0 { 1 } sino { -1 }]
+}
+
+accion mensaje(titulo: text, detalle: text) {
+    dibujar_rectangulo(0, ALTO_BARRA, ANCHO, ALTO_TABLERO, "#000a")
+    dibujar_texto(titulo, ANCHO / 2, ALTO_BARRA + 130, "blanco", 34, "centro")
+    dibujar_texto(detalle, ANCHO / 2, ALTO_BARRA + 180, "celeste", 17, "centro")
+}
+
+accion cuadro(segundos: float) {
+    fijo toque = raton()
+    si juego.momento == Momento.Jugando {
+        bucle nombre en teclas_nuevas() {
+            si contains(RUMBOS, nombre) { juego.girar(RUMBOS[nombre]) }
+        }
+        si toque.clic { juego.girar(rumbo_del_toque(toque.x, toque.y)) }
+        juego.avanzar(segundos)
+        si juego.puntos > record { record = juego.puntos }
+    } sino si tecla_nueva("espacio") || tecla_nueva("entrar") || toque.clic {
+        juego = Juego { momento: Momento.Jugando }
+    }
+
+    juego.dibujar()
+    segun juego.momento {
+        Momento.Inicio => mensaje("La serpiente", "Pulsa espacio o toca para empezar")
+        Momento.Fin => mensaje("Fin: {juego.puntos} puntos", "Pulsa espacio o toca para jugar otra vez")
+        Momento.Jugando => nulo
+    }
+}
+
+lienzo_abrir(ANCHO, ALTO_TABLERO + ALTO_BARRA, "La serpiente")
+lienzo_animar(cuadro)

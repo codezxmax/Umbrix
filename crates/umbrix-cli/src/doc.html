@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Módulos de Umbrix</title>
+<style>
+@font-face { font-family: "Chivo"; src: url("fuentes/chivo.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Chivo Mono"; src: url("fuentes/chivo-mono.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+:root { --azul: #1b3bc4; --cielo: #dfe9ff; --linea: #c9d5f5; --tinta: #14204f; --gris: #4c5880; }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 1rem; }
+body { margin: 0; color: var(--tinta); font: 400 1rem/1.55 "Chivo", system-ui, sans-serif; display: grid; grid-template-columns: 17rem minmax(0, 1fr); }
+a { color: var(--azul); }
+nav { background: var(--azul); color: #fff; padding: 1.6rem 1.4rem; height: 100vh; position: sticky; top: 0; overflow-y: auto; }
+nav h1 { font-size: 1.35rem; font-weight: 800; margin: 0 0 1rem; }
+nav a { color: #fff; text-decoration: none; display: block; padding: .18rem 0; }
+nav a:hover { text-decoration: underline; }
+nav ul { list-style: none; margin: 1rem 0 0; padding: 0; }
+label { display: block; font-size: .93rem; margin-bottom: .3rem; }
+input { font: inherit; width: 100%; border: 0; border-radius: 6px; padding: .5rem .7rem; color: var(--tinta); }
+main { padding: 2rem clamp(1.2rem, 4vw, 4rem) 6rem; max-width: 62rem; }
+section { padding: 1.6rem 0 2rem; border-bottom: 1px solid var(--linea); }
+h2 { font-size: 1.7rem; font-weight: 750; letter-spacing: -.015em; margin: 0 0 .6rem; }
+p { max-width: 70ch; margin: 0 0 .8rem; }
+code, pre { font-family: "Chivo Mono", ui-monospace, monospace; font-size: .93rem; font-variant-ligatures: none; }
+.usar { color: var(--gris); margin: 0 0 1rem; }
+dl { margin: 0; }
+dt { margin-top: .8rem; }
+dt code { white-space: pre-wrap; display: block; background: var(--cielo); border-radius: 6px; padding: .5rem .8rem; }
+dd { margin: .3rem 0 0 .8rem; color: var(--gris); max-width: 70ch; }
+[hidden] { display: none; }
+:focus-visible { outline: 3px solid #ffb400; outline-offset: 2px; }
+@media (max-width: 800px) { body { display: block; } nav { position: static; height: auto; } nav ul { columns: 2; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<nav>
+<h1>Módulos de Umbrix</h1>
+<label for="buscar">Buscar una acción o módulo</label>
+<input id="buscar" type="search" autocomplete="off">
+<ul>
+@@INDICE@@</ul>
+</nav>
+<main>
+<p id="nada" hidden>No hay nada con ese nombre.</p>
+@@MODULOS@@</main>
+<script>
+const buscar = document.getElementById("buscar");
+const limpio = (s) => s.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+const modulos = [...document.querySelectorAll("section")].map((s) => ({
+  s, enlace: document.querySelector(`nav a[href="#${s.id}"]`), texto: limpio(s.textContent),
+}));
+buscar.addEventListener("input", () => {
+  const palabras = limpio(buscar.value).split(/\s+/).filter(Boolean);
+  let vistos = 0;
+  for (const m of modulos) {
+    const si = palabras.every((p) => m.texto.includes(p));
+    m.s.hidden = m.enlace.parentElement.hidden = !si;
+    vistos += si;
+  }
+  document.getElementById("nada").hidden = vistos > 0;
+});
+</script>
+</body>
+</html>

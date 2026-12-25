@@ -5,8 +5,15 @@ use umbrix_ast::Span;
 #[derive(Debug, Clone, PartialEq)]
 pub enum TemplatePiece {
     Text(String),
-    /// Source code of the expression between braces.
-    Expr(String),
+    Expr {
+        /// Source code of the expression between braces.
+        code: String,
+        /// Where it starts, unless the code was escaped: then its columns do not match
+        /// the ones of the file.
+        at: Option<Span>,
+        /// What follows the colon in `{precio:.2}`.
+        format: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +41,7 @@ pub enum TokenKind {
     Skip,
     True,
     False,
+    Null,
     Or,
     Shape,
     Match,
@@ -66,8 +74,13 @@ pub enum TokenKind {
     FatArrow,   // =>
     Pipe,             // |>
     QuestionQuestion, // ??
+    Question,         // ?
+    QuestionDot,      // ?.
+    Bar,              // |
     Dot,              // .
     DotDot,     // ..
+    DotDotEq,   // ..=
+    DotDotDot,  // ...
     Backslash,  // \
     Underscore, // _
 
@@ -93,26 +106,27 @@ impl fmt::Display for TokenKind {
             TokenKind::Text(s) => write!(f, "\"{}\"", s),
             TokenKind::TemplateText(_) => write!(f, "texto"),
             TokenKind::Ident(s) => write!(f, "{}", s),
-            TokenKind::Def => write!(f, "def"),
-            TokenKind::Var => write!(f, "var"),
-            TokenKind::Act => write!(f, "act"),
-            TokenKind::Give => write!(f, "give"),
-            TokenKind::Say => write!(f, "say"),
-            TokenKind::When => write!(f, "when"),
-            TokenKind::Else => write!(f, "else"),
-            TokenKind::Loop => write!(f, "loop"),
-            TokenKind::In => write!(f, "in"),
-            TokenKind::While => write!(f, "while"),
-            TokenKind::Stop => write!(f, "stop"),
-            TokenKind::Skip => write!(f, "skip"),
-            TokenKind::True => write!(f, "true"),
-            TokenKind::False => write!(f, "false"),
-            TokenKind::Or => write!(f, "or"),
-            TokenKind::Shape => write!(f, "shape"),
-            TokenKind::Match => write!(f, "match"),
-            TokenKind::Bridge => write!(f, "bridge"),
-            TokenKind::Use => write!(f, "use"),
-            TokenKind::Spawn => write!(f, "spawn"),
+            TokenKind::Def => write!(f, "fijo"),
+            TokenKind::Var => write!(f, "dato"),
+            TokenKind::Act => write!(f, "accion"),
+            TokenKind::Give => write!(f, "dar"),
+            TokenKind::Say => write!(f, "decir"),
+            TokenKind::When => write!(f, "si"),
+            TokenKind::Else => write!(f, "sino"),
+            TokenKind::Loop => write!(f, "bucle"),
+            TokenKind::In => write!(f, "en"),
+            TokenKind::While => write!(f, "mientras"),
+            TokenKind::Stop => write!(f, "parar"),
+            TokenKind::Skip => write!(f, "seguir"),
+            TokenKind::True => write!(f, "verdadero"),
+            TokenKind::False => write!(f, "falso"),
+            TokenKind::Null => write!(f, "nulo"),
+            TokenKind::Or => write!(f, "si_falla"),
+            TokenKind::Shape => write!(f, "estructura"),
+            TokenKind::Match => write!(f, "segun"),
+            TokenKind::Bridge => write!(f, "puente"),
+            TokenKind::Use => write!(f, "usar"),
+            TokenKind::Spawn => write!(f, "paralelo"),
             TokenKind::Plus => write!(f, "+"),
             TokenKind::Minus => write!(f, "-"),
             TokenKind::Star => write!(f, "*"),
@@ -137,8 +151,13 @@ impl fmt::Display for TokenKind {
             TokenKind::FatArrow => write!(f, "=>"),
             TokenKind::Pipe => write!(f, "|>"),
             TokenKind::QuestionQuestion => write!(f, "??"),
+            TokenKind::Question => write!(f, "?"),
+            TokenKind::QuestionDot => write!(f, "?."),
+            TokenKind::Bar => write!(f, "|"),
             TokenKind::Dot => write!(f, "."),
             TokenKind::DotDot => write!(f, ".."),
+            TokenKind::DotDotEq => write!(f, "..="),
+            TokenKind::DotDotDot => write!(f, "..."),
             TokenKind::Backslash => write!(f, "\\"),
             TokenKind::Underscore => write!(f, "_"),
             TokenKind::LParen => write!(f, "("),

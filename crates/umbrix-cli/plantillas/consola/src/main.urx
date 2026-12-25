@@ -1,0 +1,39 @@
+# {{nombre}}: una lista de tareas para la consola.
+#
+#   umbrix run src/main.urx agregar Comprar pan
+#   umbrix run src/main.urx hecha 1
+#   umbrix run src/main.urx lista
+
+usar "tareas"
+
+fijo ARCHIVO = "tareas.json"
+
+accion mostrar(tareas: [Tarea]) {
+    si len(tareas) == 0 {
+        decir "No hay tareas. Agrega una: agregar Comprar pan"
+        dar nulo
+    }
+    bucle i, tarea en tareas {
+        fijo marca = si tarea.hecha { "x" } sino { " " }
+        decir "{i + 1:>3}. [{marca}] {tarea.texto}"
+    }
+    decir resumen(tareas)
+}
+
+accion guardar_y_mostrar(tareas: [Tarea]) {
+    guardar_tareas(ARCHIVO, tareas)
+    mostrar(tareas)
+}
+
+intentar {
+    fijo tareas = leer_tareas(ARCHIVO)
+    segun os.args() {
+        [] | ["lista"] => mostrar(tareas)
+        ["agregar", ...palabras] => guardar_y_mostrar(agregar(tareas, join(palabras, " ")))
+        ["hecha", numero] => guardar_y_mostrar(completar(tareas, int(numero) ?? 0))
+        _ => decir "Órdenes: lista, agregar <texto>, hecha <número>"
+    }
+} si_falla motivo {
+    decir "No se pudo: {motivo}"
+    os.exit(1)
+}

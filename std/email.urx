@@ -1,14 +1,45 @@
 ###
-  std/email.urx — Envío de correos SMTP desde Umbrix (.urx)
+  std/email.urx — Envío de correos SMTP desde Umbrix (.urx). Necesita Python.
 ###
 
 usar "std/interop"
 
-accion email_enviar_smtp(host: text, puerto: int, usuario: text, clave: text, destino: text, asunto: text, cuerpo: text) -> text {
-    fijo payload = py_valor({
+# Con el puerto 465 la conexión va cifrada desde el inicio; con los demás (587) se cifra antes
+# de enviar la clave. Siempre se comprueba que el servidor sea quien dice ser. Da "OK" o el
+# motivo del error. El destino es una dirección o una lista de ellas.
+accion email_enviar_smtp(host: text, puerto: int, usuario: text, clave: text, destino: any, asunto: text, cuerpo: text, remitente: text = usuario) -> text {
+    fijo destinos: [text] = si type_of(destino) == "list" { destino } sino { [destino] }
+    # Un salto de línea agregaría otras cabeceras, como destinatarios ocultos.
+    bucle campo en [...destinos, asunto, remitente] {
+        si contains(campo, "\n") || contains(campo, "\r") => dar "[Error: el destino, el asunto y el remitente van en una sola línea]"
+    }
+    bucle d en destinos {
+        # Entre comillas es parte del nombre: "Pérez, Ana" <ana@ejemplo.com>
+        si contains(regex.replace("\"[^\"]*\"", "", d), ",") => dar "[Error: '{d}' son varias direcciones. Para enviar a más de una persona usa una lista]"
+    }
+    fijo datos = py_valor({
         host: host, puerto: puerto, usuario: usuario, clave: clave,
-        destino: destino, asunto: asunto, cuerpo: cuerpo
+        destino: join(destinos, ", "), asunto: asunto, cuerpo: cuerpo, remitente: remitente
     })
-    fijo script = "import smtplib; from email.message import EmailMessage; d = " + payload + "; m = EmailMessage(); m['Subject']=d['asunto']; m['From']=d['usuario']; m['To']=d['destino']; m.set_content(d['cuerpo']); s=smtplib.SMTP_SSL(d['host'], d['puerto']); s.login(d['usuario'], d['clave']); s.send_message(m); s.quit(); print('OK')"
-    dar py_run(script)
+    dar py_aislado('''
+        import smtplib, ssl
+        from email.message import EmailMessage
+        d = @@DATOS@@
+        m = EmailMessage()
+        m['Subject'] = d['asunto']; m['From'] = d['remitente']; m['To'] = d['destino']
+        m.set_content(d['cuerpo'])
+        seguro = ssl.create_default_context()
+        try:
+            if d['puerto'] == 465:
+                s = smtplib.SMTP_SSL(d['host'], d['puerto'], timeout=30, context=seguro)
+            else:
+                s = smtplib.SMTP(d['host'], d['puerto'], timeout=30)
+                s.starttls(context=seguro)
+            with s:
+                s.login(d['usuario'], d['clave'])
+                s.send_message(m)
+            print('OK')
+        except Exception as e:
+            print('[Error: ' + str(e) + ']')
+        ''' |> replace("@@DATOS@@", datos))
 }

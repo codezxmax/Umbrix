@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aprende Umbrix</title>
+<meta name="description" content="Curso interactivo para aprender a programar en español. Lecciones cortas que se corrigen solas, en tu navegador.">
+<meta name="theme-color" content="#1b3bc4">
+<link rel="icon" href="umbrix-icon.svg" type="image/svg+xml">
+<link rel="preload" href="fuentes/chivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+<div class="portada" style="padding-bottom: 0">
+  <header class="barra">
+    <a class="marca" href="./"><img src="umbrix-icon.svg" alt="" width="34" height="34">Umbrix</a>
+    <nav aria-label="Principal">
+      <a href="aprender.html" aria-current="page">Aprender</a>
+      <a href="./#instalar">Instalar</a>
+      <a href="https://github.com/codezxmax/Umbrix/blob/main/docs/MANUAL_COMPLETO.md">Manual</a>
+    </nav>
+  </header>
+</div>
+<div class="curso">
+  <nav aria-label="Lecciones"><ol id="temas" class="temas"></ol></nav>
+  <main class="leccion">
+    <h1 id="titulo" tabindex="-1">Preparando el curso…</h1>
+    <div id="texto"></div>
+    <div class="hojas">
+      <div class="codigo">
+        <div class="capas">
+          <pre id="colores" aria-hidden="true"></pre>
+          <textarea id="codigo" aria-label="Código" aria-describedby="atajos" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+        </div>
+      </div>
+      <pre id="salida" class="salida" aria-label="Resultado" tabindex="0"></pre>
+    </div>
+    <div class="acciones">
+      <button id="comprobar" type="button" disabled>Comprobar</button>
+      <button id="pista" class="secundario" type="button">Ver una pista</button>
+      <button id="solucion" class="secundario" type="button">Ver la solución</button>
+      <button id="reiniciar" class="secundario" type="button">Empezar de nuevo</button>
+    </div>
+    <div id="aviso" role="status"></div>
+    <p id="atajos" class="nota" style="margin-top: 1.4rem">Ctrl + Enter comprueba. Tu avance se guarda en este navegador.</p>
+  </main>
+</div>
+<footer><p>Umbrix es software libre con licencia MIT, creado por <a href="https://github.com/codezxmax">codezxmax</a>.</p></footer>
+<script type="module" src="curso.js"></script>
+</body>
+</html>

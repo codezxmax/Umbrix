@@ -1,0 +1,276 @@
+###
+  Lenguaje de la versión 1.4. La prueba compara lo que muestra el intérprete con lo que
+  muestra la versión web: ambos deben coincidir línea por línea.
+###
+
+# ---------- nulo ----------
+fijo ficha = { nombre: "Ana", direccion: { calle: "Sol 3" }, telefono: nulo }
+decir ficha.telefono
+decir ficha?.direccion?.calle ?? "sin calle"
+decir ficha?.jefe?.nombre ?? "sin jefe"
+decir ficha.telefono ?? "sin teléfono"
+decir [ficha.telefono == nulo, ficha.nombre != null]
+
+accion buscar_edad(nombre: text) -> int? {
+    si nombre == "Ana" => dar 30
+    dar nulo
+}
+fijo edad = buscar_edad("Ana")
+si edad != nulo { decir edad + 1 }
+decir buscar_edad("Leo") ?? -1
+
+# ---------- Opciones con datos y patrones ----------
+opciones Figura {
+    Circulo(radio: float),
+    Rectangulo(ancho: float, alto: float = 1.0),
+    Punto
+}
+
+accion area(f: Figura) -> float => segun f {
+    Figura.Circulo(r) => math.round(3.14159 * r * r, 2)
+    Figura.Rectangulo(a, b) => a * b
+    Figura.Punto => 0.0
+}
+
+bucle f en [Figura.Circulo(2.0), Figura.Rectangulo(3.0, 4.0), Figura.Rectangulo(ancho: 5.0), Figura.Punto] {
+    decir "{f} = {area(f)}"
+}
+fijo circulo = Figura.Circulo(1.5)
+decir [circulo.radio, circulo == Figura.Circulo(1.5), circulo == Figura.Punto, type_of(circulo)]
+decir json.stringify([circulo, Figura.Punto])
+
+accion describir(x) -> text => segun x {
+    nulo => "nada"
+    0 | 1 => "cero o uno"
+    2..10 => "pocos"
+    -5 => "menos cinco"
+    [] => "lista vacía"
+    [solo] => "lista con {solo}"
+    [primero, segundo, ...resto] => "{primero}, {segundo} y {len(resto)} más"
+    { tipo: "perro", nombre } => "perro {nombre}"
+    { tipo: t } si t != "gato" => "otro animal: {t}"
+    _ si type_of(x) == "text" => "texto {x}"
+    _ => "ni idea"
+}
+bucle caso en [nulo, 1, 7, -5, 50, [], ["a"], [1, 2, 3, 4], { tipo: "perro", nombre: "Toby" }, { tipo: "loro" }, { tipo: "gato" }, "hola"] {
+    decir describir(caso)
+}
+
+segun Figura.Circulo(9.0) {
+    Figura.Circulo(r) si r > 10.0 => decir "grande"
+    Figura.Circulo(r) => {
+        fijo doble = r * 2.0
+        decir "chico, doble {doble}"
+    }
+    _ => decir "otro"
+}
+
+# ---------- Argumentos por nombre, ... y rangos ----------
+accion reserva(quien: text, noches: int = 1, desayuno: bool = falso) -> text {
+    dar "{quien}: {noches} noche(s), desayuno {desayuno}"
+}
+decir reserva("Ana", desayuno: verdadero)
+decir reserva(noches: 3, quien: "Leo")
+fijo datos_reserva = ["Eva", 2]
+decir reserva(...datos_reserva)
+
+fijo base = [2, 3]
+decir [1, ...base, 4, ..."ab"]
+fijo config = { color: "azul", ancho: 10 }
+decir { ...config, ancho: 20, alto: 5 }
+fijo [cabeza, ...cola] = [1, 2, 3]
+fijo { color, ...otros } = { ...config, alto: 1 }
+decir "{cabeza} {cola} {color} {otros}"
+fijo marca = "X"
+decir { marca, cabeza }
+
+dato vistos = []
+bucle i en 1..=3 { push(vistos, i) }
+bucle i en 0..10 paso 4 { push(vistos, i) }
+bucle i en 5..=1 paso -2 { push(vistos, i) }
+decir vistos
+decir rango(0, 5, 2)
+decir reducir([1, 2, 3, 4], 1, \a, b => a * b)
+
+# ---------- Formatos ----------
+fijo precio = 1234567.891
+decir "{precio:.2} | {precio:miles.2} | {1234567:miles} | {0.256:.1%} | {42:06} | {-7:04}"
+decir "[{"ñu":>5}] [{"ñu":<5}] [{"ñu":^5}] [{42:5}] {255:x} {5:08b} {2.5:.0} {0.125:.2} {1.005:.2}"
+
+# ---------- Bloques, intentar y tipos ----------
+fijo limpiar = \texto {
+    fijo t = trim(texto)
+    si t == "" { dar "vacío" }
+    dar upper(t)
+}
+decir [limpiar("  hola "), limpiar("   ")]
+
+intentar {
+    decir "antes"
+    fallar("se rompió")
+    decir "no llega"
+} si_falla motivo {
+    decir "Falló: {motivo}"
+}
+accion primer_par(xs: [int]) -> int {
+    bucle x en xs {
+        intentar {
+            si x % 2 == 0 { dar x }
+            si x > 100 { fallar("muy grande") }
+        } si_falla { seguir }
+    }
+    dar -1
+}
+decir [primer_par([1, 3, 101, 4]), primer_par([1])]
+decir intentar(\ { dar [][0] }).error
+
+accion primero<T>(xs: [T], respaldo: T) -> T => si len(xs) > 0 { xs[0] } sino { respaldo }
+fijo n: int = primero([7, 8], 0) + 1
+fijo s: text = primero([], "nada")
+decir "{n} {s}"
+
+# ---------- Contratos y operadores propios ----------
+contrato Animal {
+    accion nombre(self) -> text
+    accion saludo(self) -> text => "Hola, soy {self.nombre()}"
+}
+estructura Perro: Animal {
+    apodo: text
+    accion nombre(self) -> text => self.apodo
+}
+estructura Robot: Animal {
+    serie: int
+    accion nombre(self) -> text => "R{self.serie}"
+    accion saludo(self) -> text => "BIP {self.nombre()}"
+}
+accion presentar(a: Animal) => decir a.saludo()
+presentar(Perro { apodo: "Toby" })
+presentar(Robot { serie: 7 })
+
+estructura Vector {
+    x: int, y: int
+    accion mas(self, o: Vector) -> Vector => Vector { x: self.x + o.x, y: self.y + o.y }
+    accion por(self, k: int) -> Vector => Vector { x: self.x * k, y: self.y * k }
+    accion negar(self) -> Vector => self * -1
+    accion igual(self, o) -> bool => self.x == o.x && self.y == o.y
+    accion comparar(self, o: Vector) -> int => (self.x * self.x + self.y * self.y) - (o.x * o.x + o.y * o.y)
+    accion a_texto(self) -> text => "<{self.x}, {self.y}>"
+    accion con_formato(self, f: text) -> text => "{formatear(self.x, f)};{formatear(self.y, f)}"
+}
+fijo v = Vector { x: 1, y: 2 }
+fijo w = Vector { x: 3, y: 0 }
+decir v + w * 2
+decir "{-v} {2 * v} {v:03} {v == Vector { x: 1, y: 2 }} {v < w} {v >= w}"
+decir ordenar([w, v, Vector { x: 0, y: 0 }]) |> map(\q => text(q)) |> join(" ")
+decir sum([v, v, w])
+fijo sumar_v = v.mas
+decir sumar_v(v)
+
+estructura Cuenta_atras {
+    desde: int
+    accion siguiente(self) -> int? {
+        si self.desde == 0 { dar nulo }
+        self.desde -= 1
+        dar self.desde + 1
+    }
+}
+bucle i en Cuenta_atras { desde: 3 } { decir i }
+
+# ---------- Acciones que se guardan variables ----------
+accion contador() {
+    dato n = 0
+    accion subir() { n += 1
+        dar n }
+    dar { subir, ver: \() => n }
+}
+fijo c1 = contador()
+fijo c2 = contador()
+c1.subir()
+c1.subir()
+decir [c1.ver(), c2.ver()]
+dato acciones = []
+bucle i en 0..3 {
+    fijo cuadrado = i * i
+    push(acciones, \() => cuadrado + i)
+}
+decir map(acciones, \f => f())
+accion es_par(n: int) -> bool {
+    accion par(k: int) -> bool => si k == 0 { verdadero } sino { impar(k - 1) }
+    accion impar(k: int) -> bool => si k == 0 { falso } sino { par(k - 1) }
+    dar par(n)
+}
+decir [es_par(10), es_par(7)]
+fijo x_afuera = 1
+si verdadero {
+    decir x_afuera
+    fijo x_afuera = 2
+    decir x_afuera
+}
+
+# ---------- Números y letras ----------
+decir intentar(\() => 9223372036854775807 + 1).error
+decir intentar(\() => -4000000000 * 4000000000).error
+decir intentar(\() => int(1e30)).error
+decir [9007199254740993 == 9007199254740992.0, 9007199254740993 > 9007199254740992.0]
+decir [math.max(9007199254740993, 1), math.floor(2.7), math.round(-2.5), math.round(9007199254740993)]
+decir [bits.y(12, 10), bits.o(12, 10), bits.xor(12, 10), bits.no(0), bits.izquierda(1, 4), bits.derecha(-16, 2)]
+decir [codigo("ñ"), caracter(241), split("año", ""), "año"[1], len("🚀ñ")]
+bucle i, letra en "sí" { decir "{i}{letra}" }
+decir ["b" > "a", "Z" < "a", "🚀" > "～"]
+decir [math.round(9007199254740991.0), math.round(0.49999999999999994), math.round(-0.5), math.round(2.675, 2)]
+decir segun Figura.Rectangulo(2.0, 9.0) { Figura.Rectangulo(1.0 | 2.0, b) => "ancho chico, alto {b}", _ => "otro" }
+decir intentar(\ { fijo [p1, p2] = [1]
+    dar p1 }).error
+
+# Acciones locales que se llaman a sí mismas: siguen vivas si alguien las guardó
+accion fabrica(tope: int) {
+    accion baja(n: int) -> int => si n <= tope { n } sino { baja(n - 1) }
+    accion ping(n: int) -> text => si n == 0 { "fin" } sino { pong(n - 1) }
+    accion pong(n: int) -> text => ping(n)
+    fijo directa = baja(9)
+    dar [directa, \n => baja(n), ping]
+}
+fijo [f1, f2, f3] = fabrica(4)
+decir [f1, f2(20), f3(3)]
+
+# ---------- Cadenas de métodos en varias líneas ----------
+estructura _Cadena {
+    partes: [int] = []
+    accion con(self, x: int) -> _Cadena => _Cadena { partes: [...self.partes, x] }
+}
+fijo larga = _Cadena {}
+    .con(1)
+# Un comentario en medio.
+    .con(2)
+decir larga.partes
+    |> map(\x => x * 2)
+decir larga
+    ?.partes
+    ?? "nada"
+fijo con_lista = [
+    ...larga.partes,
+    3
+]
+decir con_lista
+
+# El texto propio de una estructura también se usa dentro de listas y mapas
+estructura Grado {
+    n: int
+    accion a_texto(self) -> text => "{self.n}°"
+}
+decir [Grado { n: 3 }, { hoy: Grado { n: 5 } }]
+decir "{[Grado { n: 1 }]} " + join([Grado { n: 7 }, 8], " y ") + text([Grado { n: 9 }])
+
+# ---------- Respuestas y turnos ----------
+fijo respuesta = web.text("hola")
+decir respuesta
+decir [respuesta == web.text("hola"), { ...respuesta, status: 201 }.status, json.stringify(respuesta)]
+# Un salto de línea de cualquier tipo no puede empezar otro evento.
+decir json.stringify(web.sse(["uno\r\ndos\rtres\ncuatro", 5]).body)
+dato saldo = 10
+decir canal.turno("saldo", \ {
+    saldo -= canal.turno("saldo", \ { dar 3 })
+    dar saldo
+})
+decir intentar(\() => canal.turno("saldo", \ { fallar("se acabó") })).error
+decir canal.turno("saldo", \ { dar "el turno queda libre aunque falle" })

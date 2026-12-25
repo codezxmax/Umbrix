@@ -1,19 +1,23 @@
 ###
-  std/excel.urx — Exportación y lectura de hojas Excel (.xlsx / CSV compatible) desde Umbrix (.urx)
+  std/excel.urx — Exportación de hojas Excel (.xlsx, o CSV si no está openpyxl) desde Umbrix (.urx)
 ###
 
 usar "std/interop"
 usar "std/csv"
 
-accion excel_exportar(cabeceras, filas, salida_xlsx: text) -> text {
+# Un texto que empieza con "=" queda como texto: si lo escribió otra persona, Excel no debe
+# ejecutarlo. Con formulas: verdadero esos textos son fórmulas. Da "OK", o "CSV_FALLBACK:" y el
+# nombre del CSV si no se pudo hacer el .xlsx.
+accion excel_exportar(cabeceras: any, filas: any, salida_xlsx: text, formulas: bool = falso) -> text {
     fijo c_j = py_valor(cabeceras)
     fijo f_j = py_valor(filas)
     fijo s_j = py_valor(salida_xlsx)
-    fijo script = "import json, openpyxl; wb = openpyxl.Workbook(); ws = wb.active; cols = " + c_j + "; ws.append(cols); [ws.append([r.get(k, '') for k in cols]) for r in " + f_j + "]; wb.save(" + s_j + "); print('OK')"
-    fijo res = py_run(script)
+    fijo como_texto = si formulas { "" } sino { "\nfor c in [c for f in ws.iter_rows() for c in f if c.data_type == 'f']: c.data_type = 's'; c.quotePrefix = True" }
+    fijo script = "import json, openpyxl; wb = openpyxl.Workbook(); ws = wb.active; cols = " + c_j + "; ws.append(cols); [ws.append([r.get(k, '') for k in cols]) for r in " + f_j + "]" + como_texto + "\nwb.save(" + s_j + "); print('OK')"
+    fijo res = py_aislado(script)
     si res == "OK" => dar "OK"
     # Respaldo automático en CSV compatible con Excel si openpyxl no está instalado
     fijo csv_path = replace(salida_xlsx, ".xlsx", ".csv")
-    fs.write(csv_path, csv_stringify(cabeceras, filas))
+    fs.write(csv_path, csv_stringify(cabeceras, filas, ",", !formulas))
     dar "CSV_FALLBACK:" + csv_path
 }

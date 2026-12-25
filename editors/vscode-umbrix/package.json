@@ -1,8 +1,8 @@
 {
   "name": "umbrix-lang",
   "displayName": "Umbrix (.urx)",
-  "description": "Soporte oficial para Umbrix (.urx): colores, autocompletado en español, errores al guardar y botón Ejecutar",
-  "version": "1.1.0",
+  "description": "Soporte oficial para Umbrix (.urx): errores mientras escribes, autocompletado, ir a la definición, renombrar y botón Ejecutar",
+  "version": "1.2.0",
   "publisher": "codezxmax",
   "author": {
     "name": "codezxmax",
@@ -13,7 +13,9 @@
     "vscode": "^1.75.0"
   },
   "categories": [
-    "Programming Languages"
+    "Programming Languages",
+    "Formatters",
+    "Linters"
   ],
   "activationEvents": [
     "onLanguage:umbrix"
@@ -58,6 +60,10 @@
       {
         "command": "umbrix.formatFile",
         "title": "Umbrix: Formatear archivo (.urx)"
+      },
+      {
+        "command": "umbrix.restart",
+        "title": "Umbrix: Reiniciar ayuda del editor"
       }
     ],
     "menus": {
@@ -68,6 +74,23 @@
           "group": "navigation"
         }
       ]
+    },
+    "configuration": {
+      "title": "Umbrix",
+      "properties": {
+        "umbrix.ruta": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Ruta del programa `umbrix`. Vacío para usar el que está en el PATH."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[umbrix]": {
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true
+      }
     }
   },
   "license": "MIT",

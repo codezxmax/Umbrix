@@ -1,20 +1,58 @@
 ###
-  std/cli_ui.urx — Interfaz visual bonita en terminal (Barras, Cajas, Tablas) en puro .urx
+  std/cli_ui.urx — Barras, cajas, tablas y colores para programas de terminal
+
+    decir cli_tabla(["Producto", "Precio"], [["Pan", 1200], ["Té", 990]])
+    decir cli_color("Listo", "verde", negrita: verdadero)
 ###
 
 usar "std/text"
 
-accion cli_barra(etiqueta: text, actual: int, total: int, ancho: int) -> text {
-    dato pct = 0
-    si total > 0 { pct = int((float(actual) / float(total)) * 100.0) }
-    dato llenos = 0
-    si total > 0 { llenos = int((float(actual) / float(total)) * float(ancho)) }
-    si llenos > ancho { llenos = ancho }
-    fijo vacios = ancho - llenos
-    dar "{etiqueta} [" + repetir("#", llenos) + repetir("-", vacios) + "] {pct}%"
+accion cli_barra(etiqueta: text, actual: int, total: int, ancho: int = 30) -> text {
+    dato avance = si total > 0 { float(actual) / float(total) } sino { 0.0 }
+    avance = math.max(0.0, math.min(1.0, avance))
+    fijo llenos = int(avance * float(ancho))
+    dar "{etiqueta} [" + repetir("#", llenos) + repetir("-", ancho - llenos) + "] {int(avance * 100.0)}%"
 }
 
+# Una caja del tamaño de lo que lleva dentro. El contenido puede tener varias líneas.
 accion cli_caja(titulo: text, contenido: text) -> text {
-    fijo borde = "+" + repetir("-", 42) + "+"
-    dar borde + "\n| " + titulo + "\n" + borde + "\n| " + contenido + "\n" + borde
+    fijo partes = lineas(contenido)
+    fijo ancho = reducir(map([titulo, ...partes], \l => len(l)), 40, \a, b => math.max(a, b))
+    fijo borde = "+" + repetir("-", ancho + 2) + "+"
+    fijo fila = \l => "| " + l + repetir(" ", ancho - len(l)) + " |"
+    dar join([borde, fila(titulo), borde, ...map(partes, fila), borde], "\n")
+}
+
+# Una tabla con las columnas alineadas: los números a la derecha y lo demás a la izquierda.
+# Las filas son listas, o mapas con las cabeceras como claves.
+accion cli_tabla(cabeceras: [text], filas: [any]) -> text {
+    fijo celdas = map(filas, \f => map(0..len(cabeceras), \i => si type_of(f) == "list" { f[i] ?? "" } sino { f[cabeceras[i]] ?? "" }))
+    fijo textos = map(celdas, \f => map(f, \c => replace(text(c), "\n", " ")))
+    fijo anchos = map(0..len(cabeceras), \i =>
+            reducir(map(textos, \f => len(f[i])), len(cabeceras[i]), \a, b => math.max(a, b)))
+    fijo unir = \partes => "|" + join(partes, "|") + "|"
+    fijo borde = "+" + join(map(anchos, \a => repetir("-", a + 2)), "+") + "+"
+    fijo salida = [borde, unir(map(0..len(anchos), \i => _celda(cabeceras[i], anchos[i], falso))), borde]
+    bucle n, fila en textos {
+        push(salida, unir(map(0..len(anchos), \i =>
+                _celda(fila[i], anchos[i], contains(["int", "float"], type_of(celdas[n][i]))))))
+    }
+    dar join([...salida, borde], "\n")
+}
+
+accion _celda(s: text, ancho: int, derecha: bool) -> text {
+    fijo espacios = repetir(" ", ancho - len(s))
+    dar " " + (si derecha { espacios + s } sino { s + espacios }) + " "
+}
+
+fijo _COLORES = {
+    negro: 30, rojo: 31, verde: 32, amarillo: 33, azul: 34, morado: 35, celeste: 36, blanco: 37, gris: 90
+}
+
+# Un texto en color. Si la persona definió la variable NO_COLOR, queda sin colores.
+accion cli_color(s: text, color: text, negrita: bool = falso) -> text {
+    si !contains(_COLORES, color) => fallar("Color desconocido '{color}'. Hay: {join(claves(_COLORES), ", ")}")
+    si (os.env("NO_COLOR") ?? "") != "" => dar s
+    fijo escape = caracter(27)
+    dar "{escape}[{si negrita { "1;" } sino { "" }}{_COLORES[color]}m{s}{escape}[0m"
 }

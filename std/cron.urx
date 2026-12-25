@@ -1,14 +1,190 @@
 ###
-  std/cron.urx — Programador de Tareas Periódicas en puro Umbrix (.urx)
+  std/cron.urx — Tareas que se repiten: cada tantos minutos, a una hora o ciertos días
+
+    usar "std/cron"
+    fijo agenda = Agenda {}
+    agenda.agregar("03:00", respaldar)
+    agenda.agregar("lunes a viernes 08:30", enviar_resumen)
+    agenda.agregar("cada 15 minutos", revisar_correo)
+    agenda.iniciar()                      # espera y ejecuta, sin terminar nunca
+
+  Para seguir con otra cosa, como un servidor web:  paralelo { agenda.iniciar() }
+
+  Los horarios se escriben así, en la hora local del equipo:
+    cada minuto · cada 15 minutos · cada 2 horas · cada hora · cada hora a los 20
+    08:30 · diario 08:30 · lunes 09:00 · lunes a viernes 18:00 · sábado y domingo 10:00
+    día 1 08:00 · último día 23:00
 ###
 
-accion cron_cada(intervalo_ms: int, repeticiones: int, tarea) {
-    dato i = 1
-    bucle while i <= repeticiones {
-        tarea(i)
-        si i < repeticiones {
-            time.sleep(intervalo_ms)
+usar "std/text"
+
+opciones Horario {
+    # Contados desde la medianoche: cada 15 son las :00, :15, :30 y :45.
+    Cada_minutos(minutos: int),
+    Cada_hora(minuto: int = 0),
+    Diario(hora: int, minuto: int = 0),
+    # 1 es lunes y 7 es domingo.
+    Semanal(dias: [int], hora: int, minuto: int = 0),
+    # En un mes más corto que ese día se usa el último: 31 es siempre fin de mes.
+    Mensual(dia: int, hora: int, minuto: int = 0)
+}
+
+fijo _DIAS = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
+
+# Entiende un horario escrito como en los ejemplos de arriba.
+accion cron_horario(texto: text) -> Horario {
+    fijo mal = \motivo => fallar("No se entiende el horario '{texto}': {motivo}")
+    fijo todas = palabras(replace(quitar_tildes(lower(texto)), ",", " ") |> replace(" y ", " "))
+        |> filter(\p => !contains(["a", "las", "los", "todos", "el"], p) || p == "a")
+    si len(todas) == 0 => mal("está vacío")
+
+    si todas[0] == "cada" && !contains(todas[len(todas) - 1], ":") {
+        fijo unidad = todas[len(todas) - 1]
+        fijo numero = int(todas[1] ?? "") ?? 1
+        si todas[1] == "hora" => dar _revisar(Horario.Cada_hora(int(todas[len(todas) - 1]) ?? 0))
+        si numero < 1 => mal("el intervalo debe ser al menos 1")
+        si unidad == "minuto" || unidad == "minutos" => dar _revisar(Horario.Cada_minutos(numero))
+        si unidad == "horas" => dar _revisar(Horario.Cada_minutos(numero * 60))
+        mal("se esperaba algo como 'cada 15 minutos'")
+    }
+
+    fijo reloj = split(todas[len(todas) - 1], ":")
+    si len(reloj) != 2 => mal("falta la hora, como 08:30")
+    fijo hora = int(reloj[0]) ?? mal("la hora no es válida")
+    fijo minuto = int(reloj[1]) ?? mal("la hora no es válida")
+    dato resto = cortar(todas, 0, -1)
+    # "a las 8:00"
+    si len(resto) > 0 && resto[len(resto) - 1] == "a" { resto = cortar(resto, 0, -1) }
+
+    si contains(["", "diario", "dias", "cada dia"], join(resto, " ")) => dar _revisar(Horario.Diario(hora, minuto))
+    si resto[0] == "ultimo" => dar _revisar(Horario.Mensual(31, hora, minuto))
+    si resto[0] == "dia" || resto[0] == "mensual" {
+        dar _revisar(Horario.Mensual(int(resto[1] ?? "") ?? mal("falta el día del mes"), hora, minuto))
+    }
+
+    fijo dias = []
+    dato hasta = falso
+    bucle p en resto {
+        si p == "a" && len(dias) > 0 {
+            hasta = verdadero
+            seguir
         }
-        i = i + 1
+        fijo dia = posicion(_DIAS, p) + 1
+        si dia == 0 => mal("no se reconoce '{p}'")
+        si hasta {
+            # "viernes a lunes" también vale: da la vuelta por el domingo.
+            dato d = dias[len(dias) - 1]
+            bucle mientras d != dia {
+                d = d % 7 + 1
+                push(dias, d)
+            }
+            hasta = falso
+        } sino {
+            push(dias, dia)
+        }
+    }
+    dar _revisar(Horario.Semanal(dias, hora, minuto))
+}
+
+accion _revisar(h: Horario) -> Horario {
+    fijo hora_valida = \hora, minuto => hora >= 0 && hora < 24 && minuto >= 0 && minuto < 60
+    fijo bien = segun h {
+        Horario.Cada_minutos(n) => n >= 1 && n <= 1440
+        Horario.Cada_hora(m) => m >= 0 && m < 60
+        Horario.Diario(hora, m) => hora_valida(hora, m)
+        Horario.Semanal(dias, hora, m) => hora_valida(hora, m) && len(dias) > 0 && len(filter(dias, \d => d < 1 || d > 7)) == 0
+        Horario.Mensual(dia, hora, m) => hora_valida(hora, m) && dia >= 1 && dia <= 31
+    }
+    dar si bien { h } sino { fallar("Horario imposible: {h}") }
+}
+
+# El próximo momento, en milisegundos, después de 'desde'. El horario es un texto o un
+# valor de Horario. No espera ni mira el reloj: sirve para probar y para mostrar.
+accion cron_proxima(horario: any, desde: int = time.now()) -> int {
+    fijo h = si type_of(horario) == "text" { cron_horario(horario) } sino { _revisar(horario) }
+    fijo p = time.parts(desde)
+    fijo minuto_actual = desde - desde % 60000
+    dar segun h {
+        # Con diferencias y no con la hora de reloj: así no se detiene el día en que cambia.
+        Horario.Cada_minutos(n) => minuto_actual + _faltan(p.hora * 60 + p.minuto, n) * 60000
+        Horario.Cada_hora(m) => minuto_actual + ((m - p.minuto + 59) % 60 + 1) * 60000
+        Horario.Diario(hora, m) => _primer_dia(desde, hora, m, \_dia => verdadero)
+        Horario.Semanal(dias, hora, m) => _primer_dia(desde, hora, m, \dia => contains(dias, dia.dia_semana))
+        Horario.Mensual(del_mes, hora, m) => _primer_dia(desde, hora, m, \dia => dia.dia == _dia_del_mes(dia, del_mes))
+    }
+}
+
+# Minutos hasta el próximo múltiplo de n, o hasta la medianoche si está antes.
+accion _faltan(del_dia: int, n: int) -> int => int(math.min((del_dia / n + 1) * n, 1440)) - del_dia
+
+# Busca día por día. Las fechas se recorren en UTC, donde todos los días duran lo mismo.
+accion _primer_dia(desde: int, hora: int, minuto: int, sirve: any) -> int {
+    fijo p = time.parts(desde)
+    fijo hoy = time.make({ anio: p.anio, mes: p.mes, dia: p.dia }, verdadero)
+    bucle i en 0..63 {
+        fijo dia = time.parts(hoy + i * 86400000, verdadero)
+        si sirve(dia) {
+            fijo momento = time.make({ anio: dia.anio, mes: dia.mes, dia: dia.dia, hora: hora, minuto: minuto })
+            si momento > desde => dar momento
+        }
+    }
+    dar fallar("No hay un próximo momento para ese horario")
+}
+
+accion _dia_del_mes(dia: any, pedido: int) -> int {
+    fijo siguiente = si dia.mes == 12 { { anio: dia.anio + 1, mes: 1 } } sino { { anio: dia.anio, mes: dia.mes + 1 } }
+    fijo ultimo = time.parts(time.make({ ...siguiente, dia: 1 }, verdadero) - 86400000, verdadero).dia
+    dar int(math.min(pedido, ultimo))
+}
+
+# Los próximos momentos de un horario, para mostrarlos: cron_proximas("lunes 09:00", 3)
+accion cron_proximas(horario: any, cuantas: int, desde: int = time.now()) -> [int] {
+    fijo momentos = []
+    dato actual = desde
+    bucle cuantas {
+        actual = cron_proxima(horario, actual)
+        push(momentos, actual)
+    }
+    dar momentos
+}
+
+# Un grupo de tareas con su horario.
+estructura Agenda {
+    _tareas: [any] = []
+
+    accion agregar(self, horario: any, tarea: any, desde: int = time.now()) -> Agenda {
+        fijo h = si type_of(horario) == "text" { cron_horario(horario) } sino { _revisar(horario) }
+        push(self._tareas, { nombre: text(horario), horario: h, tarea: tarea, proxima: cron_proxima(h, desde) })
+        dar self
+    }
+
+    # Ejecuta lo que ya tocaba en ese momento y da cuántos milisegundos faltan para lo que
+    # sigue. Una tarea que falla lo avisa y no detiene a las demás.
+    accion avanzar(self, ahora: int = time.now()) -> int {
+        bucle t en self._tareas {
+            si t.proxima <= ahora {
+                fijo intento = intentar(t.tarea)
+                si !intento.ok { decir "[agenda] Falló '{t.nombre}': {intento.error}" }
+                # Si el equipo estuvo apagado, lo atrasado se hace una sola vez.
+                t.proxima = cron_proxima(t.horario, ahora)
+            }
+        }
+        dar reducir(map(self._tareas, \t => t.proxima - ahora), 86400000, \a, b => math.min(a, b))
+    }
+
+    accion iniciar(self) {
+        si len(self._tareas) == 0 => fallar("La agenda está vacía: agrega una tarea antes de iniciar")
+        bucle mientras verdadero {
+            # Mira el reloj seguido por si alguien lo cambia o el equipo se suspende.
+            time.sleep(math.max(1, math.min(self.avanzar(), 30000)))
+        }
+    }
+}
+
+# Llama a la tarea cada tantos milisegundos, esa cantidad de veces. Recibe 1, 2, 3...
+accion cron_cada(intervalo_ms: int, repeticiones: int, tarea: any) {
+    bucle i en 1..=repeticiones {
+        tarea(i)
+        si i < repeticiones { time.sleep(intervalo_ms) }
     }
 }

@@ -1,9 +1,8 @@
 //! Native operations on lists, maps and texts.
 
-use crate::value::Value;
-use std::cell::RefCell;
+use crate::text::Text;
+use crate::value::{compare_int_float, Value};
 use std::cmp::Ordering;
-use std::rc::Rc;
 
 /// Key that sorts texts the way a dictionary does: ignoring case and accents, with the
 /// ñ right after the n.
@@ -32,8 +31,10 @@ pub fn compare(a: &Value, b: &Value) -> Result<Ordering, String> {
     Ok(match (a, b) {
         (Value::Int(a), Value::Int(b)) => a.cmp(b),
         (Value::Float(a), Value::Float(b)) => a.total_cmp(b),
-        (Value::Int(a), Value::Float(b)) => (*a as f64).total_cmp(b),
-        (Value::Float(a), Value::Int(b)) => a.total_cmp(&(*b as f64)),
+        (Value::Int(a), Value::Float(b)) => {
+            compare_int_float(*a, *b).unwrap_or_else(|| (*a as f64).total_cmp(b))
+        }
+        (Value::Float(_), Value::Int(_)) => compare(b, a)?.reverse(),
         (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
         (Value::Text(a), Value::Text(b)) => collation_key(a)
             .cmp(&collation_key(b))
@@ -64,12 +65,12 @@ pub fn sort_by_keys(mut items: Vec<(Value, Value)>) -> Result<Vec<Value>, String
 }
 
 fn list(items: Vec<Value>) -> Value {
-    Value::List(Rc::new(RefCell::new(items)))
+    Value::list(items)
 }
 
-pub fn keys_and_values(v: &Value) -> Result<Vec<(String, Value)>, String> {
+pub fn keys_and_values(v: &Value) -> Result<Vec<(Text, Value)>, String> {
     let fields = match v {
-        Value::Map(m) => m,
+        Value::Map(m) => &**m,
         Value::Shape(s) => &s.fields,
         other => return Err(format!("Se esperaba un mapa, no '{}'", other.type_name())),
     };
@@ -99,8 +100,8 @@ pub fn slice(v: &Value, start: i64, end: Option<i64>) -> Result<Value, String> {
             Ok(list(l[range(l.len())].to_vec()))
         }
         Value::Text(s) => {
-            let chars: Vec<char> = s.chars().collect();
-            Ok(Value::Text(chars[range(chars.len())].iter().collect()))
+            let range = range(s.char_count());
+            Ok(Value::Text(s.slice(range.start, range.end)))
         }
         other => Err(format!(
             "cortar() necesita un texto o una lista, no '{}'",

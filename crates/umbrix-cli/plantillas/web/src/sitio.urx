@@ -1,0 +1,64 @@
+###
+  Las páginas del sitio. Cada ruta es una acción que recibe la petición y da la respuesta,
+  así que las pruebas pueden llamarlas sin abrir un navegador.
+###
+
+fijo ESTILO = '''
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 48px auto; padding: 0 16px; line-height: 1.5; }
+  form { display: grid; gap: 8px; margin: 24px 0; }
+  input, textarea, button { font: inherit; padding: 8px 12px; border: 1px solid #bbb; border-radius: 8px; }
+  button { background: #2563eb; border-color: #2563eb; color: white; cursor: pointer; }
+  li { margin: 12px 0; }
+  .error { color: #b91c1c; }
+'''
+
+# Una página completa. El contenido ya debe ser HTML seguro.
+accion pagina(titulo: text, contenido: text) => web.html("""
+    <!DOCTYPE html>
+    <html lang="es">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>{web.escape(titulo)}</title>
+      <style>{ESTILO}</style>
+    </head>
+    <body><h1>{web.escape(titulo)}</h1>{contenido}</body>
+    </html>
+""")
+
+accion leer_visitas(archivo: text) -> [any] {
+    si !fs.exists(archivo) { dar [] }
+    dar json.parse(fs.read(archivo))
+}
+
+# Lo que escribe la gente pasa por web.escape: nadie puede meter código en la página.
+accion inicio(archivo: text, aviso: text = "") {
+    fijo visitas = map(reverse(leer_visitas(archivo)), \v =>
+            "<li><strong>{web.escape(v.nombre)}</strong>: {web.escape(v.mensaje)}</li>")
+    fijo error = si aviso == "" { "" } sino { "<p class=\"error\">{web.escape(aviso)}</p>" }
+    dar pagina("Libro de visitas", """
+        {error}
+        <form method="post" action="/visitas">
+          <input name="nombre" placeholder="Tu nombre" maxlength="60" required>
+          <textarea name="mensaje" placeholder="Tu mensaje" maxlength="500" required></textarea>
+          <button>Firmar</button>
+        </form>
+        <ul>{join(visitas, "")}</ul>
+    """)
+}
+
+accion firmar(archivo: text, req) {
+    fijo datos = web.form(req.body)
+    fijo nombre = trim(datos["nombre"] ?? "")
+    fijo mensaje = trim(datos["mensaje"] ?? "")
+    si nombre == "" || mensaje == "" { dar inicio(archivo, "Escribe tu nombre y un mensaje.") }
+    fijo visitas = [...leer_visitas(archivo), { nombre, mensaje, fecha: time.now() }]
+    fs.write(archivo, json.stringify(visitas))
+    dar inicio(archivo)
+}
+
+accion rutas(archivo: text) => {
+    "GET /": \_req => inicio(archivo),
+    "POST /visitas": \req => firmar(archivo, req),
+    "*": \_req => web.status(404, "Esta página no existe")
+}

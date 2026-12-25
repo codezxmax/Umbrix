@@ -24,6 +24,8 @@ pub enum Type {
     Enum(String),
     /// `int` or `float`. Only native functions ask for it.
     Number,
+    /// `text?`: a text or `nulo`.
+    Optional(Box<Type>),
     Any,
 }
 
@@ -39,6 +41,9 @@ impl Type {
             (Type::List(a), Type::List(b)) => a.is_compatible_with(b),
             (Type::Generic { .. }, _) | (_, Type::Generic { .. }) => true,
             (Type::Enum(_), Type::Map) => true,
+            (Type::Void, Type::Optional(_)) => true,
+            (Type::Optional(a), Type::Optional(b)) => a.is_compatible_with(b),
+            (a, Type::Optional(b)) => a.is_compatible_with(b),
             (Type::Int | Type::Float, Type::Number) => true,
             (
                 Type::Act {
@@ -77,6 +82,7 @@ impl fmt::Display for Type {
                 write!(f, "{}<{}>", name, a.join(", "))
             }
             Type::Number => write!(f, "número"),
+            Type::Optional(inner) => write!(f, "{}?", inner),
             Type::Enum(name) => write!(f, "opciones {}", name),
             Type::Act { params, ret, .. } => {
                 let p: Vec<String> = params.iter().map(|t| t.to_string()).collect();

@@ -1,0 +1,583 @@
+###
+  Enlace: le da a cada archivo sus propios nombres. El programa y sus módulos terminan siendo
+  uno solo, así que si dos archivos declaran el mismo nombre, uno se cambia aquí y cada uso
+  queda apuntando al que corresponde.
+###
+
+usar "arbol"
+
+# Un archivo del programa. Los módulos que importa están agrupados según la orden de arriba
+# que los pide.
+estructura Archivo { numero: int, ordenes: [Orden], usos: [[Uso]] }
+
+# 'usar "ruta" como alias', que lleva al archivo 'destino'.
+estructura Uso { ruta: text, alias: text?, lugar: Lugar, destino: int }
+
+# Separa un nombre del número de su archivo. Nadie puede escribirla en un programa.
+fijo _MARCA = caracter(0xE000)
+
+# El nombre como lo escribió la persona.
+accion nombre_original(nombre: text) -> text => split(nombre, _MARCA)[0]
+
+# Lo que significa un nombre dentro de un archivo.
+opciones _Significado {
+    # Un nombre de arriba, como queda en el programa completo.
+    Global(final: text),
+    # Lo declaran dos módulos importados.
+    Repetido(uno: text, otro: text),
+    # 'usar "x" como nombre'
+    Modulo(archivo: int)
+}
+
+# Cambia los nombres dentro del árbol y da los errores en el uso de los importados. Los
+# archivos van en el orden en que se revisan; su número es el lugar que ocupan en 'finales'.
+accion enlazar(archivos: [Archivo]) -> [Aviso] {
+    fijo finales = _nombres_finales(archivos)
+    fijo rutas = {}
+    fijo abiertos = {}
+    bucle archivo en archivos {
+        abiertos[text(archivo.numero)] = _importa(archivo)
+            |> filter(\uso => uso.alias == nulo)
+            |> map(\uso => uso.destino)
+        bucle uso en _importa(archivo) { rutas[text(uso.destino)] = uso.ruta }
+    }
+    fijo avisos: [Aviso] = []
+    fijo cuenta = _Cuenta {}
+    bucle archivo en archivos {
+        fijo nombres = _nombres_visibles(archivo, finales, abiertos, rutas)
+        bucle nombre en claves(finales[text(archivo.numero)]) {
+            si contains(map(_importa(archivo), \uso => uso.alias), nombre) { push(avisos, _alias_repetido(archivo, nombre)) }
+        }
+        fijo enlazador = _Enlazador { nombres: nombres, finales: finales, avisos: avisos, cuenta: cuenta }
+        enlazador.ordenes(archivo.ordenes, verdadero)
+    }
+    dar avisos
+}
+
+accion _alias_repetido(archivo: Archivo, nombre: text) -> Aviso {
+    fijo quien = filter(archivo.ordenes, \orden => contains(_declarados([orden]), nombre))[0]
+    dar Aviso {
+        clase: "Error de tipos", mensaje: "'{nombre}' ya es el nombre de un módulo importado", lugar: quien.lugar,
+        ayuda: "Cambia uno de los dos: usar \"...\" como otro, o fijo mi_{nombre} = ..."
+    }
+}
+
+accion _importa(archivo: Archivo) -> [Uso] => reducir(archivo.usos, [], \todos, usos => [...todos, ...usos])
+
+accion _es_privado(nombre: text) -> bool => starts_with(nombre, "_")
+
+# Para cada archivo, por su número, cómo queda cada nombre que declara.
+accion _nombres_finales(archivos: [Archivo]) -> map {
+    fijo nativos = _conjunto(umbrix.nativas())
+    fijo veces = {}
+    fijo con_alias = {}
+    bucle archivo en archivos {
+        bucle nombre en _declarados(archivo.ordenes) { veces[nombre] = (veces[nombre] ?? 0) + 1 }
+        bucle uso en _importa(archivo) {
+            si uso.alias != nulo { con_alias[text(uso.destino)] = verdadero }
+        }
+    }
+    fijo finales = {}
+    bucle archivo en archivos {
+        fijo numero = text(archivo.numero)
+        fijo propios = {}
+        bucle nombre en _declarados(archivo.ordenes) {
+            # El programa conserva sus nombres si es posible: son los que se ven al depurar.
+            fijo choca = veces[nombre] > 1 || contains(nativos, nombre)
+            fijo oculto = archivo.numero != 0 && (_es_privado(nombre) || contains(con_alias, numero))
+            propios[nombre] = si choca || oculto { nombre + _MARCA + numero } sino { nombre }
+        }
+        finales[numero] = propios
+    }
+    dar finales
+}
+
+accion _nombres_visibles(archivo: Archivo, finales: map, abiertos: map, rutas: map) -> map {
+    # También se ve lo que importan los módulos importados.
+    fijo alcanzados = [archivo.numero]
+    fijo vistos = _conjunto([text(archivo.numero)])
+    dato siguiente = 0
+    bucle mientras siguiente < len(alcanzados) {
+        bucle numero en abiertos[text(alcanzados[siguiente])] {
+            si !contains(vistos, text(numero)) {
+                vistos[text(numero)] = verdadero
+                push(alcanzados, numero)
+            }
+        }
+        siguiente += 1
+    }
+    fijo nombres = {}
+    bucle numero en cortar(alcanzados, 1) {
+        bucle nombre, final en finales[text(numero)] {
+            si _es_privado(nombre) { seguir }
+            nombres[nombre] = segun nombres[nombre] ?? nulo {
+                _Significado.Global(otro) si otro != final => _Significado.Repetido(
+                    rutas[_numero_de(otro)] ?? "", rutas[text(numero)] ?? ""
+                )
+                _Significado.Repetido(uno, otro) => _Significado.Repetido(uno, otro)
+                _ => _Significado.Global(final)
+            }
+        }
+    }
+    bucle uso en _importa(archivo) {
+        fijo alias = uso.alias
+        si alias != nulo { nombres[alias] = _Significado.Modulo(uso.destino) }
+    }
+    bucle nombre, final en finales[text(archivo.numero)] { nombres[nombre] = _Significado.Global(final) }
+    dar nombres
+}
+
+accion _numero_de(final: text) -> text => split(final, _MARCA)[1] ?? "0"
+
+accion _conjunto(nombres: [text]) -> map {
+    fijo conjunto = {}
+    bucle nombre en nombres { conjunto[nombre] = verdadero }
+    dar conjunto
+}
+
+# Los nombres que declaran estas órdenes, sin repetir.
+accion _declarados(ordenes: [Orden]) -> [text] {
+    fijo nombres = {}
+    bucle orden en ordenes {
+        segun orden.clase {
+            ClaseOrden.Variable(nombre, _, _, _) | ClaseOrden.Opciones(nombre, _) => nombres[nombre] = verdadero
+            ClaseOrden.Estructura(nombre, _, _, _, _) | ClaseOrden.Contrato(nombre, _) => nombres[nombre] = verdadero
+            ClaseOrden.Accion(funcion) => nombres[funcion.nombre] = verdadero
+            ClaseOrden.AbreMapa(varios, resto, _, _) | ClaseOrden.AbreLista(varios, resto, _, _) => {
+                bucle nombre en varios { nombres[nombre] = verdadero }
+                si resto != nulo { nombres[resto] = verdadero }
+            }
+            _ => {}
+        }
+    }
+    dar claves(nombres)
+}
+
+# Un bloque de código con sus propios nombres.
+estructura _Ambito {
+    # Los que ya se declararon.
+    vistos: map = {},
+    # Los que se declaran más abajo, que desde aquí solo pueden usar las acciones de adentro.
+    despues: map = {},
+    # Los tipos que declara, con un nombre que ningún otro bloque tiene.
+    tipos: map = {},
+    # Rodea a la acción que se está revisando.
+    de_afuera: bool = falso
+}
+
+# Cuántos tipos hay dentro de bloques, en todo el programa. Sus números están lejos de los de
+# los archivos.
+estructura _Cuenta { tipos: int = 1000000 }
+
+estructura _Enlazador {
+    nombres: map,
+    finales: map,
+    avisos: [Aviso],
+    cuenta: _Cuenta,
+    ambitos: [_Ambito] = [],
+    genericos: [text] = []
+
+    accion es_local(self, nombre: text) -> bool {
+        bucle ambito en self.ambitos {
+            si contains(ambito.vistos, nombre) { dar verdadero }
+            si ambito.de_afuera && contains(ambito.despues, nombre) { dar verdadero }
+        }
+        dar falso
+    }
+
+    # El nombre que le toca a un tipo declarado en un bloque de alrededor.
+    accion tipo_local(self, nombre: text) -> text? {
+        bucle ambito en reverse(self.ambitos) {
+            si contains(ambito.vistos, nombre) || (ambito.de_afuera && contains(ambito.despues, nombre)) {
+                dar ambito.tipos[nombre] ?? nulo
+            }
+        }
+        dar nulo
+    }
+
+    accion declarar(self, nombre: text) {
+        si len(self.ambitos) > 0 { self.ambitos[len(self.ambitos) - 1].vistos[nombre] = verdadero }
+    }
+
+    accion en_ambito(self, adentro: accion(), despues: map = {}) {
+        push(self.ambitos, _Ambito { despues: despues })
+        adentro()
+        pop(self.ambitos)
+    }
+
+    # Código de una acción de adentro, que se usa cuando los bloques que la rodean ya avanzaron.
+    accion en_accion(self, cuerpo: [Orden], primero: accion()) {
+        fijo antes = map(self.ambitos, \ambito => ambito.de_afuera)
+        bucle ambito en self.ambitos { ambito.de_afuera = verdadero }
+        self.en_ambito(\ {
+            primero()
+            self.bloque(cuerpo)
+        })
+        bucle i, ambito en self.ambitos { ambito.de_afuera = antes[i] }
+    }
+
+    accion error(self, lugar: Lugar, mensaje: text, ayuda: text) {
+        push(self.avisos, Aviso { clase: "Error de tipos", mensaje: mensaje, lugar: lugar, ayuda: ayuda })
+    }
+
+    # El nombre que le toca en el programa completo.
+    accion final(self, nombre: text, lugar: Lugar) -> text {
+        si self.es_local(nombre) { dar self.tipo_local(nombre) ?? nombre }
+        si !contains(self.nombres, nombre) { dar nombre }
+        segun self.nombres[nombre] {
+            _Significado.Global(final) => dar final
+            _Significado.Repetido(uno, otro) => self.error(
+                lugar, "'{nombre}' está en \"{uno}\" y también en \"{otro}\"",
+                "Importa uno con otro nombre: usar \"{otro}\" como otro"
+            )
+            _Significado.Modulo => self.error(
+                lugar, "'{nombre}' es un módulo, no un valor", "Usa lo que contiene: {nombre}.nombre"
+            )
+        }
+        dar nombre
+    }
+
+    # El número del archivo si 'nombre' es un módulo importado con 'como'.
+    accion modulo(self, nombre: text) -> int? {
+        si self.es_local(nombre) { dar nulo }
+        dar segun self.nombres[nombre] ?? nulo {
+            _Significado.Modulo(numero) => numero
+            _ => nulo
+        }
+    }
+
+    # 'csv.leer', cuando 'csv' es un módulo. Nulo si no tiene lo que se pide.
+    accion miembro(self, modulo: text, nombre: text, lugar: Lugar) -> text? {
+        fijo numero = self.modulo(modulo)
+        si numero == nulo { dar nulo }
+        fijo propios = self.finales[text(numero)]
+        si contains(propios, nombre) && !_es_privado(nombre) { dar propios[nombre] }
+        fijo publicos = claves(propios)
+            |> filter(\otro => !_es_privado(otro))
+            |> ordenar_por(\otro => _PorLetras { texto: otro })
+        fijo parecido = _mas_parecido(nombre, publicos)
+        self.error(lugar, "El módulo '{modulo}' no tiene '{nombre}'",
+            si parecido == nulo { "Contiene: {join(publicos, ", ")}" } sino { "¿Quisiste decir '{parecido}'?" })
+        dar nulo
+    }
+
+    # El nombre de una estructura, que puede ser 'modulo.Tabla'.
+    accion final_de_forma(self, nombre: text, lugar: Lugar) -> text {
+        fijo partes = split(nombre, ".")
+        si len(partes) == 1 { dar self.final(nombre, lugar) }
+        dar self.miembro(partes[0], partes[1], lugar) ?? nombre
+    }
+
+    accion tipo(self, tipo: Tipo?, lugar: Lugar) {
+        segun tipo {
+            nulo => {}
+            Tipo.Simple(nombre) => {
+                si !es_tipo_basico(nombre) && !contains(self.genericos, nombre) {
+                    self.final_de_forma(nombre, lugar)
+                }
+            }
+            Tipo.Generico(nombre, datos) => {
+                si !contains(self.genericos, nombre) { self.final_de_forma(nombre, lugar) }
+                bucle dado en datos { self.tipo(dado, lugar) }
+            }
+            Tipo.Lista(interno) | Tipo.Opcional(interno) => self.tipo(interno, lugar)
+            Tipo.Funcion(parametros, resultado) => {
+                bucle parametro en parametros { self.tipo(parametro, lugar) }
+                self.tipo(resultado, lugar)
+            }
+        }
+    }
+
+    # ---------- Órdenes ----------
+
+    accion bloque(self, ordenes: [Orden]) =>
+        self.en_ambito(\ { self.ordenes(ordenes, falso) }, _conjunto(_declarados(ordenes)))
+
+    accion ordenes(self, ordenes: [Orden], arriba: bool) {
+        # Las acciones y los tipos de un bloque se pueden usar desde su primera línea.
+        si !arriba {
+            fijo ambito = self.ambitos[len(self.ambitos) - 1]
+            bucle orden en filter(ordenes, _declara_sin_ejecutar) {
+                fijo nombre = _declarados([orden])[0]
+                self.declarar(nombre)
+                si !_es_accion(orden) {
+                    ambito.tipos[nombre] = nombre + _MARCA + text(self.cuenta.tipos)
+                    self.cuenta.tipos += 1
+                }
+            }
+        }
+        bucle orden en ordenes { self.orden(orden, arriba) }
+    }
+
+    # El nombre de una declaración: arriba del archivo es global.
+    accion declaracion(self, nombre: text, arriba: bool, lugar: Lugar) -> text {
+        si arriba { dar self.final(nombre, lugar) }
+        self.declarar(nombre)
+        dar nombre
+    }
+
+    # Los motores conocen los tipos por su nombre, así que los de un bloque llevan uno propio.
+    accion declaracion_de_tipo(self, nombre: text, arriba: bool, lugar: Lugar) -> text {
+        fijo final = self.declaracion(nombre, arriba, lugar)
+        dar si arriba { final } sino { self.tipo_local(nombre) ?? final }
+    }
+
+    accion orden(self, orden: Orden, arriba: bool) {
+        fijo lugar = orden.lugar
+        segun orden.clase {
+            ClaseOrden.Variable(nombre, cambia, tipo, valor) => {
+                self.tipo(tipo, lugar)
+                self.expr(valor)
+                orden.clase = ClaseOrden.Variable(self.declaracion(nombre, arriba, lugar), cambia, tipo, valor)
+            }
+            # Las claves que se leen del mapa son los nombres originales.
+            ClaseOrden.AbreMapa(nombres, resto, cambia, valor) => {
+                self.expr(valor)
+                fijo finales = map(nombres, \nombre => self.declaracion(nombre, arriba, lugar))
+                fijo resto_final = si resto == nulo { nulo } sino { self.declaracion(resto, arriba, lugar) }
+                orden.clase = ClaseOrden.AbreMapa(finales, resto_final, cambia, valor)
+            }
+            ClaseOrden.AbreLista(nombres, resto, cambia, valor) => {
+                self.expr(valor)
+                fijo finales = map(nombres, \nombre => self.declaracion(nombre, arriba, lugar))
+                fijo resto_final = si resto == nulo { nulo } sino { self.declaracion(resto, arriba, lugar) }
+                orden.clase = ClaseOrden.AbreLista(finales, resto_final, cambia, valor)
+            }
+            ClaseOrden.Asigna(destino, valor) => {
+                self.expr(valor)
+                segun destino.clase {
+                    ClaseExpr.Campo(objeto, nombre) si self.modulo_de(objeto) != nulo => self.error(
+                        destino.lugar, "No se puede cambiar '{nombre}' desde otro archivo",
+                        "Crea en ese módulo una acción que lo cambie, y llámala"
+                    )
+                    _ => {
+                        bucle hijo en hijos(destino) { self.expr(hijo) }
+                        self.nombre_suelto(destino)
+                    }
+                }
+            }
+            ClaseOrden.Accion(funcion) => {
+                funcion.nombre = self.declaracion(funcion.nombre, arriba, lugar)
+                self.con_genericos(funcion.genericos, \ { self.funcion(funcion, lugar) })
+            }
+            ClaseOrden.Estructura(nombre, genericos, contratos, campos, metodos) => {
+                fijo final = self.declaracion_de_tipo(nombre, arriba, lugar)
+                self.con_genericos(genericos, \ {
+                    fijo cumple = map(contratos, \contrato => self.final_de_forma(contrato, lugar))
+                    orden.clase = ClaseOrden.Estructura(final, genericos, cumple, campos, metodos)
+                    self.campos(campos)
+                    bucle metodo en metodos { self.metodo(metodo) }
+                })
+            }
+            ClaseOrden.Contrato(nombre, metodos) => {
+                orden.clase = ClaseOrden.Contrato(self.declaracion_de_tipo(nombre, arriba, lugar), metodos)
+                bucle metodo en metodos { self.metodo(metodo) }
+            }
+            ClaseOrden.Opciones(nombre, variantes) => {
+                orden.clase = ClaseOrden.Opciones(self.declaracion_de_tipo(nombre, arriba, lugar), variantes)
+                bucle variante en variantes { self.campos(variante.datos) }
+            }
+            ClaseOrden.Paralelo(cuerpo) => self.en_accion(cuerpo, \ {})
+            ClaseOrden.Dar(valor) => si valor != nulo { self.expr(valor) }
+            ClaseOrden.Decir(valor) | ClaseOrden.Evalua(valor) => self.expr(valor)
+            ClaseOrden.Si(condicion, entonces, si_no) => {
+                self.expr(condicion)
+                self.bloque(entonces)
+                si si_no != nulo { self.bloque(si_no) }
+            }
+            ClaseOrden.Segun(sujeto, casos) => {
+                self.expr(sujeto)
+                bucle caso en casos {
+                    self.caso(caso.patron, caso.condicion, \ { self.bloque(caso.cuerpo) })
+                }
+            }
+            ClaseOrden.Repite(valor, cuerpo) | ClaseOrden.Mientras(valor, cuerpo) => {
+                self.expr(valor)
+                self.bloque(cuerpo)
+            }
+            ClaseOrden.Recorre(nombre, segundo, origen, cuerpo) => {
+                self.expr(origen)
+                self.con_nombres(_con_resto([nombre], segundo), cuerpo)
+            }
+            ClaseOrden.Intentar(cuerpo, error, respaldo) => {
+                self.bloque(cuerpo)
+                self.con_nombres(_con_resto([], error), respaldo)
+            }
+            ClaseOrden.Usar | ClaseOrden.Parar | ClaseOrden.Seguir => {}
+        }
+    }
+
+    accion con_nombres(self, nombres: [text], cuerpo: [Orden]) => self.en_ambito(\ {
+        bucle nombre en nombres { self.declarar(nombre) }
+        self.bloque(cuerpo)
+    })
+
+    accion con_genericos(self, genericos: [text], adentro: accion()) {
+        fijo antes = self.genericos
+        self.genericos = [...antes, ...genericos]
+        adentro()
+        self.genericos = antes
+    }
+
+    accion funcion(self, funcion: Funcion, lugar: Lugar) {
+        self.tipo(funcion.resultado, lugar)
+        self.en_accion(funcion.cuerpo ?? [], \ { self.parametros(funcion.parametros) })
+    }
+
+    accion metodo(self, metodo: Funcion) => self.con_genericos(metodo.genericos, \ {
+        self.tipo(metodo.resultado, metodo.lugar)
+        self.en_accion(metodo.cuerpo ?? [], \ {
+            self.declarar("self")
+            self.parametros(metodo.parametros)
+        })
+    })
+
+    accion parametros(self, parametros: [Parametro]) {
+        bucle parametro en parametros {
+            self.campos([parametro])
+            self.declarar(parametro.nombre)
+        }
+    }
+
+    accion campos(self, campos: [Parametro]) {
+        bucle campo en campos {
+            fijo { tipo, defecto, lugar } = campo
+            self.tipo(tipo, lugar)
+            si defecto != nulo { self.expr(defecto) }
+        }
+    }
+
+    # ---------- Expresiones ----------
+
+    accion nombre_suelto(self, expr: Expr) {
+        segun expr.clase {
+            ClaseExpr.Nombre(nombre) => expr.clase = ClaseExpr.Nombre(self.final(nombre, expr.lugar))
+            _ => {}
+        }
+    }
+
+    accion expr(self, expr: Expr) {
+        segun expr.clase {
+            ClaseExpr.Nombre => self.nombre_suelto(expr)
+            ClaseExpr.Campo(objeto, nombre) => self.campo(expr, objeto, nombre)
+            ClaseExpr.Forma(nombre, campos) => {
+                expr.clase = ClaseExpr.Forma(self.final_de_forma(nombre, expr.lugar), campos)
+                bucle campo en campos { self.expr(campo.valor) }
+            }
+            ClaseExpr.Lambda(parametros, cuerpo) => self.en_accion(cuerpo, \ {
+                bucle parametro en parametros { self.declarar(parametro) }
+            })
+            ClaseExpr.Tarea(cuerpo) => self.en_accion(cuerpo, \ {})
+            ClaseExpr.Segun(sujeto, casos) => {
+                self.expr(sujeto)
+                bucle caso en casos {
+                    self.caso(caso.patron, caso.condicion, \ { self.expr(caso.valor) })
+                }
+            }
+            _ => bucle hijo en hijos(expr) { self.expr(hijo) }
+        }
+    }
+
+    # 'csv.leer' pasa a ser el nombre de esa acción en el programa completo.
+    accion modulo_de(self, objeto: Expr) -> text? => segun objeto.clase {
+        ClaseExpr.Nombre(suelto) si self.modulo(suelto) != nulo => suelto
+        _ => nulo
+    }
+
+    accion campo(self, expr: Expr, objeto: Expr, nombre: text) {
+        fijo modulo = self.modulo_de(objeto)
+        si modulo == nulo {
+            self.expr(objeto)
+        } sino {
+            fijo final = self.miembro(modulo, nombre, expr.lugar)
+            si final != nulo { expr.clase = ClaseExpr.Nombre(final) }
+        }
+    }
+
+    accion caso(self, patron: Patron, condicion: Expr?, adentro: accion()) => self.en_ambito(\ {
+        self.patron(patron)
+        si condicion != nulo { self.expr(condicion) }
+        adentro()
+    })
+
+    accion patron(self, patron: Patron) {
+        segun patron {
+            Patron.Cualquiera => {}
+            Patron.Atrapa(nombre) => self.declarar(nombre)
+            Patron.Igual(valor) => self.expr(valor)
+            Patron.Opcion(camino, datos) => {
+                self.expr(camino)
+                self.patrones(datos)
+            }
+            Patron.Lista(patrones, _, resto) => {
+                self.patrones(patrones)
+                si resto != nulo { self.declarar(resto) }
+            }
+            Patron.Mapa(campos) => self.patrones(map(campos, \campo => campo.patron))
+            Patron.Alguno(patrones) => self.patrones(patrones)
+        }
+    }
+
+    accion patrones(self, patrones: [Patron]) {
+        bucle patron en patrones { self.patron(patron) }
+    }
+}
+
+accion _con_resto(nombres: [text], resto: text?) -> [text] => si resto == nulo { nombres } sino { [...nombres, resto] }
+
+accion _es_accion(orden: Orden) -> bool => segun orden.clase {
+    ClaseOrden.Accion => verdadero
+    _ => falso
+}
+
+accion _declara_sin_ejecutar(orden: Orden) -> bool => segun orden.clase {
+    ClaseOrden.Accion | ClaseOrden.Opciones | ClaseOrden.Estructura | ClaseOrden.Contrato => verdadero
+    _ => falso
+}
+
+# ---------- Sugerencias ----------
+
+# Ordena por el código de cada letra, y no como un diccionario.
+estructura _PorLetras {
+    texto: text
+    accion comparar(self, otro: _PorLetras) -> int =>
+        si self.texto < otro.texto { -1 } sino si self.texto == otro.texto { 0 } sino { 1 }
+}
+
+# El candidato más cercano, si se parece tanto que debe de ser un error de tipeo.
+accion _mas_parecido(nombre: text, candidatos: [text]) -> text? {
+    fijo limite = segun len(nombre) {
+        0..3 => -1
+        3..6 => 1
+        6..9 => 2
+        _ => 3
+    }
+    dato mejor: text? = nulo
+    dato menor = limite + 1
+    bucle candidato en candidatos {
+        fijo errores = _distancia(nombre, candidato)
+        si errores < menor {
+            mejor = candidato
+            menor = errores
+        }
+    }
+    dar mejor
+}
+
+# Cuántas letras hay que cambiar, agregar o quitar. Intercambiar dos vecinas cuenta como una.
+accion _distancia(a: text, b: text) -> int {
+    fijo filas = [rango(0, len(b), 1, verdadero)]
+    bucle i en 1..=len(a) {
+        fijo fila = [i]
+        bucle j en 1..=len(b) {
+            fijo cambio = si a[i - 1] == b[j - 1] { 0 } sino { 1 }
+            dato mejor = math.min(filas[i - 1][j] + 1, math.min(fila[j - 1] + 1, filas[i - 1][j - 1] + cambio))
+            si i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                mejor = math.min(mejor, filas[i - 2][j - 2] + 1)
+            }
+            push(fila, mejor)
+        }
+        push(filas, fila)
+    }
+    dar filas[len(a)][len(b)]
+}

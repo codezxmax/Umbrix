@@ -43,13 +43,13 @@ act vista_principal(req) {
             "Construye apps de escritorio, webs modernas e IA con un solo lenguaje",
             "Diseño glassmorphism, explorador local rápido, búsqueda documental, puentes Python/JS y chat IA — todo orquestado desde Umbrix (.urx).",
             ui_btn("Constructor Visual VB6", "uxTab('vb6')")
-            + ui_btn_ghost("Abrir Playground .urx", "uxTab('play')")
-            + ui_btn_ghost("Abrir Archivos", "uxTab('files');cargarArchivos()")
+                + ui_btn_ghost("Abrir Playground .urx", "uxTab('play')")
+                + ui_btn_ghost("Abrir Archivos", "uxTab('files');cargarArchivos()")
         )
         + ui_grid(3,
             ui_stat("43", "Módulos en std/*.urx")
-            + ui_stat("90+", "Pruebas en puro .urx")
-            + ui_stat("0 MB", "Sin Electron · Ventana nativa")
+                + ui_stat("90+", "Pruebas en puro .urx")
+                + ui_stat("0 MB", "Sin Electron · Ventana nativa")
         )
         + "</div>"
 
@@ -58,19 +58,19 @@ act vista_principal(req) {
             ui_card(
                 "Paleta Visual estilo VB6 (clic para agregar)",
                 "<div style=\"display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;\">"
-                + ui_btn("+ Hero", "vbAdd('hero')")
-                + ui_btn("+ Tarjeta", "vbAdd('card')")
-                + ui_btn("+ Gráfico SVG", "vbAdd('chart')")
-                + ui_btn("+ Formulario", "vbAdd('form')")
-                + ui_btn_ghost("Limpiar", "vbClear()")
-                + "</div>"
-                + "<div id=\"vb-preview\" style=\"padding:12px;border:1px dashed var(--border);border-radius:12px;min-height:220px;\">Haz clic en un bloque arriba para diseñar tu app visualmente...</div>"
+                    + ui_btn("+ Hero", "vbAdd('hero')")
+                    + ui_btn("+ Tarjeta", "vbAdd('card')")
+                    + ui_btn("+ Gráfico SVG", "vbAdd('chart')")
+                    + ui_btn("+ Formulario", "vbAdd('form')")
+                    + ui_btn_ghost("Limpiar", "vbClear()")
+                    + "</div>"
+                    + "<div id=\"vb-preview\" style=\"padding:12px;border:1px dashed var(--border);border-radius:12px;min-height:220px;\">Haz clic en un bloque arriba para diseñar tu app visualmente...</div>"
             )
-            + ui_card(
-                "Código Umbrix (.urx) Generado Automáticamente",
-                "<pre id=\"vb-code\"># Agrega bloques a la izquierda para generar código .urx...</pre>"
-                + "<div style=\"margin-top:10px;\">" + ui_btn("Enviar al Playground ▶", "vbToPlay()") + "</div>"
-            )
+                + ui_card(
+                    "Código Umbrix (.urx) Generado Automáticamente",
+                    "<pre id=\"vb-code\"># Agrega bloques a la izquierda para generar código .urx...</pre>"
+                        + "<div style=\"margin-top:10px;\">" + ui_btn("Enviar al Playground ▶", "vbToPlay()") + "</div>"
+                )
         )
         + "</div>"
 
@@ -78,8 +78,8 @@ act vista_principal(req) {
         + ui_card(
             "Playground Umbrix (.urx) en Vivo",
             "<textarea id=\"urx-code\" rows=\"8\"># Escribe código Umbrix (.urx) y dale a Ejecutar!\nact doble(x: int) -> int => x * 2\ndef total = [1, 2, 3, 4, 5] |> map(doble) |> sum\nsay \"Resultado en vivo: \{total\}\"</textarea>"
-            + ui_btn("▶ Ejecutar .urx", "runUrx()")
-            + "<pre id=\"urx-out\" style=\"margin-top:12px;\">Pulsa Ejecutar para correr tu código .urx...</pre>"
+                + ui_btn("▶ Ejecutar .urx", "runUrx()")
+                + "<pre id=\"urx-out\" style=\"margin-top:12px;\">Pulsa Ejecutar para correr tu código .urx...</pre>"
         )
         + "</div>"
 
@@ -88,14 +88,14 @@ act vista_principal(req) {
             ui_card(
                 "Explorador de Archivos",
                 "<div style=\"display:flex;gap:8px;margin-bottom:8px;\"><input id=\"dir\" value=\".\" style=\"margin:0;\">"
-                + ui_btn("Ir", "cargarArchivos()") + "</div>"
-                + "<div id=\"files-list\" style=\"max-height:380px;overflow:auto;\">Cargando...</div>"
+                    + ui_btn("Ir", "cargarArchivos()") + "</div>"
+                    + "<div id=\"files-list\" style=\"max-height:380px;overflow:auto;\">Cargando...</div>"
             )
-            + ui_card(
-                "Vista Previa de Archivo",
-                "<div id=\"preview-name\" style=\"font-size:12px;color:var(--muted);margin-bottom:8px;\">Haz clic en un archivo...</div>"
-                + "<pre id=\"preview-body\">Selecciona cualquier archivo .urx, .md, .json o .txt.</pre>"
-            )
+                + ui_card(
+                    "Vista Previa de Archivo",
+                    "<div id=\"preview-name\" style=\"font-size:12px;color:var(--muted);margin-bottom:8px;\">Haz clic en un archivo...</div>"
+                        + "<pre id=\"preview-body\">Selecciona cualquier archivo .urx, .md, .json o .txt.</pre>"
+                )
         )
         + "</div>"
 
@@ -103,8 +103,8 @@ act vista_principal(req) {
         + ui_card(
             "Buscador Documental Full-Text (std/docs.urx)",
             "<div style=\"display:flex;gap:8px;margin-bottom:10px;\"><input id=\"doc-dir\" value=\".\" placeholder=\"Carpeta a indexar\" style=\"max-width:220px;margin:0;\"><input id=\"q\" value=\"Umbrix\" placeholder=\"Buscar texto...\" style=\"margin:0;\">"
-            + ui_btn("Buscar", "buscarDocs()") + "</div>"
-            + "<pre id=\"out_docs\">Presiona Buscar para escanear documentos .urx, .md y .txt.</pre>"
+                + ui_btn("Buscar", "buscarDocs()") + "</div>"
+                + "<pre id=\"out_docs\">Presiona Buscar para escanear documentos .urx, .md y .txt.</pre>"
         )
         + "</div>"
 
@@ -112,9 +112,9 @@ act vista_principal(req) {
         + ui_card(
             "Consola de Puentes Multi-Lenguaje (std/interop.urx)",
             "<select id=\"bridge-lang\"><option value=\"python\">Python</option><option value=\"js\">JavaScript (Node.js)</option></select>"
-            + "<textarea id=\"bridge-code\" rows=\"4\">print('Hola desde Python ejecutado dentro de Umbrix Studio! 2^10 =', 2**10)</textarea>"
-            + ui_btn("▶ Ejecutar puente", "runBridge()")
-            + "<pre id=\"bridge-out\" style=\"margin-top:12px;\">Salida del puente aparecerá aquí...</pre>"
+                + "<textarea id=\"bridge-code\" rows=\"4\">print('Hola desde Python ejecutado dentro de Umbrix Studio! 2^10 =', 2**10)</textarea>"
+                + ui_btn("▶ Ejecutar puente", "runBridge()")
+                + "<pre id=\"bridge-out\" style=\"margin-top:12px;\">Salida del puente aparecerá aquí...</pre>"
         )
         + "</div>"
 
@@ -122,9 +122,9 @@ act vista_principal(req) {
         + ui_card(
             "Chat IA Local (Ollama · std/ai.urx)",
             "<input id=\"ai-model\" value=\"llama3\" placeholder=\"Modelo Ollama (ej. llama3, qwen2.5)\">"
-            + "<textarea id=\"ai-prompt\" rows=\"3\" placeholder=\"Escribe tu pregunta...\"></textarea>"
-            + ui_btn("Enviar a IA", "sendAI()")
-            + "<pre id=\"ai-out\" style=\"margin-top:12px;\">Conecta Ollama en 127.0.0.1:11434 para chatear en vivo.</pre>"
+                + "<textarea id=\"ai-prompt\" rows=\"3\" placeholder=\"Escribe tu pregunta...\"></textarea>"
+                + ui_btn("Enviar a IA", "sendAI()")
+                + "<pre id=\"ai-out\" style=\"margin-top:12px;\">Conecta Ollama en 127.0.0.1:11434 para chatear en vivo.</pre>"
         )
         + "</div>"
 

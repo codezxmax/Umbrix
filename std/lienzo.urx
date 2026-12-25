@@ -1,0 +1,95 @@
+###
+  std/lienzo.urx — Dibujos y juegos en 2D: figuras, textos, imágenes, teclado y ratón
+
+  Un programa abre el lienzo y da la acción que dibuja cada cuadro:
+
+    usar "std/lienzo"
+    dato x = 0.0
+    lienzo_abrir(400, 300, "Mi juego")
+    lienzo_animar(\segundos {
+        si tecla("derecha") { x += 200.0 * segundos }
+        dibujar_fondo("negro")
+        dibujar_circulo(x, 150, 20, "amarillo")
+    })
+
+  Con 'umbrix run' se abre en una ventana del navegador. Con 'umbrix build --web juego.urx'
+  se obtiene una página que funciona sola y se puede publicar.
+
+  Las medidas son puntos desde la esquina de arriba a la izquierda. Los colores son nombres
+  en español ("rojo", "celeste", "transparente"...) o códigos como "#e03131" y "#0008".
+###
+
+# Prepara el espacio para dibujar. Es lo primero que hace un juego.
+accion lienzo_abrir(ancho: int, alto: int, titulo: text = "Umbrix") => lienzo.abrir(ancho, alto, titulo)
+
+# Llama a la acción unas 60 veces por segundo, hasta lienzo_detener(). Recibe los segundos
+# que pasaron desde el cuadro anterior: multiplica por ellos las velocidades, y el juego irá
+# igual de rápido en cualquier equipo.
+accion lienzo_animar(cuadro: any) => lienzo.animar(cuadro)
+
+accion lienzo_detener() => lienzo.detener()
+
+# ---------- Dibujar ----------
+
+# Borra todo y pinta el fondo.
+accion dibujar_fondo(color: text = "blanco") => lienzo.limpiar(color)
+
+# Con borde: 2 dibuja solo el contorno, de ese grosor.
+accion dibujar_rectangulo(x: any, y: any, ancho: any, alto: any, color: text, borde: any = 0) =>
+    lienzo.rectangulo(x, y, ancho, alto, color, borde)
+
+# (x, y) es el centro.
+accion dibujar_circulo(x: any, y: any, radio: any, color: text, borde: any = 0) => lienzo.circulo(x, y, radio, color, borde)
+
+accion dibujar_linea(x1: any, y1: any, x2: any, y2: any, color: text, grosor: any = 1) => lienzo.linea(x1, y1, x2, y2, color, grosor)
+
+# Une los puntos en orden: dibujar_poligono([[10, 90], [50, 10], [90, 90]], "verde")
+accion dibujar_poligono(puntos: [[any]], color: text, borde: any = 0) => lienzo.poligono(puntos, color, borde)
+
+# El texto empieza en (x, y), o queda centrado en x con alineado: "centro".
+accion dibujar_texto(texto: any, x: any, y: any, color: text = "negro", tamano: any = 16, alineado: text = "izquierda") =>
+    lienzo.texto(texto, x, y, color, tamano, alineado)
+
+# Mientras la imagen se descarga no dibuja nada y da falso.
+accion dibujar_imagen(archivo: text, x: any, y: any, ancho: any = nulo, alto: any = nulo) -> bool =>
+    si ancho == nulo || alto == nulo { lienzo.imagen(archivo, x, y) } sino { lienzo.imagen(archivo, x, y, ancho, alto) }
+
+# ---------- Teclado y ratón ----------
+
+# Si la tecla está pulsada: "izquierda", "derecha", "arriba", "abajo", "espacio", "entrar",
+# "escape", "mayus", "control", "tab", "borrar", una letra en minúscula o un número.
+accion tecla(nombre: text) -> bool => contains(lienzo.teclas(), nombre)
+
+# Solo en el cuadro en que se pulsa: para saltar o disparar una vez por pulsación.
+accion tecla_nueva(nombre: text) -> bool => contains(lienzo.teclas(verdadero), nombre)
+
+# Las teclas de este cuadro, en el orden en que se pulsaron.
+accion teclas_nuevas() -> [text] => lienzo.teclas(verdadero)
+
+# { x, y, pulsado, clic }: 'clic' solo es verdadero en el cuadro en que se pulsa. Un dedo
+# sobre la pantalla cuenta como el ratón.
+accion raton() -> map => lienzo.raton()
+
+# ---------- Choques ----------
+
+# Un rectángulo del juego: un personaje, un ladrillo o un botón.
+estructura Caja {
+    x: any
+    y: any
+    ancho: any
+    alto: any
+
+    # Si las dos se tocan.
+    accion choca(self, otra: Caja) -> bool =>
+        self.x < otra.x + otra.ancho && otra.x < self.x + self.ancho
+        && self.y < otra.y + otra.alto && otra.y < self.y + self.alto
+
+    accion contiene(self, x: any, y: any) -> bool =>
+        x >= self.x && x < self.x + self.ancho && y >= self.y && y < self.y + self.alto
+
+    accion dibujar(self, color: text, borde: any = 0) => dibujar_rectangulo(self.x, self.y, self.ancho, self.alto, color, borde)
+}
+
+# Distancia entre dos puntos. Dos círculos chocan si es menor que la suma de sus radios.
+accion distancia_puntos(x1: any, y1: any, x2: any, y2: any) -> float =>
+    math.sqrt(float((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1)))

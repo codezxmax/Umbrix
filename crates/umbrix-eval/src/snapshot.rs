@@ -1,99 +1,59 @@
-//! Copies an environment into a `Send` form so `spawn` can hand it to another thread.
+//! Copies values into a `Send` form so a background task can use them on another thread.
 //!
 //! Values are reference counted with `Rc`, which cannot cross threads. The graph is
 //! therefore flattened into indexed nodes (sharing and cycles are preserved) and
 //! rebuilt on the other side. The background block works on its own copy: it sees
 //! every variable, but its changes do not reach the original program.
 
+use crate::channel::Channel;
+use crate::ir::{Proto, VariantInfo};
+use crate::native::Native;
 use crate::task::Task;
-use crate::value::{Env, ShapeInstance, UserAction, Value, VariantValue};
+use crate::text::Text;
+use crate::value::{CellRef, Closure, ShapeDef, ShapeInstance, Value, VariantValue};
 use crate::value_map::ValueMap;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use umbrix_ast::{Param, Stmt};
 
 #[derive(Clone)]
-enum FlatValue {
+enum Flat {
     Int(i64),
     Float(f64),
     Bool(bool),
-    Text(String),
-    Builtin(String),
-    Void,
-    List(usize),
-    Map(usize),
-    Shape(String, usize),
-    Action(usize),
-    Variant(VariantValue),
+    Text(Text),
+    Builtin(Native),
+    Constructor(Arc<VariantInfo>),
     Task(Arc<Task>),
+    Channel(Arc<Channel>),
+    Void,
+    /// Any value that others may share, by node number.
+    Node(usize),
 }
 
 enum Node {
-    List(Vec<FlatValue>),
-    Map(Vec<(String, FlatValue)>),
+    List(Vec<Flat>),
+    Map(Vec<(Text, Flat)>),
+    Shape(Arc<ShapeDef>, Vec<(Text, Flat)>),
+    Variant(Arc<VariantInfo>, Vec<Flat>),
     Action {
-        name: String,
-        params: Vec<Param>,
-        body: Arc<Vec<Stmt>>,
-        closure: usize,
+        proto: Arc<Proto>,
+        upvalues: Vec<usize>,
+        this: Option<Flat>,
     },
-    Env {
-        values: Vec<(String, FlatValue, bool)>,
-        parent: Option<usize>,
-    },
+    Cell(Option<Flat>),
 }
 
+/// Copy of one or more values that may share parts.
 pub struct Snapshot {
     nodes: Vec<Node>,
-    root: Root,
+    roots: Vec<Option<Flat>>,
 }
-
-enum Root {
-    Envs { env: usize, globals: usize },
-    Value(FlatValue),
-}
-
-/// Everything rebuilt from a snapshot, by node number.
-struct Restored {
-    lists: HashMap<usize, ListRef>,
-    maps: HashMap<usize, MapRef>,
-    envs: HashMap<usize, EnvRef>,
-    actions: HashMap<usize, Rc<UserAction>>,
-}
-
-impl Restored {
-    fn value(&self, v: &FlatValue) -> Value {
-        match v {
-            FlatValue::Int(v) => Value::Int(*v),
-            FlatValue::Float(v) => Value::Float(*v),
-            FlatValue::Bool(v) => Value::Bool(*v),
-            FlatValue::Text(v) => Value::Text(v.clone()),
-            FlatValue::Builtin(v) => Value::Builtin(v.clone()),
-            FlatValue::Void => Value::Void,
-            FlatValue::List(i) => Value::List(Rc::clone(&self.lists[i])),
-            FlatValue::Map(i) => Value::Map(Rc::clone(&self.maps[i])),
-            FlatValue::Shape(name, i) => Value::Shape(ShapeInstance {
-                name: name.clone(),
-                fields: Rc::clone(&self.maps[i]),
-            }),
-            FlatValue::Action(i) => Value::Action(Rc::clone(&self.actions[i])),
-            FlatValue::Variant(v) => Value::Variant(Rc::new(v.clone())),
-            FlatValue::Task(t) => Value::Task(Arc::clone(t)),
-        }
-    }
-}
-
-type ListRef = Rc<RefCell<Vec<Value>>>;
-type MapRef = Rc<RefCell<ValueMap>>;
-type EnvRef = Rc<RefCell<Env>>;
 
 enum Pending {
-    List(ListRef),
-    Map(MapRef),
-    Action(Rc<UserAction>),
-    Env(EnvRef),
+    Value(Value),
+    Cell(CellRef),
 }
 
 #[derive(Default)]
@@ -110,189 +70,211 @@ impl Freezer {
         })
     }
 
-    fn env(&mut self, env: &EnvRef) -> usize {
-        self.id(Rc::as_ptr(env).cast(), || Pending::Env(Rc::clone(env)))
+    fn cell(&mut self, cell: &CellRef) -> usize {
+        self.id(Rc::as_ptr(cell).cast(), || Pending::Cell(Rc::clone(cell)))
     }
 
-    fn value(&mut self, v: &Value) -> FlatValue {
-        match v {
-            Value::Int(v) => FlatValue::Int(*v),
-            Value::Float(v) => FlatValue::Float(*v),
-            Value::Bool(v) => FlatValue::Bool(*v),
-            Value::Text(v) => FlatValue::Text(v.clone()),
-            Value::Builtin(v) => FlatValue::Builtin(v.clone()),
-            Value::Void => FlatValue::Void,
-            Value::Variant(v) => FlatValue::Variant((**v).clone()),
-            Value::Task(t) => FlatValue::Task(Arc::clone(t)),
-            Value::List(l) => {
-                FlatValue::List(self.id(Rc::as_ptr(l).cast(), || Pending::List(Rc::clone(l))))
+    fn value(&mut self, v: &Value) -> Flat {
+        let ptr: *const () = match v {
+            Value::Int(v) => return Flat::Int(*v),
+            Value::Float(v) => return Flat::Float(*v),
+            Value::Bool(v) => return Flat::Bool(*v),
+            Value::Text(v) => return Flat::Text(v.clone()),
+            Value::Builtin(v) => return Flat::Builtin(*v),
+            Value::Constructor(v) => return Flat::Constructor(Arc::clone(v)),
+            Value::Task(t) => return Flat::Task(Arc::clone(t)),
+            Value::Channel(c) => return Flat::Channel(Arc::clone(c)),
+            Value::Void => return Flat::Void,
+            Value::List(l) => Rc::as_ptr(l).cast(),
+            Value::Map(m) => Rc::as_ptr(m).cast(),
+            Value::Shape(s) => Rc::as_ptr(s).cast(),
+            Value::Variant(x) => Rc::as_ptr(x).cast(),
+            Value::Action(a) => Rc::as_ptr(a).cast(),
+        };
+        Flat::Node(self.id(ptr, || Pending::Value(v.clone())))
+    }
+
+    fn fields(&mut self, map: &ValueMap) -> Vec<(Text, Flat)> {
+        map.iter().map(|(k, v)| (k.clone(), self.value(v))).collect()
+    }
+
+    fn node(&mut self, at: usize) -> Node {
+        let value = match &self.queue[at] {
+            Pending::Cell(c) => {
+                let c = Rc::clone(c);
+                let inside = c.borrow();
+                return Node::Cell(inside.as_ref().map(|v| self.value(v)));
             }
-            Value::Map(m) => {
-                FlatValue::Map(self.id(Rc::as_ptr(m).cast(), || Pending::Map(Rc::clone(m))))
-            }
-            Value::Shape(s) => FlatValue::Shape(
-                s.name.clone(),
-                self.id(Rc::as_ptr(&s.fields).cast(), || {
-                    Pending::Map(Rc::clone(&s.fields))
-                }),
+            Pending::Value(v) => v.clone(),
+        };
+        match &value {
+            Value::List(l) => Node::List(l.borrow().iter().map(|v| self.value(v)).collect()),
+            Value::Map(m) => Node::Map(self.fields(&m.borrow())),
+            Value::Shape(s) => Node::Shape(Arc::clone(&s.def), self.fields(&s.fields.borrow())),
+            Value::Variant(x) => Node::Variant(
+                Arc::clone(&x.info),
+                x.values.iter().map(|v| self.value(v)).collect(),
             ),
-            Value::Action(a) => {
-                FlatValue::Action(self.id(Rc::as_ptr(a).cast(), || Pending::Action(Rc::clone(a))))
-            }
+            Value::Action(a) => Node::Action {
+                proto: Arc::clone(&a.proto),
+                upvalues: a.upvalues.iter().map(|c| self.cell(c)).collect(),
+                this: a.this.as_ref().map(|v| self.value(v)),
+            },
+            _ => unreachable!("simple values are not queued"),
         }
     }
 }
 
+/// Rebuilds values. Lists, maps, shapes and cells may be part of a cycle, so they are made
+/// empty first; actions and variants cannot change, so they are made when needed.
+struct Thawer<'s> {
+    nodes: &'s [Node],
+    lists: HashMap<usize, Rc<RefCell<Vec<Value>>>>,
+    maps: HashMap<usize, Rc<RefCell<ValueMap>>>,
+    shapes: HashMap<usize, Rc<ShapeInstance>>,
+    cells: HashMap<usize, CellRef>,
+    fixed: HashMap<usize, Value>,
+}
+
+impl Thawer<'_> {
+    fn value(&mut self, v: &Flat) -> Value {
+        let i = match v {
+            Flat::Int(v) => return Value::Int(*v),
+            Flat::Float(v) => return Value::Float(*v),
+            Flat::Bool(v) => return Value::Bool(*v),
+            Flat::Text(v) => return Value::Text(v.clone()),
+            Flat::Builtin(v) => return Value::Builtin(*v),
+            Flat::Constructor(v) => return Value::Constructor(Arc::clone(v)),
+            Flat::Task(t) => return Value::Task(Arc::clone(t)),
+            Flat::Channel(c) => return Value::Channel(Arc::clone(c)),
+            Flat::Void => return Value::Void,
+            Flat::Node(i) => *i,
+        };
+        match &self.nodes[i] {
+            Node::List(_) => Value::List(Rc::clone(&self.lists[&i])),
+            Node::Map(_) => Value::Map(Rc::clone(&self.maps[&i])),
+            Node::Shape(..) => Value::Shape(Rc::clone(&self.shapes[&i])),
+            Node::Cell(_) => unreachable!("cells are not values"),
+            Node::Variant(info, values) => {
+                if let Some(done) = self.fixed.get(&i) {
+                    return done.clone();
+                }
+                let values = values.iter().map(|v| self.value(v)).collect();
+                let made = Value::Variant(Rc::new(VariantValue {
+                    info: Arc::clone(info),
+                    values,
+                }));
+                self.fixed.insert(i, made.clone());
+                made
+            }
+            Node::Action {
+                proto,
+                upvalues,
+                this,
+            } => {
+                if let Some(done) = self.fixed.get(&i) {
+                    return done.clone();
+                }
+                let this = this.as_ref().map(|v| self.value(v));
+                let made = Value::Action(Rc::new(Closure {
+                    proto: Arc::clone(proto),
+                    upvalues: upvalues.iter().map(|c| Rc::clone(&self.cells[c])).collect(),
+                    this,
+                }));
+                self.fixed.insert(i, made.clone());
+                made
+            }
+        }
+    }
+
+    fn fields(&mut self, fields: &[(Text, Flat)]) -> ValueMap {
+        fields
+            .iter()
+            .map(|(k, v)| (k.clone(), self.value(v)))
+            .collect()
+    }
+}
+
 impl Snapshot {
-    pub fn capture(env: &EnvRef, globals: &EnvRef) -> Self {
+    /// Copies several values at once, keeping what they share.
+    pub fn capture<'v>(values: impl IntoIterator<Item = Option<&'v Value>>) -> Self {
         let mut fz = Freezer::default();
-        let globals = fz.env(globals);
-        let env = fz.env(env);
-        Self {
-            nodes: Self::freeze(fz),
-            root: Root::Envs { env, globals },
-        }
-    }
-
-    /// Copies a single value, for the result of a task.
-    pub fn capture_value(value: &Value) -> Self {
-        let mut fz = Freezer::default();
-        let root = Root::Value(fz.value(value));
-        Self {
-            nodes: Self::freeze(fz),
-            root,
-        }
-    }
-
-    fn freeze(mut fz: Freezer) -> Vec<Node> {
+        let roots = values
+            .into_iter()
+            .map(|v| v.map(|v| fz.value(v)))
+            .collect();
         let mut nodes = Vec::new();
         // The queue grows while it is processed; node ids follow queue order.
         while nodes.len() < fz.queue.len() {
-            let node = match &fz.queue[nodes.len()] {
-                Pending::List(l) => {
-                    let l = Rc::clone(l);
-                    let items = l.borrow().iter().map(|v| fz.value(v)).collect();
-                    Node::List(items)
-                }
-                Pending::Map(m) => {
-                    let m = Rc::clone(m);
-                    let items = m
-                        .borrow()
-                        .iter()
-                        .map(|(k, v)| (k.clone(), fz.value(v)))
-                        .collect();
-                    Node::Map(items)
-                }
-                Pending::Action(a) => {
-                    let a = Rc::clone(a);
-                    Node::Action {
-                        name: a.name.clone(),
-                        params: a.params.clone(),
-                        body: Arc::clone(&a.body),
-                        closure: fz.env(&a.closure),
-                    }
-                }
-                Pending::Env(e) => {
-                    let e = Rc::clone(e);
-                    let e = e.borrow();
-                    Node::Env {
-                        values: e
-                            .values
-                            .iter()
-                            .map(|(k, (v, mutable))| (k.clone(), fz.value(v), *mutable))
-                            .collect(),
-                        parent: e.parent.as_ref().map(|p| fz.env(p)),
-                    }
-                }
-            };
-            nodes.push(node);
+            nodes.push(fz.node(nodes.len()));
         }
-        nodes
+        Self { nodes, roots }
     }
 
-    /// Rebuilds the environments on the current thread. Returns `(env, globals)`.
-    pub fn restore_envs(&self) -> (EnvRef, EnvRef) {
-        let restored = self.rebuild();
-        match &self.root {
-            Root::Envs { env, globals } => (
-                Rc::clone(&restored.envs[env]),
-                Rc::clone(&restored.envs[globals]),
-            ),
-            Root::Value(_) => unreachable!("this snapshot holds a single value"),
-        }
+    pub fn of(value: &Value) -> Self {
+        Self::capture([Some(value)])
     }
 
-    /// Rebuilds a value captured with `capture_value`. Each call makes a new copy.
-    pub fn restore_value(&self) -> Value {
-        match &self.root {
-            Root::Value(v) => self.rebuild().value(v),
-            Root::Envs { .. } => unreachable!("this snapshot holds environments"),
-        }
+    /// The only value of a snapshot made with `of`. Each call makes a new copy.
+    pub fn value(&self) -> Value {
+        self.restore().pop().flatten().unwrap_or(Value::Void)
     }
 
-    fn rebuild(&self) -> Restored {
-        let mut out = Restored {
+    /// Rebuilds every value on the current thread.
+    pub fn restore(&self) -> Vec<Option<Value>> {
+        let mut th = Thawer {
+            nodes: &self.nodes,
             lists: HashMap::new(),
             maps: HashMap::new(),
-            envs: HashMap::new(),
-            actions: HashMap::new(),
+            shapes: HashMap::new(),
+            cells: HashMap::new(),
+            fixed: HashMap::new(),
         };
-        // Empty shells first, so cyclic references have something to point at.
         for (i, node) in self.nodes.iter().enumerate() {
             match node {
                 Node::List(_) => {
-                    out.lists.insert(i, Rc::default());
+                    th.lists.insert(i, Rc::default());
                 }
                 Node::Map(_) => {
-                    out.maps.insert(i, Rc::default());
+                    th.maps.insert(i, Rc::default());
                 }
-                Node::Env { .. } => {
-                    out.envs.insert(i, Env::new());
+                Node::Shape(def, _) => {
+                    let shape = ShapeInstance {
+                        def: Arc::clone(def),
+                        fields: RefCell::default(),
+                    };
+                    th.shapes.insert(i, Rc::new(shape));
                 }
-                Node::Action { .. } => {}
-            }
-        }
-        for (i, node) in self.nodes.iter().enumerate() {
-            if let Node::Action {
-                name,
-                params,
-                body,
-                closure,
-            } = node
-            {
-                let action = UserAction {
-                    name: name.clone(),
-                    params: params.clone(),
-                    body: Arc::clone(body),
-                    closure: Rc::clone(&out.envs[closure]),
-                };
-                out.actions.insert(i, Rc::new(action));
+                Node::Cell(_) => {
+                    th.cells.insert(i, Rc::default());
+                }
+                Node::Variant(..) | Node::Action { .. } => {}
             }
         }
         for (i, node) in self.nodes.iter().enumerate() {
             match node {
                 Node::List(items) => {
-                    let items = items.iter().map(|v| out.value(v)).collect();
-                    *out.lists[&i].borrow_mut() = items;
+                    let items = items.iter().map(|v| th.value(v)).collect();
+                    *th.lists[&i].borrow_mut() = items;
                 }
                 Node::Map(items) => {
-                    let items = items
-                        .iter()
-                        .map(|(k, v)| (k.clone(), out.value(v)))
-                        .collect();
-                    *out.maps[&i].borrow_mut() = items;
+                    let items = th.fields(items);
+                    *th.maps[&i].borrow_mut() = items;
                 }
-                Node::Env { values, parent } => {
-                    let mut e = out.envs[&i].borrow_mut();
-                    e.values = values
-                        .iter()
-                        .map(|(k, v, mutable)| (k.clone(), (out.value(v), *mutable)))
-                        .collect();
-                    e.parent = parent.map(|p| Rc::clone(&out.envs[&p]));
+                Node::Shape(_, items) => {
+                    let items = th.fields(items);
+                    *th.shapes[&i].fields.borrow_mut() = items;
                 }
-                Node::Action { .. } => {}
+                Node::Cell(inside) => {
+                    let inside = inside.as_ref().map(|v| th.value(v));
+                    *th.cells[&i].borrow_mut() = inside;
+                }
+                Node::Variant(..) | Node::Action { .. } => {}
             }
         }
-        out
+        self.roots
+            .iter()
+            .map(|r| r.as_ref().map(|v| th.value(v)))
+            .collect()
     }
 }

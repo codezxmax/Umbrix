@@ -1,0 +1,1063 @@
+###
+  Sintaxis: convierte las fichas en el árbol del programa.
+###
+
+usar "std/collections"
+usar "arbol"
+usar "lexico"
+usar "patrones"
+
+estructura Programa { ordenes: [Orden], errores: [Aviso] }
+
+accion analizar(codigo: text, archivo: int = 0) -> Programa {
+    fijo inicio = Lugar { desde: 0, hasta: 0, linea: 1, columna: 1, archivo: archivo }
+    fijo lectura = leer_fichas(codigo, inicio)
+    si len(lectura.errores) > 0 { dar Programa { ordenes: [], errores: lectura.errores } }
+    fijo analizador = _nuevo_analizador(lectura.fichas)
+    fijo ordenes = analizador.programa()
+    dar Programa { ordenes: ordenes, errores: analizador.errores }
+}
+
+# Un nombre escrito en el código.
+estructura _Nombrado { nombre: text, lugar: Lugar }
+
+# Varias órdenes entre llaves y dónde terminan.
+estructura _Bloque { ordenes: [Orden], fin: Lugar }
+
+# Un código más anidado agotaría la memoria reservada para las llamadas.
+fijo _HONDURA_MAXIMA = 400
+
+# Qué se calcula antes. '??' y '|>' van más abajo, con 1 y 2.
+fijo _FUERZAS = {
+    "||": 3, "&&": 4, "==": 5, "!=": 5, "<": 6, "<=": 6, ">": 6, ">=": 6,
+    "..": 7, "..=": 7, "+": 8, "-": 8, "*": 9, "/": 9, "%": 9
+}
+fijo _FUERZA_DE_PATRON = 3
+fijo _FUERZA_DE_SIGNO = 10
+
+fijo _FIN = "fin de archivo"
+
+# Ninguna de estas palabras continúa una expresión: aunque falte cerrar algo, empieza otra orden.
+fijo _EMPIEZAN_ORDEN = ["fijo", "dato", "accion", "estructura", "usar", "bucle", "dar", "decir"]
+# Una línea que empieza con uno de estos signos sigue a la anterior.
+fijo _SIGUEN_LA_LINEA = [".", "?.", "|>"]
+
+# Después de 'decir', estos signos muestran que es la acción y no la orden: 'map(xs, decir)'.
+fijo _TRAS_DECIR = [")", "]", "\}", ",", ";", "|>", _FIN]
+
+accion _nuevo_analizador(fichas: [Ficha]) -> _Analizador =>
+    _Analizador { fichas: fichas, signos: map(fichas, _signo_de), abiertos: _abiertos_antes(fichas) }
+
+# Cuántos paréntesis, corchetes y llaves hay abiertos antes de cada ficha.
+accion _abiertos_antes(fichas: [Ficha]) -> [int] {
+    dato abiertos = 0
+    dar map(fichas, \ficha {
+        fijo antes = abiertos
+        segun _signo_de(ficha) {
+            "(" | "[" | "\{" => abiertos += 1
+            ")" | "]" | "\}" => abiertos = math.max(abiertos - 1, 0)
+            _ => {}
+        }
+        dar antes
+    })
+}
+
+estructura _Analizador {
+    fichas: [Ficha],
+    # La palabra o el signo de cada ficha, o un texto vacío si es otra cosa.
+    signos: [text],
+    abiertos: [int],
+    pos: int = 0,
+    errores: [Aviso] = [],
+    hondura: int = 0,
+    # Leyendo el valor de un caso de 'segun', que termina donde empieza el siguiente: cuántos
+    # paréntesis había abiertos ahí. -1 fuera de un caso.
+    abiertos_en_caso: int = -1,
+    # Leyendo un patrón, donde '|' separa alternativas.
+    en_patron: bool = falso
+
+    accion programa(self) -> [Orden] {
+        fijo ordenes: [Orden] = []
+        bucle mientras verdadero {
+            bucle mientras self.toma(";") {}
+            si self.es(_FIN) { parar }
+            self.agregar_orden(ordenes)
+        }
+        dar ordenes
+    }
+
+    # Lee una orden. Si tiene un error lo anota y sigue con la próxima.
+    accion agregar_orden(self, ordenes: [Orden]) {
+        fijo desde = self.pos
+        fijo hondura = self.hondura
+        intentar {
+            push(ordenes, self.orden())
+            self.exigir_separacion()
+        } si_falla motivo {
+            self.hondura = hondura
+            self.saltar_error(desde, recoger(motivo))
+        }
+    }
+
+    # Dos órdenes en una línea llevan ';' en medio, salvo que la primera termine en '\}'. Si no,
+    # 'decir "Total:" total' olvidaría sin avisar la mitad de lo que dice.
+    accion exigir_separacion(self) {
+        fijo separada = contains([";", "\}"], self.signos[self.pos - 1])
+            || self.es(_FIN) || self.es("\}")
+            || self.actual().lugar.linea > self.previa().lugar.linea
+        si !separada {
+            fijo ficha = self.actual()
+            self.saltar_error(self.pos, Aviso {
+                clase: "Error de sintaxis",
+                mensaje: "Sobra '{_mostrar_ficha(ficha)}', o falta algo antes",
+                lugar: ficha.lugar,
+                ayuda: "Escribe cada instrucción en su línea o sepáralas con ';'. Para mostrar varios valores: decir \"Total: \{total\}\""
+            })
+        }
+    }
+
+    # Anota un error en la orden que empieza en la ficha 'desde' y pasa a la línea siguiente del
+    # mismo bloque.
+    accion saltar_error(self, desde: int, aviso: Aviso) {
+        push(self.errores, aviso)
+        self.abiertos_en_caso = -1
+        self.en_patron = falso
+        fijo leido = math.max(self.pos, desde + 1)
+        dato hondo = 0
+        dato i = desde
+        bucle mientras self.signos[i] != _FIN {
+            fijo signo = self.signos[i]
+            fijo otra_linea = i > desde && !contains(_SIGUEN_LA_LINEA, signo)
+                && self.fichas[i].lugar.linea > self.fichas[i - 1].lugar.linea
+            si otra_linea && hondo == 0 && (i >= leido || contains(_EMPIEZAN_ORDEN, signo)) { parar }
+            segun signo {
+                "\{" => hondo += 1
+                # El final del bloque, salvo que sea una llave suelta.
+                "\}" si hondo == 0 && i > desde => parar
+                "\}" => hondo = math.max(hondo - 1, 0)
+                _ => {}
+            }
+            i += 1
+        }
+        self.pos = i
+    }
+
+    # ---------- Fichas ----------
+
+    accion actual(self) -> Ficha => self.fichas[self.pos]
+
+    accion previa(self) -> Ficha => self.fichas[math.max(self.pos - 1, 0)]
+
+    accion signo(self) -> text => self.signos[self.pos]
+
+    accion es(self, signo: text) -> bool => self.signos[self.pos] == signo
+
+    # El signo que hay más adelante.
+    accion signo_tras(self, lejos: int = 1) -> text => self.signos[self.pos + lejos] ?? ""
+
+    # El nombre que hay más adelante, o un texto vacío.
+    accion nombre_tras(self, lejos: int = 1) -> text {
+        fijo ficha = self.fichas[self.pos + lejos] ?? nulo
+        si ficha == nulo { dar "" }
+        dar segun ficha.clase {
+            ClaseFicha.Nombre(nombre) => nombre
+            _ => ""
+        }
+    }
+
+    accion avanzar(self) -> Ficha {
+        fijo ficha = self.actual()
+        si !self.es(_FIN) { self.pos += 1 }
+        dar ficha
+    }
+
+    # Si lo que viene es ese signo, lo pasa.
+    accion toma(self, signo: text) -> bool {
+        fijo esta = self.es(signo)
+        si esta { self.pos += 1 }
+        dar esta
+    }
+
+    accion exige(self, signo: text, descripcion: text = "'{signo}'") -> Lugar {
+        si !self.es(signo) {
+            self.inesperado("Se esperaba {descripcion}, pero se encontró")
+        }
+        dar self.avanzar().lugar
+    }
+
+    accion inesperado(self, mensaje: text) {
+        fijo ficha = self.actual()
+        error_de_sintaxis("{mensaje} '{_mostrar_ficha(ficha)}'", ficha.lugar)
+    }
+
+    accion nombre(self, contexto: text) -> _Nombrado {
+        fijo nombre = self.nombre_tras(0)
+        si nombre == "" && es_palabra(self.signo()) {
+            error_de_sintaxis(
+                "Se esperaba un nombre {contexto}, pero '{self.signo()}' es una palabra del lenguaje",
+                self.actual().lugar, "Elige otro nombre"
+            )
+        }
+        si nombre == "" { self.inesperado("Se esperaba un nombre {contexto}, pero se encontró") }
+        dar _Nombrado { nombre: nombre, lugar: self.avanzar().lugar }
+    }
+
+    # Un nombre para una variable, que por eso no puede ser una palabra del lenguaje.
+    accion variable(self, contexto: text) -> _Nombrado {
+        fijo nombrado = self.nombre(contexto)
+        si es_palabra(nombrado.nombre) {
+            error_de_sintaxis(
+                "'{nombrado.nombre}' es una palabra del lenguaje y no puede ser un nombre", nombrado.lugar
+            )
+        }
+        dar nombrado
+    }
+
+    accion en_la_misma_linea(self) -> bool => self.actual().lugar.linea == self.previa().lugar.linea
+
+    accion sigue_en_la_linea(self) -> bool =>
+        self.fichas[self.pos + 1].lugar.linea == self.actual().lugar.linea
+
+    accion entrar(self) {
+        self.hondura += 1
+        si self.hondura > _HONDURA_MAXIMA {
+            error_de_sintaxis(
+                "Código demasiado anidado (máximo {_HONDURA_MAXIMA} niveles)", self.actual().lugar
+            )
+        }
+    }
+
+    # Una expresión que va desde 'inicio' hasta la última ficha leída.
+    accion expr(self, clase: ClaseExpr, inicio: Lugar) -> Expr =>
+        Expr { clase: clase, lugar: inicio + self.previa().lugar }
+
+    # ---------- Órdenes ----------
+
+    accion orden(self) -> Orden {
+        self.entrar()
+        fijo inicio = self.actual().lugar
+        fijo clase = segun self.signo() {
+            "fijo" => self.orden_variable(falso)
+            "dato" => self.orden_variable(verdadero)
+            "accion" => ClaseOrden.Accion(self.funcion(verdadero))
+            "estructura" => self.orden_estructura()
+            "usar" => self.orden_usar()
+            "paralelo" => self.orden_paralelo()
+            "dar" => self.orden_dar()
+            "decir" => self.orden_decir()
+            "si" => self.orden_si()
+            "segun" => self.orden_segun()
+            "bucle" => self.orden_bucle()
+            "parar" => self.orden_sola(ClaseOrden.Parar)
+            "seguir" => self.orden_sola(ClaseOrden.Seguir)
+            _ => self.otra_orden()
+        }
+        fijo orden = Orden { clase: clase, lugar: inicio + self.previa().lugar }
+        self.toma(";")
+        self.hondura -= 1
+        dar orden
+    }
+
+    accion orden_sola(self, clase: ClaseOrden) -> ClaseOrden {
+        self.avanzar()
+        dar clase
+    }
+
+    # 'opciones', 'contrato' e 'intentar' solo son especiales delante de un nombre con mayúscula
+    # o de un bloque, así que un programa puede seguir usándolas para sus variables.
+    accion otra_orden(self) -> ClaseOrden {
+        fijo palabra = self.nombre_tras(0)
+        si empieza_en_mayuscula(self.nombre_tras(1)) {
+            si palabra == "opciones" || palabra == "enum" { dar self.orden_opciones() }
+            si palabra == "contrato" || palabra == "contract" { dar self.orden_contrato() }
+        }
+        si (palabra == "intentar" || palabra == "try") && self.signo_tras(1) == "\{" && self.sigue_en_la_linea() {
+            dar self.orden_intentar()
+        }
+        dar self.evaluar_o_asignar()
+    }
+
+    # Las órdenes entre llaves.
+    accion bloque(self) -> [Orden] {
+        self.exige("\{")
+        fijo ordenes: [Orden] = []
+        bucle mientras verdadero {
+            bucle mientras self.toma(";") {}
+            si self.es("\}") || self.es(_FIN) { parar }
+            self.agregar_orden(ordenes)
+        }
+        self.exige("\}")
+        dar ordenes
+    }
+
+    # Lo que hace una rama: '=> orden' o un bloque.
+    accion rama(self) -> [Orden] => si self.toma("=>") { [self.orden()] } sino { self.bloque() }
+
+    accion orden_variable(self, cambia: bool) -> ClaseOrden {
+        self.avanzar()
+        si self.es("\{") {
+            fijo [nombres, resto] = self.nombres_entre("\{", "\}", "mapa")
+            dar ClaseOrden.AbreMapa(nombres, resto, cambia, self.expresion())
+        }
+        si self.es("[") {
+            fijo [nombres, resto] = self.nombres_entre("[", "]", "lista")
+            dar ClaseOrden.AbreLista(nombres, resto, cambia, self.expresion())
+        }
+        fijo { nombre } = self.variable("para la variable")
+        fijo tipo = self.tipo_tras(":")
+        self.exige("=")
+        dar ClaseOrden.Variable(nombre, cambia, tipo, self.expresion())
+    }
+
+    # Los nombres de 'fijo \{ a, ...otros \} =', y el que lleva '...'.
+    accion nombres_entre(self, abre: text, cierra: text, que: text) {
+        self.exige(abre)
+        fijo nombres: [text] = []
+        bucle mientras self.nombre_tras(0) != "" {
+            push(nombres, self.variable("para la desestructuración de {que}").nombre)
+            si !self.toma(",") { parar }
+        }
+        dato resto: text? = nulo
+        si self.toma("...") {
+            resto = self.variable("después de '...'").nombre
+            self.toma(",")
+        }
+        self.exige(cierra)
+        self.exige("=")
+        dar [nombres, resto]
+    }
+
+    # Una acción o un método. El de un contrato puede no tener cuerpo.
+    accion funcion(self, con_cuerpo: bool) -> Funcion {
+        fijo inicio = self.exige("accion", si con_cuerpo { "'accion'" } sino { "una acción del contrato" })
+        fijo { nombre } = self.nombre("para el nombre de la acción")
+        fijo genericos = self.genericos()
+        fijo parametros = self.parametros()
+        fijo resultado = self.tipo_tras("->")
+        dato cuerpo: [Orden]? = nulo
+        si self.toma("=>") {
+            cuerpo = self.cuerpo_de_flecha()
+            self.toma(";")
+        } sino si con_cuerpo || self.es("\{") {
+            cuerpo = self.bloque()
+        }
+        dar Funcion {
+            nombre: nombre, genericos: genericos, parametros: parametros, resultado: resultado,
+            cuerpo: cuerpo, lugar: inicio + self.previa().lugar
+        }
+    }
+
+    # Lo que sigue a '=>' en una acción: el valor que da, o una sola orden como 'decir x'.
+    accion cuerpo_de_flecha(self) -> [Orden] {
+        fijo es_orden = segun self.signo() {
+            "dar" | "bucle" | "parar" | "seguir" => verdadero
+            "decir" => !contains(_TRAS_DECIR, self.signo_tras(1)) && self.sigue_en_la_linea()
+            _ => falso
+        }
+        si es_orden { dar [self.orden()] }
+        fijo valor = self.expresion()
+        dar [Orden { clase: ClaseOrden.Dar(valor), lugar: valor.lugar }]
+    }
+
+    # '<T, U>' después del nombre de una acción o de una estructura.
+    accion genericos(self) -> [text] {
+        fijo nombres: [text] = []
+        si self.toma("<") {
+            bucle mientras verdadero {
+                push(nombres, self.nombre("para el tipo genérico").nombre)
+                si !self.toma(",") { parar }
+            }
+            self.exige(">")
+        }
+        dar nombres
+    }
+
+    accion parametros(self) -> [Parametro] {
+        self.exige("(")
+        fijo parametros: [Parametro] = []
+        bucle mientras !self.es(")") {
+            fijo { nombre, lugar } = self.variable("para el parámetro")
+            si alguno(parametros, \otro => otro.nombre == nombre) {
+                error_de_sintaxis("El parámetro '{nombre}' está repetido", lugar)
+            }
+            fijo parametro = self.con_tipo_y_defecto(nombre, lugar)
+            fijo anterior = parametros[len(parametros) - 1] ?? nulo
+            si parametro.defecto == nulo && anterior?.defecto != nulo {
+                error_de_sintaxis(
+                    "El parámetro '{nombre}' debe tener valor por defecto, porque el anterior lo tiene", lugar
+                )
+            }
+            push(parametros, parametro)
+            si !self.toma(",") { parar }
+        }
+        self.exige(")")
+        dar parametros
+    }
+
+    # ': tipo = valor' después de un parámetro o de un campo.
+    accion con_tipo_y_defecto(self, nombre: text, lugar: Lugar) -> Parametro {
+        fijo tipo = self.tipo_tras(":")
+        fijo defecto = si self.toma("=") { self.expresion() } sino { nulo }
+        dar Parametro { nombre: nombre, tipo: tipo, defecto: defecto, lugar: lugar }
+    }
+
+    accion orden_estructura(self) -> ClaseOrden {
+        self.avanzar()
+        fijo { nombre } = self.nombre("para el nombre de la estructura")
+        fijo genericos = self.genericos()
+        fijo contratos: [text] = []
+        si self.toma(":") {
+            bucle mientras verdadero {
+                dato contrato = self.nombre("para el contrato que cumple").nombre
+                # 'figuras.Forma': un contrato de un módulo importado con 'como'.
+                si self.toma(".") { contrato = "{contrato}.{self.nombre("para el contrato del módulo").nombre}" }
+                push(contratos, contrato)
+                si !self.toma(",") { parar }
+            }
+        }
+        self.exige("\{")
+        fijo campos: [Parametro] = []
+        fijo metodos: [Funcion] = []
+        bucle mientras !self.es("\}") && !self.es(_FIN) {
+            si self.es("accion") {
+                push(metodos, self.funcion(verdadero))
+                seguir
+            }
+            fijo campo = self.nombre("para el campo de la estructura")
+            push(campos, self.con_tipo_y_defecto(campo.nombre, campo.lugar))
+            self.toma(",")
+        }
+        self.exige("\}")
+        dar ClaseOrden.Estructura(nombre, genericos, contratos, campos, metodos)
+    }
+
+    accion orden_contrato(self) -> ClaseOrden {
+        self.avanzar()
+        fijo { nombre } = self.nombre("para el nombre del contrato")
+        self.exige("\{")
+        fijo metodos: [Funcion] = []
+        bucle mientras !self.es("\}") && !self.es(_FIN) {
+            push(metodos, self.funcion(falso))
+            self.toma(",")
+            self.toma(";")
+        }
+        self.exige("\}")
+        dar ClaseOrden.Contrato(nombre, metodos)
+    }
+
+    accion orden_opciones(self) -> ClaseOrden {
+        self.avanzar()
+        fijo { nombre } = self.nombre("para el nombre de las opciones")
+        self.exige("\{")
+        fijo variantes: [Variante] = []
+        bucle mientras !self.es("\}") && !self.es(_FIN) {
+            fijo opcion = self.nombre("para la opción")
+            si alguno(variantes, \otra => otra.nombre == opcion.nombre) {
+                error_de_sintaxis("La opción '{opcion.nombre}' está repetida en '{nombre}'", opcion.lugar)
+            }
+            fijo datos = si self.es("(") { self.parametros() } sino { [] }
+            push(variantes, Variante { nombre: opcion.nombre, datos: datos })
+            self.toma(",")
+        }
+        self.exige("\}")
+        dar ClaseOrden.Opciones(nombre, variantes)
+    }
+
+    accion orden_usar(self) -> ClaseOrden {
+        self.avanzar()
+        fijo ruta = segun self.actual().clase {
+            ClaseFicha.Texto(ruta) => ruta
+            _ => self.inesperado("Se esperaba la ruta del módulo entre comillas tras 'usar', se encontró")
+        }
+        self.avanzar()
+        dato alias: text? = nulo
+        si contains(["como", "as"], self.nombre_tras(0)) && self.en_la_misma_linea() {
+            self.avanzar()
+            alias = self.variable("para el módulo").nombre
+        }
+        dar ClaseOrden.Usar(ruta, alias)
+    }
+
+    accion orden_intentar(self) -> ClaseOrden {
+        self.avanzar()
+        fijo cuerpo = self.bloque()
+        self.exige("si_falla", "'si_falla' después del bloque de 'intentar'")
+        fijo error = si self.es("\{") { nulo } sino { self.variable("para el error").nombre }
+        dar ClaseOrden.Intentar(cuerpo, error, self.bloque())
+    }
+
+    accion orden_paralelo(self) -> ClaseOrden {
+        self.avanzar()
+        dar ClaseOrden.Paralelo(self.bloque())
+    }
+
+    accion orden_dar(self) -> ClaseOrden {
+        self.avanzar()
+        fijo termina = contains([";", ",", "\}", _FIN], self.signo()) || !self.en_la_misma_linea()
+        dar ClaseOrden.Dar(si termina { nulo } sino { self.expresion() })
+    }
+
+    accion orden_decir(self) -> ClaseOrden {
+        self.avanzar()
+        dar ClaseOrden.Decir(self.expresion())
+    }
+
+    accion orden_si(self) -> ClaseOrden {
+        self.avanzar()
+        fijo condicion = self.expresion()
+        fijo entonces = self.rama()
+        dato si_no: [Orden]? = nulo
+        si self.toma("sino") {
+            fijo inicio = self.actual().lugar
+            si self.es("si") {
+                fijo clase = self.orden_si()
+                si_no = [Orden { clase: clase, lugar: inicio + self.previa().lugar }]
+            } sino {
+                si_no = self.rama()
+            }
+        }
+        dar ClaseOrden.Si(condicion, entonces, si_no)
+    }
+
+    accion orden_segun(self) -> ClaseOrden {
+        self.avanzar()
+        fijo sujeto = self.expresion()
+        self.exige("\{")
+        fijo casos: [Caso] = []
+        bucle mientras !self.es("\}") && !self.es(_FIN) {
+            fijo { patron, condicion } = self.cabeza_de_caso()
+            fijo cuerpo = si self.es("\{") { self.bloque() } sino { [self.valor_de_caso(\() => self.orden())] }
+            push(casos, Caso { patron: patron, condicion: condicion, cuerpo: cuerpo })
+            self.toma(",")
+        }
+        self.exige("\}")
+        dar ClaseOrden.Segun(sujeto, casos)
+    }
+
+    # 'patron | patron si condicion =>'
+    accion cabeza_de_caso(self) {
+        fijo inicio = self.actual().lugar
+        fijo opciones: [Patron] = []
+        bucle mientras verdadero {
+            fijo antes = self.en_patron
+            self.en_patron = verdadero
+            fijo expr = self.expresion(_FUERZA_DE_PATRON)
+            self.en_patron = antes
+            push(opciones, a_patron(expr, verdadero))
+            si !self.toma("|") { parar }
+        }
+        fijo patron = una_de(opciones, inicio + self.previa().lugar)
+        fijo condicion = si self.toma("si") { self.expresion() } sino { nulo }
+        self.exige("=>")
+        dar { patron, condicion }
+    }
+
+    accion orden_bucle(self) -> ClaseOrden {
+        self.avanzar()
+        si self.toma("mientras") { dar ClaseOrden.Mientras(self.expresion(), self.bloque()) }
+        si self.nombre_tras(0) != "" && contains(["en", ","], self.signo_tras(1)) {
+            fijo { nombre } = self.variable("para la variable del bucle")
+            fijo segundo = si self.toma(",") { self.variable("para el valor del bucle").nombre } sino { nulo }
+            self.exige("en")
+            dar ClaseOrden.Recorre(nombre, segundo, self.expresion(), self.bloque())
+        }
+        dar ClaseOrden.Repite(self.expresion(), self.bloque())
+    }
+
+    accion evaluar_o_asignar(self) -> ClaseOrden {
+        fijo destino = self.expresion()
+        fijo signo = self.signo()
+        si !contains(["=", "+=", "-=", "*=", "/=", "%="], signo) { dar ClaseOrden.Evalua(destino) }
+        self.avanzar()
+        dato valor = self.expresion()
+        si signo != "=" {
+            # 'a += b' es 'a = a + b': una llamada en 'a' se haría dos veces.
+            si _tiene_llamadas(destino) {
+                error_de_sintaxis(
+                    "La asignación abreviada no admite llamadas en el lado izquierdo", destino.lugar,
+                    "Guarda antes el resultado de la llamada en una variable"
+                )
+            }
+            valor = self.expr(ClaseExpr.Binaria(destino, signo[0], valor), destino.lugar)
+        }
+        dar segun destino.clase {
+            ClaseExpr.Nombre | ClaseExpr.Indice | ClaseExpr.Campo => ClaseOrden.Asigna(destino, valor)
+            _ => error_de_sintaxis(
+                "Objetivo de asignación inválido", destino.lugar,
+                "Solo se puede asignar a variables, índices (lista[i]) o campos (obj.campo)"
+            )
+        }
+    }
+
+    # ---------- Tipos ----------
+
+    # El tipo que sigue a ':' o a '->', si lo hay.
+    accion tipo_tras(self, signo: text) -> Tipo? => si self.toma(signo) { self.tipo() } sino { nulo }
+
+    accion tipo(self) -> Tipo {
+        self.entrar()
+        fijo tipo = self.tipo_simple()
+        self.hondura -= 1
+        dar si self.toma("?") { Tipo.Opcional(tipo) } sino { tipo }
+    }
+
+    accion tipo_simple(self) -> Tipo {
+        si self.toma("[") {
+            fijo elemento = self.tipo()
+            self.exige("]")
+            dar Tipo.Lista(elemento)
+        }
+        # 'accion(int, text) -> bool', o solo 'accion'
+        si self.toma("accion") {
+            si !self.toma("(") { dar Tipo.Simple("any") }
+            fijo parametros = self.tipos_hasta(")")
+            dar Tipo.Funcion(parametros, self.tipo_tras("->") ?? Tipo.Simple("any"))
+        }
+        dato nombre = self.nombre_tras(0)
+        si nombre == "" { self.inesperado("Se esperaba un tipo, pero se encontró") }
+        self.avanzar()
+        # 'csv.Tabla': un tipo de un módulo importado con 'como'.
+        si self.toma(".") { nombre = "{nombre}.{self.nombre("para el tipo del módulo").nombre}" }
+        si !es_tipo_basico(nombre) && self.toma("<") {
+            dar Tipo.Generico(nombre, self.tipos_hasta(">"))
+        }
+        dar Tipo.Simple(nombre)
+    }
+
+    accion tipos_hasta(self, cierra: text) -> [Tipo] {
+        fijo tipos: [Tipo] = []
+        bucle mientras !self.es(cierra) && !self.es(_FIN) {
+            push(tipos, self.tipo())
+            si !self.toma(",") { parar }
+        }
+        self.exige(cierra)
+        dar tipos
+    }
+
+    # ---------- Expresiones ----------
+
+    # Una expresión cuyas operaciones tienen al menos esa fuerza.
+    accion expresion(self, minima: int = 0) -> Expr {
+        self.entrar()
+        fijo inicio = self.actual().lugar
+        dato izquierda = self.operando()
+        bucle mientras verdadero {
+            fijo signo = self.signo()
+            # '(', '[' y '.' siguen a la expresión solo en la línea donde termina.
+            fijo pegado = self.en_la_misma_linea()
+            segun signo {
+                "(" si pegado => izquierda = self.expr(self.llamada(izquierda), inicio)
+                "[" si pegado => {
+                    self.avanzar()
+                    fijo indice = self.expresion()
+                    self.exige("]")
+                    izquierda = self.expr(ClaseExpr.Indice(izquierda, indice), inicio)
+                }
+                # Nada más empieza con un punto, así que '.campo' también puede ir en otra línea.
+                "." | "?." => izquierda = self.campo(izquierda, inicio)
+                "??" | "si_falla" si minima <= 1 => {
+                    self.avanzar()
+                    izquierda = self.expr(ClaseExpr.Rescate(izquierda, self.expresion(2)), inicio)
+                }
+                "|" si self.en_patron && minima == 0 => {
+                    self.avanzar()
+                    izquierda = alternativas(izquierda, self.expresion(_FUERZA_DE_PATRON))
+                }
+                "|>" si minima <= 2 => {
+                    self.avanzar()
+                    izquierda = self.expr(_pasar_a(izquierda, self.expresion(3)), inicio)
+                }
+                _ => {
+                    si !contains(_FUERZAS, signo) || _FUERZAS[signo] < minima { parar }
+                    # Un caso '-1 => ...' no es el valor anterior menos uno.
+                    si signo == "-" && self.abiertos_en_caso == self.abiertos[self.pos] && self.empieza_un_negativo() { parar }
+                    izquierda = self.operacion(izquierda, inicio)
+                }
+            }
+        }
+        self.hondura -= 1
+        dar izquierda
+    }
+
+    # Si un '-' empieza la línea y toca lo que sigue, como en '-1 => ...'.
+    accion empieza_un_negativo(self) -> bool {
+        fijo fin = self.actual().lugar.hasta
+        dar !self.en_la_misma_linea() && self.fichas[self.pos + 1].lugar.desde == fin
+    }
+
+    accion operacion(self, izquierda: Expr, inicio: Lugar) -> Expr {
+        fijo signo = self.avanzar().clase.valor
+        fijo fuerza = _FUERZAS[signo] + 1
+        fijo derecha = self.expresion(fuerza)
+        si signo != ".." && signo != "..=" {
+            dar self.expr(ClaseExpr.Binaria(izquierda, signo, derecha), inicio)
+        }
+        fijo con_fin = signo == "..="
+        # '0..10 paso 2' se recorre con la nativa 'rango'.
+        si contains(["paso", "step"], self.nombre_tras(0)) && self.en_la_misma_linea() {
+            fijo lugar = self.avanzar().lugar
+            fijo argumentos = [izquierda, derecha, self.expresion(fuerza)]
+            si con_fin { push(argumentos, Expr { clase: ClaseExpr.Logico(verdadero), lugar: lugar }) }
+            dar _llamada_nativa("__rango", argumentos, inicio + self.previa().lugar)
+        }
+        si con_fin && self.en_patron { dar self.expr(ClaseExpr.Binaria(izquierda, "..=", derecha), inicio) }
+        dato fin = derecha
+        si con_fin {
+            fijo uno = Expr { clase: ClaseExpr.Entero(1), lugar: derecha.lugar }
+            fin = Expr { clase: ClaseExpr.Binaria(derecha, "+", uno), lugar: derecha.lugar }
+        }
+        dar self.expr(ClaseExpr.Binaria(izquierda, "..", fin), inicio)
+    }
+
+    # '.campo' o '?.campo'
+    accion campo(self, objeto: Expr, inicio: Lugar) -> Expr {
+        fijo opcional = self.avanzar().clase.valor == "?."
+        fijo { nombre } = self.nombre("para el nombre del campo")
+        si opcional { dar self.expr(ClaseExpr.CampoOpcional(objeto, nombre), inicio) }
+        # 'csv.Tabla \{ ... \}': una estructura de un módulo importado con 'como'.
+        si empieza_en_mayuscula(nombre) && self.vienen_campos() {
+            segun objeto.clase {
+                ClaseExpr.Nombre(modulo) si !empieza_en_mayuscula(modulo) =>
+                    dar self.forma("{modulo}.{nombre}", inicio)
+                _ => {}
+            }
+        }
+        dar self.expr(ClaseExpr.Campo(objeto, nombre), inicio)
+    }
+
+    accion llamada(self, funcion: Expr) -> ClaseExpr {
+        self.exige("(")
+        fijo argumentos: [Expr] = []
+        fijo con_nombre: [text] = []
+        bucle mientras !self.es(")") {
+            fijo argumento = self.argumento()
+            segun argumento.clase {
+                ClaseExpr.ConNombre(nombre, _) => {
+                    si contains(con_nombre, nombre) {
+                        error_de_sintaxis("El argumento '{nombre}' está repetido", argumento.lugar)
+                    }
+                    push(con_nombre, nombre)
+                }
+                _ si len(con_nombre) > 0 => error_de_sintaxis(
+                    "Los argumentos sin nombre van antes que los que llevan nombre", argumento.lugar
+                )
+                _ => {}
+            }
+            push(argumentos, argumento)
+            si !self.toma(",") { parar }
+        }
+        self.exige(")")
+        dar ClaseExpr.Llamada(funcion, argumentos)
+    }
+
+    # 'nombre: valor' o un elemento
+    accion argumento(self) -> Expr {
+        fijo ficha = self.actual()
+        fijo nombre = self.nombre_tras(0)
+        si nombre == "" || self.signo_tras(1) != ":" { dar self.elemento() }
+        self.pos += 2
+        dar self.expr(ClaseExpr.ConNombre(nombre, self.expresion()), ficha.lugar)
+    }
+
+    # '...valores' o una expresión
+    accion elemento(self) -> Expr {
+        si !self.es("...") { dar self.expresion() }
+        fijo inicio = self.avanzar().lugar
+        # En un patrón, el resto puede no tener nombre.
+        fijo valor = si self.es("]") || self.es("\}") {
+            Expr { clase: ClaseExpr.Hueco, lugar: inicio }
+        } sino {
+            self.expresion(2)
+        }
+        dar self.expr(ClaseExpr.Esparcido(valor), inicio)
+    }
+
+    accion operando(self) -> Expr {
+        fijo { clase, lugar } = self.avanzar()
+        dar segun clase {
+            ClaseFicha.Entero(valor) => self.expr(ClaseExpr.Entero(valor), lugar)
+            ClaseFicha.Decimal(valor) => self.expr(ClaseExpr.Decimal(valor), lugar)
+            ClaseFicha.Texto(valor) => self.expr(ClaseExpr.Texto(valor), lugar)
+            ClaseFicha.Plantilla(piezas) =>
+                self.expr(ClaseExpr.Plantilla(map(piezas, \pieza => _a_parte(pieza, lugar))), lugar)
+            # 'Jugador \{ nombre: "Ana" \}'
+            ClaseFicha.Nombre(nombre) si empieza_en_mayuscula(nombre) && self.vienen_campos() =>
+                self.forma(nombre, lugar)
+            ClaseFicha.Nombre(nombre) => self.expr(ClaseExpr.Nombre(nombre), lugar)
+            ClaseFicha.Signo(signo) => self.expr(self.operando_con_signo(signo, lugar), lugar)
+            ClaseFicha.Fin => self.inesperado("Expresión inesperada")
+        }
+    }
+
+    # Lo que empieza con un signo o una palabra del lenguaje, que ya se leyó.
+    accion operando_con_signo(self, signo: text, lugar: Lugar) -> ClaseExpr => segun signo {
+        "verdadero" => ClaseExpr.Logico(verdadero)
+        "falso" => ClaseExpr.Logico(falso)
+        "nulo" => ClaseExpr.Nulo
+        "_" => ClaseExpr.Hueco
+        # Así funciona '"hola" |> decir'.
+        "decir" => ClaseExpr.Nombre("say")
+        "-" | "!" => ClaseExpr.Unaria(signo, self.expresion(_FUERZA_DE_SIGNO))
+        "(" => self.grupo()
+        "[" => self.lista()
+        "\{" => self.mapa()
+        "\\" => self.lambda()
+        "si" => self.eleccion(lugar)
+        "segun" => self.segun_con_valor()
+        "paralelo" => ClaseExpr.Tarea(self.bloque())
+        "puente" => self.puente_a()
+        _ => self.operando_imposible()
+    }
+
+    accion operando_imposible(self) {
+        self.pos -= 1
+        self.inesperado("Expresión inesperada")
+    }
+
+    accion grupo(self) -> ClaseExpr {
+        fijo valor = self.expresion()
+        self.exige(")")
+        dar ClaseExpr.Grupo(valor)
+    }
+
+    accion lista(self) -> ClaseExpr {
+        fijo elementos: [Expr] = []
+        bucle mientras !self.es("]") {
+            push(elementos, self.elemento())
+            si !self.toma(",") { parar }
+        }
+        self.exige("]")
+        dar ClaseExpr.Lista(elementos)
+    }
+
+    accion mapa(self) -> ClaseExpr {
+        fijo entradas: [Entrada] = []
+        bucle mientras !self.es("\}") && !self.es(_FIN) {
+            push(entradas, self.entrada())
+            si !self.toma(",") { parar }
+        }
+        self.exige("\}")
+        dar ClaseExpr.Mapa(entradas)
+    }
+
+    # 'clave: valor', '...otro' o solo 'nombre', que toma la variable con ese nombre.
+    accion entrada(self) -> Entrada {
+        si self.es("...") { dar Entrada { clave: "", valor: self.elemento() } }
+        fijo ficha = self.actual()
+        fijo clave = segun ficha.clase {
+            ClaseFicha.Nombre(nombre) => nombre
+            ClaseFicha.Texto(texto) => texto
+            _ => self.inesperado("Se esperaba una clave (identificador o texto) en el mapa, se encontró")
+        }
+        fijo es_corta = self.nombre_tras(0) != "" && contains([",", "\}"], self.signo_tras(1))
+        self.avanzar()
+        si es_corta { dar Entrada { clave: clave, valor: self.expr(ClaseExpr.Nombre(clave), ficha.lugar) } }
+        self.exige(":")
+        dar Entrada { clave: clave, valor: self.expresion() }
+    }
+
+    # Distingue 'Punto \{ x: 1 \}' del bloque que sigue en 'bucle e en Estado \{ ... \}'.
+    accion vienen_campos(self) -> bool => self.es("\{")
+        && (self.signo_tras(1) == "\}" || (self.nombre_tras(1) != "" && self.signo_tras(2) == ":"))
+
+    accion forma(self, nombre: text, inicio: Lugar) -> Expr {
+        self.exige("\{")
+        fijo campos: [Entrada] = []
+        bucle mientras !self.es("\}") && !self.es(_FIN) {
+            fijo campo = self.nombre("para el campo")
+            si alguno(campos, \otro => otro.clave == campo.nombre) {
+                error_de_sintaxis("El campo '{campo.nombre}' está repetido", campo.lugar)
+            }
+            self.exige(":")
+            push(campos, Entrada { clave: campo.nombre, valor: self.expresion() })
+            si !self.toma(",") { parar }
+        }
+        self.exige("\}")
+        dar self.expr(ClaseExpr.Forma(nombre, campos), inicio)
+    }
+
+    accion eleccion(self, inicio: Lugar) -> ClaseExpr {
+        fijo condicion = self.expresion()
+        fijo entonces = self.valor_de_rama()
+        si !self.toma("sino") {
+            error_de_sintaxis(
+                "Un 'si' usado como valor necesita 'sino'", inicio,
+                "Ejemplo: fijo tipo = si edad >= 18 \{ \"adulto\" \} sino \{ \"menor\" \}"
+            )
+        }
+        fijo si_no = si self.es("si") { self.operando() } sino { self.valor_de_rama() }
+        dar ClaseExpr.Eleccion(condicion, entonces, si_no)
+    }
+
+    accion valor_de_rama(self) -> Expr {
+        si self.toma("=>") { dar self.expresion() }
+        self.exige("\{", "'\{' o '=>'")
+        fijo valor = self.expresion()
+        self.exige("\}", "'\}' (cada rama de un 'si' usado como valor lleva una sola expresión)")
+        dar valor
+    }
+
+    accion segun_con_valor(self) -> ClaseExpr {
+        fijo sujeto = self.expresion()
+        self.exige("\{")
+        fijo casos: [CasoValor] = []
+        bucle mientras !self.es("\}") && !self.es(_FIN) {
+            fijo { patron, condicion } = self.cabeza_de_caso()
+            fijo valor = self.valor_de_caso(\() => self.expresion())
+            push(casos, CasoValor { patron: patron, condicion: condicion, valor: valor })
+            self.toma(",")
+        }
+        self.exige("\}")
+        dar ClaseExpr.Segun(sujeto, casos)
+    }
+
+    # Lee lo que da o hace un caso, hasta donde empieza el siguiente.
+    accion valor_de_caso(self, leer: accion()) {
+        fijo antes = self.abiertos_en_caso
+        self.abiertos_en_caso = self.abiertos[self.pos]
+        fijo valor = leer()
+        self.abiertos_en_caso = antes
+        dar valor
+    }
+
+    accion lambda(self) -> ClaseExpr {
+        fijo parametros: [text] = []
+        fijo entre_parentesis = self.toma("(")
+        # '\ \{ ... \}' y '\ => ...' no tienen parámetros.
+        si !self.es("\{") && !self.es("=>") && !(entre_parentesis && self.es(")")) {
+            bucle mientras verdadero {
+                push(parametros, self.variable("para el parámetro de la lambda").nombre)
+                si !self.toma(",") { parar }
+            }
+        }
+        si entre_parentesis { self.exige(")") }
+        # '\x \{ ... \}' es un bloque de órdenes; '\x => \{ ... \}' da un mapa.
+        si self.es("\{") { dar ClaseExpr.Lambda(parametros, self.bloque()) }
+        self.exige("=>", "'=>' o '\{'")
+        dar ClaseExpr.Lambda(parametros, self.cuerpo_de_flecha())
+    }
+
+    accion puente_a(self) -> ClaseExpr {
+        fijo lenguaje = self.nombre("para el lenguaje de bridge (ej. python, js)").nombre
+        dar ClaseExpr.Puente(lenguaje, self.expresion(_FUERZA_DE_SIGNO))
+    }
+}
+
+accion _signo_de(ficha: Ficha) -> text => segun ficha.clase {
+    ClaseFicha.Signo(signo) => signo
+    ClaseFicha.Fin => _FIN
+    _ => ""
+}
+
+accion _mostrar_ficha(ficha: Ficha) -> text => segun ficha.clase {
+    ClaseFicha.Entero(valor) => text(valor)
+    ClaseFicha.Decimal(valor) => text(valor)
+    ClaseFicha.Texto(valor) => "\"{valor}\""
+    ClaseFicha.Plantilla => "texto"
+    ClaseFicha.Nombre(valor) | ClaseFicha.Signo(valor) => valor
+    ClaseFicha.Fin => _FIN
+}
+
+accion _tiene_llamadas(expr: Expr) -> bool {
+    dato hay = falso
+    recorrer([expr], \nodo {
+        segun nodo.clase {
+            ClaseExpr.Llamada | ClaseExpr.Puente => hay = verdadero
+            _ => {}
+        }
+    })
+    dar hay
+}
+
+accion _llamada_nativa(nombre: text, argumentos: [Expr], lugar: Lugar) -> Expr {
+    fijo nativa = Expr { clase: ClaseExpr.Nombre(nombre), lugar: lugar }
+    dar Expr { clase: ClaseExpr.Llamada(nativa, argumentos), lugar: lugar }
+}
+
+# El valor de 'x |> f(_, _)', que se calcula una sola vez.
+fijo _PASADO = "__valor"
+
+# 'valor |> f(a, _)' es 'f(a, valor)', y sin '_' el valor va primero.
+accion _pasar_a(valor: Expr, destino: Expr) -> ClaseExpr => segun destino.clase {
+    ClaseExpr.Llamada(funcion, argumentos) si len(filter(argumentos, _es_hueco)) == 1 => ClaseExpr.Llamada(
+        funcion, map(argumentos, \argumento => si _es_hueco(argumento) { valor } sino { argumento })
+    )
+    ClaseExpr.Llamada(funcion, argumentos) si alguno(argumentos, _es_hueco) => _pasar_varias_veces(valor, destino, funcion, argumentos)
+    ClaseExpr.Llamada(funcion, argumentos) => ClaseExpr.Llamada(funcion, [valor, ...argumentos])
+    _ => ClaseExpr.Llamada(destino, [valor])
+}
+
+accion _pasar_varias_veces(valor: Expr, destino: Expr, funcion: Expr, argumentos: [Expr]) -> ClaseExpr {
+    fijo lugar = valor.lugar + destino.lugar
+    fijo pasados = map(argumentos, \argumento => si _es_hueco(argumento) {
+        Expr { clase: ClaseExpr.Nombre(_PASADO), lugar: argumento.lugar }
+    } sino {
+        argumento
+    })
+    fijo llamada = Expr { clase: ClaseExpr.Llamada(funcion, pasados), lugar: lugar }
+    fijo cuerpo = [Orden { clase: ClaseOrden.Dar(llamada), lugar: lugar }]
+    dar ClaseExpr.Llamada(Expr { clase: ClaseExpr.Lambda([_PASADO], cuerpo), lugar: lugar }, [valor])
+}
+
+accion _es_hueco(expr: Expr) -> bool => segun expr.clase {
+    ClaseExpr.Hueco => verdadero
+    _ => falso
+}
+
+# ---------- Interpolaciones ----------
+
+fijo _AYUDA_DE_LLAVES = "Si '\{' es texto literal (CSS, JSON...), escríbelo como '\\\{' y '\\\}'"
+fijo _AYUDA_DE_FORMATO = join([
+    "Ejemplos: \{x:.2\} dos decimales", "\{x:miles\} separa los miles", "\{x:miles.2\}", "\{x:.1%\} porcentaje",
+    "\{x:05\} ceros a la izquierda", "\{x:>10\}", "\{x:<10\} y \{x:^10\} para alinear", "\{x:x\} y \{x:b\}"
+], ", ")
+
+accion _a_parte(pieza: Pieza, texto: Lugar) -> Parte => segun pieza {
+    Pieza.Literal(literal) => Parte.Literal(literal)
+    Pieza.Codigo(codigo, lugar, formato) => Parte.Valor(_con_formato(_leer_codigo(codigo, lugar, texto), formato))
+}
+
+accion _con_formato(valor: Expr, formato: text?) -> Expr {
+    si formato == nulo { dar valor }
+    si !intentar(\ { formatear(0, formato) }).ok {
+        error_de_sintaxis("Formato desconocido '{formato}'", valor.lugar, _AYUDA_DE_FORMATO)
+    }
+    fijo como = Expr { clase: ClaseExpr.Texto(formato), lugar: valor.lugar }
+    dar _llamada_nativa("__formatear", [valor, como], valor.lugar)
+}
+
+# La expresión de una interpolación. Si no se conoce su lugar, todo se señala en el texto.
+accion _leer_codigo(codigo: text, lugar: Lugar?, texto: Lugar) -> Expr {
+    fijo { fichas, errores } = leer_fichas(codigo, lugar ?? texto)
+    si lugar == nulo {
+        bucle ficha en fichas { _llevar_a(ficha, texto) }
+        bucle error en errores { error.lugar = texto }
+    }
+    intentar {
+        si len(errores) > 0 { lanzar(errores[0]) }
+        fijo analizador = _nuevo_analizador(fichas)
+        fijo expr = analizador.expresion()
+        si !analizador.es(_FIN) {
+            fijo ficha = analizador.actual()
+            error_de_sintaxis("Token inesperado '{_mostrar_ficha(ficha)}' dentro de la expresión", ficha.lugar)
+        }
+        dar expr
+    } si_falla motivo {
+        fijo aviso = recoger(motivo)
+        aviso.ayuda = _AYUDA_DE_LLAVES
+        dar lanzar(aviso)
+    }
+}
+
+accion _llevar_a(ficha: Ficha, lugar: Lugar) {
+    ficha.lugar = lugar
+    segun ficha.clase {
+        ClaseFicha.Plantilla(piezas) => ficha.clase = ClaseFicha.Plantilla(map(piezas, _sin_lugar))
+        _ => {}
+    }
+}
+
+accion _sin_lugar(pieza: Pieza) -> Pieza => segun pieza {
+    Pieza.Codigo(codigo, _, formato) => Pieza.Codigo(codigo, nulo, formato)
+    Pieza.Literal => pieza
+}

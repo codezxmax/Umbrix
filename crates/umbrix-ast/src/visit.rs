@@ -1,6 +1,6 @@
 //! Read-only traversal of the AST, shared by the module loader and the compilers.
 
-use crate::ast::{AssignTarget, Expr, ExprKind, MatchPattern, Program, Stmt, StmtKind, TemplatePart};
+use crate::ast::{AssignTarget, Expr, ExprKind, Program, Stmt, StmtKind, TemplatePart};
 use crate::span::Span;
 use std::collections::{HashMap, HashSet};
 
@@ -34,6 +34,27 @@ pub fn walk_stmts<'a>(
                 walk_stmts(body, on_stmt, on_expr)
             }
             StmtKind::Spawn { body } => walk_stmts(body, on_stmt, on_expr),
+            StmtKind::Try { body, handler, .. } => {
+                walk_stmts(body, on_stmt, on_expr);
+                walk_stmts(handler, on_stmt, on_expr);
+            }
+            StmtKind::ContractDecl { methods, .. } => {
+                for m in methods {
+                    for d in m.params.iter().filter_map(|p| p.default.as_ref()) {
+                        walk_expr(d, on_stmt, on_expr);
+                    }
+                    walk_stmts(m.body.as_deref().unwrap_or_default(), on_stmt, on_expr);
+                }
+            }
+            StmtKind::EnumDecl { variants, .. } => {
+                for d in variants
+                    .iter()
+                    .flat_map(|v| &v.fields)
+                    .filter_map(|f| f.default.as_ref())
+                {
+                    walk_expr(d, on_stmt, on_expr);
+                }
+            }
             StmtKind::ShapeDecl {
                 fields, methods, ..
             } => {
@@ -64,7 +85,7 @@ pub fn walk_stmts<'a>(
             StmtKind::Match { subject, arms } => {
                 walk_expr(subject, on_stmt, on_expr);
                 for arm in arms {
-                    if let MatchPattern::Expr(e) = &arm.pattern {
+                    for e in arm.pattern.exprs().into_iter().chain(&arm.guard) {
                         walk_expr(e, on_stmt, on_expr);
                     }
                     walk_stmts(&arm.body, on_stmt, on_expr);
@@ -79,7 +100,6 @@ pub fn walk_stmts<'a>(
                 walk_stmts(body, on_stmt, on_expr);
             }
             StmtKind::Use { .. }
-            | StmtKind::EnumDecl { .. }
             | StmtKind::Give(None)
             | StmtKind::Stop
             | StmtKind::Skip => {}
@@ -105,7 +125,10 @@ pub fn walk_expr<'a>(
         ExprKind::Map(fields) | ExprKind::ShapeInit { fields, .. } => {
             fields.iter().for_each(|(_, e)| walk_expr(e, on_stmt, on_expr))
         }
-        ExprKind::Lambda { body: e, .. }
+        ExprKind::Lambda { body, .. } => walk_stmts(body, on_stmt, on_expr),
+        ExprKind::Spread(e)
+        | ExprKind::Named { value: e, .. }
+        | ExprKind::OptionalField { object: e, .. }
         | ExprKind::FieldAccess { object: e, .. }
         | ExprKind::Bridge { code: e, .. }
         | ExprKind::Unary { operand: e, .. }
@@ -139,30 +162,46 @@ pub fn walk_expr<'a>(
         }
         ExprKind::Match { subject, arms } => {
             walk_expr(subject, on_stmt, on_expr);
-            for (pattern, value) in arms {
-                if let MatchPattern::Expr(e) = pattern {
+            for arm in arms {
+                for e in arm.pattern.exprs().into_iter().chain(&arm.guard) {
                     walk_expr(e, on_stmt, on_expr);
                 }
-                walk_expr(value, on_stmt, on_expr);
+                walk_expr(&arm.value, on_stmt, on_expr);
             }
         }
         ExprKind::Spawn { body } => walk_stmts(body, on_stmt, on_expr),
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
+        | ExprKind::Null
         | ExprKind::Text(_)
         | ExprKind::Ident(_)
         | ExprKind::Placeholder => {}
     }
 }
 
-/// Every `use "..."` in the program, including the ones inside blocks.
-pub fn collect_uses(program: &Program) -> Vec<(String, Span)> {
+/// The statements of a block in the order they take effect: first the declarations that do
+/// not run any code, so an action may be used above the line where it is written.
+pub fn in_effect_order(stmts: &[Stmt]) -> Vec<&Stmt> {
+    let turn = |s: &Stmt| match s.kind {
+        StmtKind::ContractDecl { .. } => 0,
+        StmtKind::ShapeDecl { .. } => 1,
+        StmtKind::EnumDecl { .. } => 2,
+        StmtKind::ActDecl { .. } => 3,
+        _ => 4,
+    };
+    let mut out: Vec<&Stmt> = stmts.iter().collect();
+    out.sort_by_key(|s| turn(s));
+    out
+}
+
+/// Every `use "..."` in the statements, including the ones inside blocks.
+pub fn uses_in(stmts: &[Stmt]) -> Vec<(String, Span)> {
     let mut out = Vec::new();
     walk_stmts(
-        &program.stmts,
+        stmts,
         &mut |s| {
-            if let StmtKind::Use { path } = &s.kind {
+            if let StmtKind::Use { path, .. } = &s.kind {
                 out.push((path.clone(), s.span));
             }
         },

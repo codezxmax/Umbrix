@@ -1,0 +1,58 @@
+###
+  Las reglas del juego, sin pantalla ni teclado: así se pueden probar.
+###
+
+fijo VIDAS = 6
+
+opciones Estado { Jugando, Ganada, Perdida }
+opciones Jugada { Acierto, Fallo, Repetida, Invalida }
+
+# Sin tildes ni mayúsculas, para que 'a' también descubra la 'á'. La ñ es otra letra.
+accion simple(texto: text) -> text {
+    dato salida = lower(trim(texto))
+    bucle con, sin en { "á": "a", "é": "e", "í": "i", "ó": "o", "ú": "u", "ü": "u" } {
+        salida = replace(salida, con, sin)
+    }
+    dar salida
+}
+
+estructura Partida {
+    palabra: text
+    vidas: int = VIDAS
+    acertadas: [text] = []
+    falladas: [text] = []
+
+    accion estado(self) -> Estado {
+        si self.vidas <= 0 { dar Estado.Perdida }
+        bucle letra en split(simple(self.palabra), "") {
+            si !contains(self.acertadas, letra) { dar Estado.Jugando }
+        }
+        dar Estado.Ganada
+    }
+
+    # Prueba una letra o la palabra entera.
+    accion probar(self, escrito: text) -> Jugada {
+        fijo intento = simple(escrito)
+        fijo palabra = simple(self.palabra)
+        si intento == palabra {
+            self.acertadas = split(palabra, "")
+            dar Jugada.Acierto
+        }
+        si len(intento) != 1 || lower(intento) == upper(intento) { dar Jugada.Invalida }
+        si contains([...self.acertadas, ...self.falladas], intento) { dar Jugada.Repetida }
+        si contains(palabra, intento) {
+            self.acertadas = [...self.acertadas, intento]
+            dar Jugada.Acierto
+        }
+        self.falladas = [...self.falladas, intento]
+        self.vidas -= 1
+        dar Jugada.Fallo
+    }
+
+    # Las letras descubiertas y un guion por cada una de las que faltan.
+    accion a_texto(self) -> text {
+        fijo letras = map(split(self.palabra, ""), \letra =>
+                si contains(self.acertadas, simple(letra)) || self.vidas <= 0 { letra } sino { "_" })
+        dar join(letras, " ")
+    }
+}

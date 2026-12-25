@@ -1,0 +1,176 @@
+# Casos poco comunes que deben dar lo mismo en todos los motores.
+
+# ---------- Valores que pueden faltar ----------
+accion con_respaldo(x: int?) -> int {
+    dato y = x
+    si y == nulo { y = 5 }
+    dar y + 1
+}
+accion leer(n: int) -> int? => si n < 3 { nulo } sino { n * 10 }
+accion hasta_que_haya() -> int {
+    dato intento = 0
+    dato x: int? = nulo
+    bucle mientras x == nulo {
+        intento += 1
+        x = leer(intento)
+    }
+    dar x + 1
+}
+accion con_ramas(x: int?) -> int {
+    dato valor = x
+    si valor == nulo { dar 0 }
+    si valor > 3 {
+        valor = nulo
+        dar 1
+    }
+    dar valor + 1
+}
+accion negado(x: int?) -> int {
+    si !(x != nulo) { dar 0 }
+    dar x
+}
+estructura Nodo { valor: int, siguiente: Nodo? = nulo }
+estructura Pila {
+    cabeza: Nodo? = nulo
+    accion meter(self, v: int) { self.cabeza = Nodo { valor: v, siguiente: self.cabeza } }
+    accion arriba(self) -> int {
+        si self.cabeza != nulo { dar self.cabeza.valor }
+        dar -1
+    }
+}
+fijo pila = Pila {}
+decir [con_respaldo(nulo), con_respaldo(1), hasta_que_haya(), con_ramas(nulo), con_ramas(2), con_ramas(9), negado(nulo), negado(4), pila.arriba()]
+pila.meter(1)
+pila.meter(2)
+decir [pila.arriba(), pila.cabeza?.siguiente?.valor]
+
+# ---------- Acciones genéricas como valores ----------
+accion igual_que<T>(x: T) -> T => x
+fijo misma = igual_que
+decir [misma(3), map([1, 2], igual_que)[0] + 1]
+estructura Caja<T> {
+    valor: T
+    accion con<U>(self, f: accion(T) -> U) -> Caja<U> => Caja { valor: f(self.valor) }
+}
+decir Caja { valor: 4 }.con(\x => "n{x}").valor
+accion saludar(nombre: text, veces: int = 1) -> text => join(map(0..veces, \_i => "hola {nombre}"), ", ")
+fijo saludo = saludar
+decir saludo(veces: 2, nombre: "Ana")
+
+# ---------- 'segun' ----------
+accion signo(x: int) {
+    segun x {
+        1 => decir "uno"
+        -1 => decir "menos uno"
+        _ => decir "otro"
+    }
+}
+signo(1)
+signo(-1)
+fijo numeros = segun 2 {
+    1 => len([10,
+        -3])
+    -2 => 0
+    _ => len([1
+        -3, 4])
+}
+decir numeros
+accion nota(n: float) -> text => segun n {
+    0.0..4.0 => "reprobado"
+    4.0..=7.0 => "aprobado"
+    _ => "imposible"
+}
+decir [nota(3.9), nota(4.0), nota(7.0), nota(7.1)]
+decir segun 5.5 { 1..=5 => "dentro", _ => "fuera" }
+accion logico(b: bool) -> int { segun b {
+    verdadero => dar 1
+    falso => dar 2
+} }
+accion largo(xs: [int]) -> int => segun xs { [] => 0, [_x, ...resto] => 1 + largo(resto) }
+opciones Color { Rojo, Azul }
+opciones Figura { Punto(color: Color), Nada }
+accion cual(f: Figura) -> int => segun f {
+    Figura.Punto(Color.Rojo) => 1
+    Figura.Punto(Color.Azul) => 2
+    Figura.Nada => 3
+}
+accion o_nulo(b: bool?) -> int => segun b { verdadero => 1, falso => 2, nulo => 3 }
+decir [logico(falso), largo([4, 5, 6]), cual(Figura.Punto(Color.Azul)), o_nulo(nulo)]
+accion sin_valor(x: int) { segun x { 1 => dar, 2 => decir "dos", _ => decir "más" } }
+sin_valor(1)
+sin_valor(2)
+
+# ---------- Tipos dentro de bloques ----------
+estructura P { x: int
+    accion m(self) -> text => "de afuera" }
+accion local() -> text {
+    estructura P { x: int, y: int = 2
+        accion m(self) -> text => "de adentro {self.y}" }
+    dar P { x: 1 }.m()
+}
+accion otra() {
+    estructura P { x: int }
+    dar P { x: 1 }
+}
+decir [local(), P { x: 1 }.m()]
+decir [otra(), otra() == P { x: 1 }]
+
+# ---------- '|>' con dos lugares ----------
+dato llamadas = 0
+accion contar() -> int {
+    llamadas += 1
+    dar llamadas
+}
+accion sumar(a: int, b: int) -> int => a + b
+decir contar() |> sumar(_, _)
+decir llamadas
+decir 5 |> sumar(1, _) |> sumar(_, 10)
+
+# ---------- Nombres que se tapan ----------
+fijo tapada = 1
+si verdadero {
+    fijo tapada = map([1, 2], \n => n + tapada)
+    decir tapada
+}
+accion doble_nombre() {
+    fijo n = 10
+    accion usar_n() -> int => n
+    si verdadero {
+        accion interna() -> int => n
+        fijo antes = interna()
+        fijo n = 20
+        decir [antes, interna(), usar_n()]
+    }
+}
+doble_nombre()
+decir intentar(\=> 1 / 0).ok
+
+# ---------- Igualdad ----------
+opciones Lista { Fin, Elemento(valor: int, resto: Lista) }
+accion larga(n: int) -> Lista {
+    dato todo = Lista.Fin
+    bucle i en 0..n { todo = Lista.Elemento(i, todo) }
+    dar todo
+}
+decir [larga(3000) == larga(3000), larga(3000) == larga(2999)]
+estructura Moneda {
+    centavos: int, nota: text = ""
+    accion igual(self, otra: Moneda) -> bool => self.centavos == otra.centavos
+}
+fijo a = Moneda { centavos: 5 }
+fijo b = Moneda { centavos: 5, nota: "otra" }
+decir [a == b, [a] == [b], { m: a } == { m: b }, contains([a], b), posicion([a], b), contains([1, 2], 2.0)]
+fijo vuelta = [1]
+push(vuelta, vuelta)
+fijo vuelta2 = [1]
+push(vuelta2, vuelta2)
+decir vuelta == vuelta2
+
+# ---------- Contratos y tipos comunes ----------
+contrato Animal { accion voz(self) -> text }
+estructura Perro: Animal { accion voz(self) -> text => "guau" }
+estructura Gato: Animal { accion voz(self) -> text => "miau" }
+accion elegir<T>(uno: T, otro: T, primero: bool) -> T => si primero { uno } sino { otro }
+decir elegir(Perro {}, Gato {}, falso).voz()
+fijo quizas: int? = nulo
+decir [elegir(1, quizas, verdadero), elegir(nulo, 3, falso)]

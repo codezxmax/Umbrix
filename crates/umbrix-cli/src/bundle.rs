@@ -45,7 +45,14 @@ fn run_payload(payload: &[u8]) -> Result<i32, String> {
     // Random name, created by us: nobody else can have prepared the folder beforehand.
     let id = umbrix_eval::native_crypto::uuid_v4()?;
     let root = env::temp_dir().join(format!("umbrix_bundle_{}", id));
-    fs::create_dir(&root).map_err(|e| format!("no se pudo crear '{}': {}", root.display(), e))?;
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut folder = fs::DirBuilder::new();
+    // The app may bring data that is only for whoever runs it.
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+    folder
+        .create(&root)
+        .map_err(|e| format!("no se pudo crear '{}': {}", root.display(), e))?;
     let on_exit = root.clone();
     umbrix_eval::set_exit_hook(move || {
         let _ = fs::remove_dir_all(&on_exit);
@@ -67,7 +74,7 @@ fn run_payload(payload: &[u8]) -> Result<i32, String> {
         let mut interp = Interpreter::new();
         interp.set_base_dir(&root);
         interp.set_main_source(ENTRY_NAME, &source);
-        Ok(match interp.eval_program(&project.main) {
+        Ok(match interp.run_project(&project) {
             Ok(_) => 0,
             Err(err) => {
                 eprint!("{}", interp.format_error(&err));
@@ -77,6 +84,33 @@ fn run_payload(payload: &[u8]) -> Result<i32, String> {
     });
     let _ = fs::remove_dir_all(&root);
     result
+}
+
+/// `umbrix bundle <app.urx> [-o salida] [--asset ruta]...`. Returns the exit code.
+pub fn run(args: &[String]) -> i32 {
+    let mut path = None;
+    let mut out = None;
+    let mut assets: Vec<String> = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-o" => out = args.next(),
+            "--asset" => assets.extend(args.next().cloned()),
+            _ => path = path.or(Some(arg)),
+        }
+    }
+    let Some(path) = path else {
+        eprintln!("Uso: umbrix bundle <archivo.urx> [-o salida] [--asset ruta]...");
+        return 1;
+    };
+    let out = out.map_or_else(|| crate::default_exe_path(path), std::path::PathBuf::from);
+    crate::report(create_bundle(path, &out, &assets).map(|n| {
+        println!(
+            "App empaquetada independientemente: '{}' ({} archivos incrustados)",
+            out.display(),
+            n
+        );
+    }))
 }
 
 /// Files inside a bundle must stay inside its folder.
@@ -100,6 +134,7 @@ pub fn create_bundle(
     if !entry_path.exists() {
         return Err(format!("No se encontró el archivo '{}'", entry_urx));
     }
+    crate::keep_program(entry_path, out_exe)?;
 
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let entry_bytes =

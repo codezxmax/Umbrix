@@ -9,50 +9,103 @@ pub struct Lexer<'a> {
     pos: usize,
     line: usize,
     col: usize,
+    /// Where the source starts in its file, for the code of an interpolation.
+    base: Span,
 }
 
 impl<'a> Lexer<'a> {
     pub fn new(source: &'a str) -> Self {
+        Self::starting_at(source, Span::new(0, 0, 1, 1))
+    }
+
+    fn starting_at(source: &'a str, base: Span) -> Self {
         Self {
             source,
             chars: source.char_indices().collect(),
             pos: 0,
-            line: 1,
-            col: 1,
+            line: base.line,
+            col: base.col,
+            base,
         }
     }
 
     pub fn tokenize(source: &'a str) -> Result<Vec<Token>, Vec<Diagnostic>> {
-        let mut lexer = Lexer::new(source);
-        lexer.lex_all()
+        Lexer::new(source).lex_all()
+    }
+
+    /// Reads the code of an interpolation of the text at `whole`, which starts at `at`.
+    /// When that is not known, everything in it is placed at the text.
+    pub fn tokenize_piece(
+        source: &'a str,
+        at: Option<Span>,
+        whole: Span,
+    ) -> Result<Vec<Token>, Vec<Diagnostic>> {
+        if let Some(at) = at {
+            let base = Span {
+                file: whole.file,
+                ..at
+            };
+            return Lexer::starting_at(source, base).lex_all();
+        }
+        let mut tokens = Lexer::tokenize(source).map_err(|mut errs| {
+            errs.iter_mut().for_each(|e| e.span = whole);
+            errs
+        })?;
+        for tok in &mut tokens {
+            tok.span = whole;
+            if let TokenKind::TemplateText(pieces) = &mut tok.kind {
+                for piece in pieces {
+                    if let TemplatePiece::Expr { at, .. } = piece {
+                        *at = None;
+                    }
+                }
+            }
+        }
+        Ok(tokens)
+    }
+
+    /// Like `tokenize`, but also returns the tokens around the errors. For the editor, where
+    /// the code is unfinished most of the time.
+    pub fn tokenize_anyway(source: &'a str) -> (Vec<Token>, Vec<Diagnostic>) {
+        Lexer::new(source).lex_with_errors()
     }
 
     pub fn lex_all(&mut self) -> Result<Vec<Token>, Vec<Diagnostic>> {
+        let (tokens, errors) = self.lex_with_errors();
+        if errors.is_empty() {
+            Ok(tokens)
+        } else {
+            Err(errors)
+        }
+    }
+
+    fn lex_with_errors(&mut self) -> (Vec<Token>, Vec<Diagnostic>) {
         let mut tokens = Vec::new();
         let mut errors = Vec::new();
 
         loop {
             self.skip_whitespace_and_comments(&mut errors);
             if self.is_eof() {
-                let end = self.source.len();
-                tokens.push(Token::new(
-                    TokenKind::Eof,
-                    Span::new(end, end, self.line, self.col),
-                ));
+                let end = self.offset();
+                tokens.push(Token::new(TokenKind::Eof, self.span(end, self.line, self.col)));
                 break;
             }
 
             match self.next_token() {
+                // `patron.match` or `punto.en`: after a dot any word is a name.
+                Ok(tok)
+                    if tokens.last().is_some_and(|t: &Token| {
+                        matches!(t.kind, TokenKind::Dot | TokenKind::QuestionDot)
+                    }) && self.written(&tok).starts_with(is_ident_start) =>
+                {
+                    let word = self.written(&tok).to_string();
+                    tokens.push(Token::new(TokenKind::Ident(word), tok.span))
+                }
                 Ok(tok) => tokens.push(tok),
                 Err(diag) => errors.push(diag),
             }
         }
-
-        if errors.is_empty() {
-            Ok(tokens)
-        } else {
-            Err(errors)
-        }
+        (tokens, errors)
     }
 
     fn is_eof(&self) -> bool {
@@ -67,11 +120,22 @@ impl<'a> Lexer<'a> {
         self.chars.get(self.pos + offset).map(|&(_, c)| c)
     }
 
-    fn current_byte_offset(&self) -> usize {
-        self.chars
-            .get(self.pos)
-            .map(|&(idx, _)| idx)
-            .unwrap_or(self.source.len())
+    /// Position in the file of the next character.
+    fn offset(&self) -> usize {
+        let here = self.chars.get(self.pos).map(|&(idx, _)| idx);
+        self.base.start + here.unwrap_or(self.source.len())
+    }
+
+    /// From a position already read up to the next character.
+    fn span(&self, start: usize, line: usize, col: usize) -> Span {
+        Span {
+            file: self.base.file,
+            ..Span::new(start, self.offset(), line, col)
+        }
+    }
+
+    fn written(&self, tok: &Token) -> &'a str {
+        &self.source[tok.span.start - self.base.start..tok.span.end - self.base.start]
     }
 
     fn advance(&mut self) -> Option<(usize, char)> {
@@ -104,7 +168,7 @@ impl<'a> Lexer<'a> {
                 && self.peek_at(1) == Some('#')
                 && self.peek_at(2) == Some('#')
             {
-                let start_offset = self.current_byte_offset();
+                let start_offset = self.offset();
                 let start_line = self.line;
                 let start_col = self.col;
                 self.advance();
@@ -129,7 +193,7 @@ impl<'a> Lexer<'a> {
                     errors.push(Diagnostic::new(
                         DiagnosticKind::LexError,
                         "Comentario de bloque '###' sin cerrar",
-                        Span::new(start_offset, self.current_byte_offset(), start_line, start_col),
+                        self.span(start_offset, start_line, start_col),
                     ));
                 }
                 continue;
@@ -151,7 +215,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn next_token(&mut self) -> Result<Token, Diagnostic> {
-        let start_offset = self.current_byte_offset();
+        let start_offset = self.offset();
         let start_line = self.line;
         let start_col = self.col;
 
@@ -223,7 +287,7 @@ impl<'a> Lexer<'a> {
                     return Err(Diagnostic::new(
                         DiagnosticKind::LexError,
                         "Carácter inesperado '&'",
-                        Span::new(start_offset, self.current_byte_offset(), start_line, start_col),
+                        self.span(start_offset, start_line, start_col),
                     )
                     .with_hint("¿Quisiste escribir '&&'?"));
                 }
@@ -236,29 +300,28 @@ impl<'a> Lexer<'a> {
                     self.advance();
                     TokenKind::OrOr
                 } else {
-                    return Err(Diagnostic::new(
-                        DiagnosticKind::LexError,
-                        "Carácter inesperado '|'",
-                        Span::new(start_offset, self.current_byte_offset(), start_line, start_col),
-                    )
-                    .with_hint("Usa '|>' para pipelines o '||' para OR lógico"));
+                    TokenKind::Bar
                 }
             }
             '?' => {
                 if self.peek() == Some('?') {
                     self.advance();
                     TokenKind::QuestionQuestion
+                } else if self.peek() == Some('.') {
+                    self.advance();
+                    TokenKind::QuestionDot
                 } else {
-                    return Err(Diagnostic::new(
-                        DiagnosticKind::LexError,
-                        "Carácter inesperado '?'",
-                        Span::new(start_offset, self.current_byte_offset(), start_line, start_col),
-                    )
-                    .with_hint("Usa '??' para valor por defecto (ej. mapa[\"k\"] ?? \"defecto\")"));
+                    TokenKind::Question
                 }
             }
             '.' => {
-                if self.peek() == Some('.') {
+                if self.looking_at("..") {
+                    self.skip_chars(2);
+                    TokenKind::DotDotDot
+                } else if self.looking_at(".=") {
+                    self.skip_chars(2);
+                    TokenKind::DotDotEq
+                } else if self.peek() == Some('.') {
                     self.advance();
                     TokenKind::DotDot
                 } else {
@@ -266,22 +329,28 @@ impl<'a> Lexer<'a> {
                 }
             }
             '"' if self.looking_at("\"\"") => {
-                let at = Span::new(start_offset, start_offset + 3, start_line, start_col);
+                let at = Span {
+                    end: start_offset + 3,
+                    ..self.span(start_offset, start_line, start_col)
+                };
                 self.lex_multiline(at)?
             }
             '"' => {
-                let at = Span::new(start_offset, start_offset + 1, start_line, start_col);
+                let at = self.span(start_offset, start_line, start_col);
                 text_token(self.read_pieces(false, at)?)
             }
             '\'' if self.looking_at("''") => {
-                let at = Span::new(start_offset, start_offset + 3, start_line, start_col);
+                let at = Span {
+                    end: start_offset + 3,
+                    ..self.span(start_offset, start_line, start_col)
+                };
                 self.lex_raw_multiline(at)?
             }
             '\'' => {
                 return Err(Diagnostic::new(
                     DiagnosticKind::LexError,
                     "Umbrix no usa comillas simples para los textos",
-                    Span::new(start_offset, self.current_byte_offset(), start_line, start_col),
+                    self.span(start_offset, start_line, start_col),
                 )
                 .with_hint("Escribe \"texto\", o '''texto''' para varias líneas tal cual (CSS, JSON...)"));
             }
@@ -291,14 +360,14 @@ impl<'a> Lexer<'a> {
                 return Err(Diagnostic::new(
                     DiagnosticKind::LexError,
                     format!("Carácter no reconocido '{}'", other),
-                    Span::new(start_offset, self.current_byte_offset(), start_line, start_col),
+                    self.span(start_offset, start_line, start_col),
                 ));
             }
         };
 
         Ok(Token::new(
             kind,
-            Span::new(start_offset, self.current_byte_offset(), start_line, start_col),
+            self.span(start_offset, start_line, start_col),
         ))
     }
 
@@ -363,13 +432,23 @@ impl<'a> Lexer<'a> {
                         pieces.push(TemplatePiece::Text(std::mem::take(&mut text)));
                     }
                     let mut code = String::new();
-                    self.read_interpolation(&mut code, multiline)
+                    let start = self.offset();
+                    let from = self.span(start, self.line, self.col);
+                    let colon = self
+                        .read_interpolation(&mut code, multiline)
                         .ok_or_else(|| {
                             fail("Interpolación '{...}' sin cerrar en cadena de texto").with_hint(
                                 "Si '{' es texto literal (CSS, JSON...), escríbelo como '\\{' y '\\}'",
                             )
                         })?;
-                    pieces.push(TemplatePiece::Expr(code));
+                    // The closing brace was consumed as well.
+                    let exact = self.offset() - 1 - start == code.len();
+                    let format = colon.map(|at| code.split_off(at)[1..].trim().to_string());
+                    pieces.push(TemplatePiece::Expr {
+                        code,
+                        at: exact.then_some(from),
+                        format,
+                    });
                 }
                 other => text.push(other),
             }
@@ -382,20 +461,35 @@ impl<'a> Lexer<'a> {
 
     /// Copies the code of an interpolation, whose `{` was already consumed, up to its
     /// matching `}`. Texts inside may use plain quotes or, as older programs do, `\"`.
-    fn read_interpolation(&mut self, out: &mut String, multiline: bool) -> Option<()> {
+    /// Returns the position of the colon that starts a format, if there is one.
+    fn read_interpolation(&mut self, out: &mut String, multiline: bool) -> Option<Option<usize>> {
         let mut depth = 1;
+        let mut brackets = 0usize;
+        let mut colon = None;
         loop {
             let (_, c) = self.advance()?;
             match c {
                 '}' => {
                     depth -= 1;
                     if depth == 0 {
-                        return Some(());
+                        return Some(colon);
                     }
                     out.push(c);
                 }
                 '{' => {
                     depth += 1;
+                    out.push(c);
+                }
+                ':' if depth == 1 && brackets == 0 => {
+                    colon.get_or_insert(out.len());
+                    out.push(c);
+                }
+                '(' | '[' => {
+                    brackets += 1;
+                    out.push(c);
+                }
+                ')' | ']' => {
+                    brackets = brackets.saturating_sub(1);
                     out.push(c);
                 }
                 '"' => {
@@ -471,14 +565,26 @@ impl<'a> Lexer<'a> {
     fn lex_multiline(&mut self, at: Span) -> Result<TokenKind, Diagnostic> {
         self.skip_chars(2);
         let start = self.pos;
-        self.read_pieces(true, at)?;
+        let mut original = self.read_pieces(true, at)?.into_iter().filter_map(|p| match p {
+            TemplatePiece::Expr { code, at, .. } => Some((code, at)),
+            TemplatePiece::Text(_) => None,
+        });
         let raw: String = self.chars[start..self.pos - 3]
             .iter()
             .map(|&(_, c)| c)
             .collect();
         // Indentation belongs to the source, so it is removed before reading the pieces.
         let clean = dedent(&raw) + "\"\"\"";
-        Lexer::new(&clean).read_pieces(true, at).map(text_token)
+        let mut pieces = Lexer::new(&clean).read_pieces(true, at)?;
+        for piece in &mut pieces {
+            if let TemplatePiece::Expr { code, at, .. } = piece {
+                // Code of several lines lost its indentation and does not match the file.
+                *at = original
+                    .next()
+                    .and_then(|(written, place)| place.filter(|_| written == *code));
+            }
+        }
+        Ok(text_token(pieces))
     }
 
     /// `'''...'''`: several lines exactly as written, without escapes or interpolation.
@@ -506,40 +612,90 @@ impl<'a> Lexer<'a> {
         start_line: usize,
         start_col: usize,
     ) -> Result<TokenKind, Diagnostic> {
-        let mut raw = String::new();
-        raw.push(first);
-        let mut is_float = false;
+        let place = |lexer: &Self| {
+            lexer.span(start_offset, start_line, start_col)
+        };
+        let mut raw = String::from(first);
 
+        // `0xFF` and `0b1010`
+        let radix = match self.peek() {
+            Some('x' | 'X') if first == '0' => 16,
+            Some('b' | 'B') if first == '0' => 2,
+            _ => 10,
+        };
+        if radix != 10 && self.peek_at(1).is_some_and(|c| c.is_digit(radix)) {
+            self.advance();
+            raw.clear();
+            while let Some(c) = self.peek().filter(|c| c.is_ascii_alphanumeric() || *c == '_') {
+                self.advance();
+                if c != '_' {
+                    raw.push(c);
+                }
+            }
+            return i64::from_str_radix(&raw, radix)
+                .map(TokenKind::Int)
+                .map_err(|_| {
+                    let base = if radix == 16 { "hexadecimal" } else { "binario" };
+                    Diagnostic::new(
+                        DiagnosticKind::LexError,
+                        format!("Número {} inválido '{}'", base, raw),
+                        place(self),
+                    )
+                });
+        }
+
+        let mut is_float = false;
         while let Some(c) = self.peek() {
+            let digit_at = |at: usize| self.peek_at(at).is_some_and(|n| n.is_ascii_digit());
             if c.is_ascii_digit() {
                 raw.push(c);
-                self.advance();
-            } else if c == '_' {
-                self.advance();
-            } else if c == '.' && !is_float && self.peek_at(1).is_some_and(|n| n.is_ascii_digit()) {
+            } else if c == '.' && !is_float && digit_at(1) {
                 is_float = true;
                 raw.push('.');
+            } else if matches!(c, 'e' | 'E')
+                && (digit_at(1) || (matches!(self.peek_at(1), Some('+' | '-')) && digit_at(2)))
+            {
+                // `1.5e-3`: the exponent ends the number.
+                is_float = true;
+                raw.push('e');
                 self.advance();
-            } else {
+                while let Some(d) = self.peek().filter(|d| d.is_ascii_digit() || "+-".contains(*d))
+                {
+                    if !d.is_ascii_digit() && !raw.ends_with('e') {
+                        break;
+                    }
+                    raw.push(d);
+                    self.advance();
+                }
+                break;
+            } else if c != '_' {
                 break;
             }
+            self.advance();
+        }
+        if self.peek().is_some_and(is_ident_start) {
+            while let Some(c) = self.peek().filter(|c| is_ident_continue(*c)) {
+                raw.push(c);
+                self.advance();
+            }
+            return Err(Diagnostic::new(
+                DiagnosticKind::LexError,
+                format!("Número inválido '{}'", raw),
+                place(self),
+            )
+            .with_hint("Un nombre no puede empezar con un número"));
         }
 
         if is_float {
-            raw.parse::<f64>().map(TokenKind::Float).map_err(|_| {
-                Diagnostic::new(
-                    DiagnosticKind::LexError,
-                    format!("Número decimal inválido '{}'", raw),
-                    Span::new(start_offset, self.current_byte_offset(), start_line, start_col),
-                )
-            })
+            Ok(TokenKind::Float(raw.parse().unwrap_or(f64::INFINITY)))
         } else {
             raw.parse::<i64>().map(TokenKind::Int).map_err(|_| {
                 Diagnostic::new(
                     DiagnosticKind::LexError,
-                    format!("Número entero inválido '{}'", raw),
-                    Span::new(start_offset, self.current_byte_offset(), start_line, start_col),
+                    format!("El número {} no cabe en un 'int'", raw),
+                    place(self),
                 )
+                .with_hint(format!("Escríbelo con decimales, '{}.0', o usa std/decimal", raw))
             })
         }
     }
@@ -557,31 +713,46 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        match ident.as_str() {
-            "_" => TokenKind::Underscore,
-            "def" | "fijo" => TokenKind::Def,
-            "var" | "dato" => TokenKind::Var,
-            "act" | "accion" => TokenKind::Act,
-            "give" | "dar" => TokenKind::Give,
-            "say" | "decir" => TokenKind::Say,
-            "when" | "si" => TokenKind::When,
-            "else" | "sino" => TokenKind::Else,
-            "loop" | "bucle" => TokenKind::Loop,
-            "in" | "en" => TokenKind::In,
-            "while" | "mientras" => TokenKind::While,
-            "stop" | "parar" => TokenKind::Stop,
-            "skip" | "seguir" => TokenKind::Skip,
-            "true" | "verdadero" => TokenKind::True,
-            "false" | "falso" => TokenKind::False,
-            "or" | "si_falla" => TokenKind::Or,
-            "shape" | "estructura" => TokenKind::Shape,
-            "match" | "segun" => TokenKind::Match,
-            "bridge" | "puente" => TokenKind::Bridge,
-            "use" | "usar" => TokenKind::Use,
-            "spawn" | "paralelo" => TokenKind::Spawn,
+        // The name of a field: `{ en: 1 }`.
+        let names_a_field = || {
+            let mut rest = self.chars[self.pos..].iter().map(|&(_, c)| c);
+            rest.find(|c| *c != ' ') == Some(':')
+        };
+        match keyword(&ident) {
+            Some(TokenKind::Underscore) => TokenKind::Underscore,
+            Some(kind) if !names_a_field() => kind,
             _ => TokenKind::Ident(ident),
         }
     }
+}
+
+/// The word of the language spelled `word`, in Spanish or in its short form.
+pub fn keyword(word: &str) -> Option<TokenKind> {
+    Some(match word {
+        "_" => TokenKind::Underscore,
+        "def" | "fijo" => TokenKind::Def,
+        "var" | "dato" => TokenKind::Var,
+        "act" | "accion" | "acción" => TokenKind::Act,
+        "give" | "dar" => TokenKind::Give,
+        "say" | "decir" => TokenKind::Say,
+        "when" | "si" => TokenKind::When,
+        "else" | "sino" => TokenKind::Else,
+        "loop" | "bucle" => TokenKind::Loop,
+        "in" | "en" => TokenKind::In,
+        "while" | "mientras" => TokenKind::While,
+        "stop" | "parar" => TokenKind::Stop,
+        "skip" | "seguir" => TokenKind::Skip,
+        "true" | "verdadero" => TokenKind::True,
+        "false" | "falso" => TokenKind::False,
+        "null" | "nulo" => TokenKind::Null,
+        "or" | "si_falla" => TokenKind::Or,
+        "shape" | "estructura" => TokenKind::Shape,
+        "match" | "segun" | "según" => TokenKind::Match,
+        "bridge" | "puente" => TokenKind::Bridge,
+        "use" | "usar" => TokenKind::Use,
+        "spawn" | "paralelo" => TokenKind::Spawn,
+        _ => return None,
+    })
 }
 
 fn text_token(mut pieces: Vec<TemplatePiece>) -> TokenKind {
@@ -680,7 +851,12 @@ mod tests {
     #[test]
     fn interpolations_may_contain_texts() {
         let text = |s: &str| TemplatePiece::Text(s.into());
-        let expr = |s: &str| TemplatePiece::Expr(s.into());
+        // Positions are checked apart.
+        let expr = |s: &str| TemplatePiece::Expr {
+            code: s.into(),
+            at: None,
+            format: None,
+        };
         let cases = [
             (
                 r#""a {m["k"]} b""#,
@@ -705,10 +881,77 @@ mod tests {
             ),
         ];
         for (src, expected) in cases {
-            assert_eq!(first(src), TokenKind::TemplateText(expected), "{src}");
+            let TokenKind::TemplateText(mut pieces) = first(src) else {
+                panic!("{src}");
+            };
+            for piece in &mut pieces {
+                if let TemplatePiece::Expr { at, .. } = piece {
+                    *at = None;
+                }
+            }
+            assert_eq!(pieces, expected, "{src}");
         }
+        let TokenKind::TemplateText(pieces) = first("\"añ {x}{\\\"y\\\"}\"") else {
+            panic!();
+        };
+        assert_eq!(
+            pieces[1],
+            TemplatePiece::Expr {
+                code: "x".into(),
+                at: Some(Span::new(6, 6, 1, 6)),
+                format: None
+            }
+        );
+        assert_eq!(pieces[2], expr("\"y\""));
+        // The colon of a format is not the one of a map or of a text inside.
+        let src = r#""{ {a: 1}.a + f("x:y", ["{b:c}"]) : .2}""#;
+        let TokenKind::TemplateText(pieces) = first(src) else {
+            panic!();
+        };
+        let TemplatePiece::Expr { code, format, .. } = &pieces[0] else {
+            panic!();
+        };
+        assert_eq!(code, r#" {a: 1}.a + f("x:y", ["{b:c}"]) "#);
+        assert_eq!(format.as_deref(), Some(".2"));
         assert_eq!(first(r#""\{a\}""#), TokenKind::Text("{a}".into()));
         assert!(Lexer::tokenize("\"a { b\"\nsay 1").is_err());
+    }
+
+    #[test]
+    fn numbers_come_in_several_forms() {
+        assert_eq!(first("1_000"), TokenKind::Int(1000));
+        assert_eq!(first("0xFF"), TokenKind::Int(255));
+        assert_eq!(first("0b1_01"), TokenKind::Int(5));
+        assert_eq!(first("1e3"), TokenKind::Float(1000.0));
+        assert_eq!(first("2.5e-3"), TokenKind::Float(0.0025));
+        assert_eq!(first("7..9"), TokenKind::Int(7));
+        for bad in ["12abc", "0xG1", "0b12", "99999999999999999999"] {
+            assert!(Lexer::tokenize(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn words_of_the_language_can_name_fields() {
+        let kinds = |src: &str| -> Vec<TokenKind> {
+            let tokens = Lexer::tokenize(src).unwrap();
+            tokens.into_iter().map(|t| t.kind).collect()
+        };
+        let name = |s: &str| TokenKind::Ident(s.into());
+        assert_eq!(kinds("a.en")[2], name("en"));
+        assert_eq!(kinds("a?.usar")[1..3], [TokenKind::QuestionDot, name("usar")]);
+        assert_eq!(kinds("{ dato : 1")[1], name("dato"));
+        assert_eq!(kinds("en según")[..2], [TokenKind::In, TokenKind::Match]);
+        assert_eq!(
+            kinds("...1..=2..3?x")[..6],
+            [
+                TokenKind::DotDotDot,
+                TokenKind::Int(1),
+                TokenKind::DotDotEq,
+                TokenKind::Int(2),
+                TokenKind::DotDot,
+                TokenKind::Int(3)
+            ]
+        );
     }
 
     #[test]
@@ -720,9 +963,56 @@ mod tests {
             TokenKind::Text("a\n b".into())
         );
         assert_eq!(first("\"\""), TokenKind::Text("".into()));
+        assert_eq!(first("\"\"\"\n\"\"\""), TokenKind::Text("".into()));
         assert_eq!(
             first("'''\n  body { color: \"red\"; } \\n\n  '''"),
             TokenKind::Text("body { color: \"red\"; } \\n".into())
+        );
+    }
+
+    #[test]
+    fn interpolations_of_multiline_texts_know_where_they_are() {
+        for src in [
+            "x = \"\"\"\n    ñ {uno}\n\n      {dos} {tres}\n    \"\"\"",
+            "x = \"\"\"\r\n    ñ {uno}\r\n\r\n      {dos} {tres}\r\n    \"\"\"",
+            "x = \"\"\"é {uno}\n {dos}{tres}\"\"\"",
+        ] {
+            let tokens = Lexer::tokenize(src).unwrap();
+            let TokenKind::TemplateText(pieces) = &tokens[2].kind else {
+                panic!("{src}");
+            };
+            let mut seen = 0;
+            for piece in pieces {
+                let TemplatePiece::Expr { code, at, .. } = piece else {
+                    continue;
+                };
+                let at = at.expect(src);
+                assert!(src[at.start..].starts_with(code.as_str()), "{src} {code}");
+                let line = src.split('\n').nth(at.line - 1).unwrap();
+                let rest: String = line.chars().skip(at.col - 1).collect();
+                assert!(rest.starts_with(code.as_str()), "{src} {code} {at:?}");
+                seen += 1;
+            }
+            assert_eq!(seen, 3);
+        }
+    }
+
+    #[test]
+    fn unfinished_code_still_gives_tokens() {
+        let (tokens, errors) = Lexer::tokenize_anyway("decir \"abierto\nfijo x = 1 & 2");
+        assert_eq!(errors.len(), 2);
+        let kinds: Vec<_> = tokens.into_iter().map(|t| t.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                TokenKind::Say,
+                TokenKind::Def,
+                TokenKind::Ident("x".into()),
+                TokenKind::Eq,
+                TokenKind::Int(1),
+                TokenKind::Int(2),
+                TokenKind::Eof
+            ]
         );
     }
 }

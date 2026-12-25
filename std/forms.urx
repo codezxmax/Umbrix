@@ -9,12 +9,12 @@ accion form_texto(id: text, etiqueta: text, placeholder: text) -> text =>
     "<label style=\"display:block;font-size:13px;color:var(--muted);margin-bottom:4px;\">{web.escape(etiqueta)}</label><input id=\"{web.escape(id)}\" name=\"{web.escape(id)}\" placeholder=\"{web.escape(placeholder)}\">"
 
 accion form_numero(id: text, etiqueta: text, valor: int) -> text =>
-    "<label style=\"display:block;font-size:13px;color:var(--muted);margin-bottom:4px;\">{web.escape(etiqueta)}</label><input type=\"number\" id=\"{web.escape(id)}\" name=\"{web.escape(id)}\" value=\"{valor}\">"
+    "<label style=\"display:block;font-size:13px;color:var(--muted);margin-bottom:4px;\">{web.escape(etiqueta)}</label><input type=\"number\" id=\"{web.escape(id)}\" name=\"{web.escape(id)}\" value=\"{web.escape(valor)}\">"
 
 accion form_area(id: text, etiqueta: text, filas: int) -> text =>
-    "<label style=\"display:block;font-size:13px;color:var(--muted);margin-bottom:4px;\">{web.escape(etiqueta)}</label><textarea id=\"{web.escape(id)}\" name=\"{web.escape(id)}\" rows=\"{filas}\"></textarea>"
+    "<label style=\"display:block;font-size:13px;color:var(--muted);margin-bottom:4px;\">{web.escape(etiqueta)}</label><textarea id=\"{web.escape(id)}\" name=\"{web.escape(id)}\" rows=\"{web.escape(filas)}\"></textarea>"
 
-accion form_select(id: text, etiqueta: text, opciones) -> text {
+accion form_select(id: text, etiqueta: text, opciones: any) -> text {
     dato opts = ""
     bucle op en opciones {
         opts = opts + "<option value=\"{web.escape(op)}\">{web.escape(op)}</option>"
@@ -27,9 +27,11 @@ accion form_ventana(titulo: text, campos_html: text, texto_boton: text, ruta_env
         + ui_card(
             titulo,
             "<form id=\"ux-form\" onsubmit=\"enviarForm(event)\">{campos_html}"
-            + "<div style=\"margin-top:12px;\"><button class=\"ux-btn\" type=\"submit\">{web.escape(texto_boton)}</button></div></form>"
-            + "<pre id=\"ux-form-res\" style=\"margin-top:14px;\">Listo para enviar...</pre>"
+                + "<div style=\"margin-top:12px;\"><button class=\"ux-btn\" type=\"submit\">{web.escape(texto_boton)}</button></div></form>"
+                + "<pre id=\"ux-form-res\" style=\"margin-top:14px;\">Listo para enviar...</pre>"
         )
-    fijo js = "async function enviarForm(e)\{e.preventDefault();const fd=new FormData(e.target);const obj=Object.fromEntries(fd.entries());const r=await fetch('" + ruta_envio + "',\{method:'POST',body:JSON.stringify(obj)\});document.getElementById('ux-form-res').textContent=await r.text();\}"
+    # El destino va como texto de JavaScript, sin que pueda cerrar el <script>.
+    fijo destino = replace(json.stringify(ruta_envio), "<", "\\u003c")
+    fijo js = "async function enviarForm(e)\{e.preventDefault();const fd=new FormData(e.target);const obj=Object.fromEntries(fd.entries());const r=await fetch(" + destino + ",\{method:'POST',body:JSON.stringify(obj)\});document.getElementById('ux-form-res').textContent=await r.text();\}"
     dar ui_pagina(titulo, cuerpo, js)
 }

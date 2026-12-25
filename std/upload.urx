@@ -1,22 +1,31 @@
 ###
   std/upload.urx — Validación y Guardado Seguro de Archivos Web en puro Umbrix (.urx)
+
+  Cada archivo se guarda con un nombre al azar: el que traía puede chocar con otro o apuntar a
+  otra carpeta. No permitas "html" ni "svg" si después vas a mostrarlos en tu sitio, porque
+  pueden llevar código.
 ###
 
-usar "std/crypto"
+accion upload_validar(nombre_archivo: text, extensiones_permitidas: any) -> bool =>
+    contains(map(extensiones_permitidas, \e => lower(e)), lower(path.ext(nombre_archivo)))
 
-accion upload_validar(nombre_archivo: text, extensiones_permitidas) -> bool {
-    fijo ext = lower(path.ext(nombre_archivo))
-    dar contains(extensiones_permitidas, ext)
+accion _bytes(contenido: any) -> int {
+    si type_of(contenido) == "list" => dar len(contenido)
+    # Una letra puede ocupar varios bytes. En Base64, cada tres son cuatro letras; los "=" del
+    # final son relleno.
+    fijo escrito = crypto.b64_encode(contenido)
+    dar len(escrito) / 4 * 3 - len(split(cortar(escrito, -2), "=")) + 1
 }
 
-accion upload_guardar(carpeta: text, nombre_original: text, contenido: text, extensiones_permitidas) {
-    si !upload_validar(nombre_original, extensiones_permitidas) {
-        dar { ok: false, error: "Extensión no permitida: " + path.ext(nombre_original) }
-    }
-    fs.mkdir(carpeta)
+# El contenido es un texto, o una lista de bytes para imágenes y otros binarios. Da
+# { ok: verdadero, ruta, nombre } o { ok: falso, error }.
+accion upload_guardar(carpeta: text, nombre_original: text, contenido: any, extensiones_permitidas: any, maximo_bytes: int = 10485760) -> map {
     fijo ext = lower(path.ext(nombre_original))
-    fijo nombre_seguro = uuid_nuevo() + "." + ext
+    si !upload_validar(nombre_original, extensiones_permitidas) => dar { ok: falso, error: "Extensión no permitida: " + ext }
+    si _bytes(contenido) > maximo_bytes => dar { ok: falso, error: "El archivo es demasiado grande" }
+    fs.mkdir(carpeta)
+    fijo nombre_seguro = crypto.uuid() + "." + ext
     fijo destino = path.join(carpeta, nombre_seguro)
-    fs.write(destino, contenido)
-    dar { ok: true, ruta: destino, nombre: nombre_seguro }
+    si type_of(contenido) == "list" { fs.write_bytes(destino, contenido) } sino { fs.write(destino, contenido) }
+    dar { ok: verdadero, ruta: destino, nombre: nombre_seguro }
 }

@@ -6,6 +6,7 @@ use crate::value::Value;
 use crate::value_map::ValueMap;
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -322,7 +323,7 @@ impl Statement<'_> {
                         std::slice::from_raw_parts(data, len)
                     };
                     if kind == 3 {
-                        Value::Text(String::from_utf8_lossy(bytes).into_owned())
+                        Value::text(String::from_utf8_lossy(bytes).into_owned())
                     } else {
                         let items = bytes.iter().map(|b| Value::Int(i64::from(*b))).collect();
                         Value::List(Rc::new(RefCell::new(items)))
@@ -334,15 +335,125 @@ impl Statement<'_> {
     }
 }
 
+/// A connection kept open while its transaction lasts.
+struct Transaction {
+    file: PathBuf,
+    conn: Rc<Connection>,
+    /// 1 for the transaction itself; more inside others on the same file.
+    depth: usize,
+}
+
+thread_local! {
+    /// Transactions under way in this thread. A background task has its own connection, so
+    /// it waits for the others to finish instead of mixing with them.
+    static OPEN: RefCell<Vec<Transaction>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The same file always gives the same path, however it was written.
+fn real_path(path: &str) -> PathBuf {
+    let given = Path::new(path);
+    let Some(name) = given.file_name().filter(|_| path != ":memory:") else {
+        return given.to_path_buf();
+    };
+    // The file may not exist yet, but its folder must.
+    let folder = match given.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    given
+        .canonicalize()
+        .or_else(|_| folder.canonicalize().map(|f| f.join(name)))
+        .unwrap_or_else(|_| given.to_path_buf())
+}
+
+/// The connection of the transaction under way on that file, or a new one.
+fn connect(path: &str) -> Result<Rc<Connection>, String> {
+    let running = OPEN.with_borrow(|open| {
+        // Most programs call this without any transaction: do not touch the disk.
+        let file = (!open.is_empty()).then(|| real_path(path))?;
+        open.iter().find(|t| t.file == file).map(|t| Rc::clone(&t.conn))
+    });
+    match running {
+        Some(conn) => Ok(conn),
+        None => Connection::open(path).map(Rc::new),
+    }
+}
+
 /// Runs one or several statements and returns how many rows they changed.
 pub fn exec(path: &str, sql: &str, params: &[Value]) -> Result<i64, String> {
-    let conn = Connection::open(path)?;
+    let conn = connect(path)?;
+    let changes = || i64::from(unsafe { (conn.api.total_changes)(conn.db) });
+    let before = changes();
     conn.run(sql, params)?;
-    Ok(i64::from(unsafe { (conn.api.total_changes)(conn.db) }))
+    Ok(changes() - before)
 }
 
 pub fn query(path: &str, sql: &str, params: &[Value]) -> Result<Vec<Value>, String> {
-    Connection::open(path)?.run(sql, params)
+    connect(path)?.run(sql, params)
+}
+
+/// Runs `body` so that everything it does on that file is saved together, or not at all if
+/// it fails. One inside another only undoes its own part.
+pub fn transaction<T, E>(
+    path: &str,
+    body: impl FnOnce() -> Result<T, E>,
+    to_error: impl Fn(String) -> E,
+) -> Result<T, E> {
+    let file = real_path(path);
+    let outer = OPEN.with_borrow_mut(|open| {
+        let t = open.iter_mut().find(|t| t.file == file)?;
+        t.depth += 1;
+        Some((Rc::clone(&t.conn), t.depth))
+    });
+    let (conn, depth) = match outer {
+        Some(found) => found,
+        None => {
+            let conn = Rc::new(Connection::open(path).map_err(&to_error)?);
+            OPEN.with_borrow_mut(|open| {
+                open.push(Transaction {
+                    file: file.clone(),
+                    conn: Rc::clone(&conn),
+                    depth: 1,
+                })
+            });
+            (conn, 1)
+        }
+    };
+    let result = run_transaction(&conn, depth, body, to_error);
+    OPEN.with_borrow_mut(|open| {
+        if depth == 1 {
+            open.retain(|t| t.file != file);
+        } else if let Some(t) = open.iter_mut().find(|t| t.file == file) {
+            t.depth = depth - 1;
+        }
+    });
+    result
+}
+
+fn run_transaction<T, E>(
+    conn: &Connection,
+    depth: usize,
+    body: impl FnOnce() -> Result<T, E>,
+    to_error: impl Fn(String) -> E,
+) -> Result<T, E> {
+    let (begin, commit, undo) = if depth == 1 {
+        // Asking to write from the start waits for its turn; asking later could fail.
+        ("BEGIN IMMEDIATE".into(), "COMMIT".into(), "ROLLBACK".into())
+    } else {
+        (
+            format!("SAVEPOINT umbrix_{depth}"),
+            format!("RELEASE umbrix_{depth}"),
+            format!("ROLLBACK TO umbrix_{depth}; RELEASE umbrix_{depth}"),
+        )
+    };
+    let run = |sql: &str| conn.run(sql, &[]).map_err(&to_error);
+    run(&begin)?;
+    let done = body().and_then(|value| run(&commit).map(|_| value));
+    if done.is_err() {
+        // SQLite may have undone it already, for example with the disk full.
+        let _ = conn.run(&undo, &[]);
+    }
+    done
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -362,12 +473,45 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0].to_string(),
-            "{ a: O'Brien \"Ñandú\" 🚀\0fin, b: -9223372036854775808, c: 2.5, d: void, e: [0, 255] }"
+            "{ a: O'Brien \"Ñandú\" 🚀\0fin, b: -9223372036854775808, c: 2.5, d: nulo, e: [0, 255] }"
         );
         assert!(query(db, "SELECT * FROM nada", &[]).unwrap_err().contains("nada"));
         assert!(query(db, "SELECT ?", &[]).unwrap_err().contains("parámetro"));
         assert!(exec(db, "SELECT 1; SELECT ?", &[Value::Int(1)]).is_err());
         assert!(query("/no/existe/x.db", "SELECT 1", &[]).is_err());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn transactions_are_saved_whole_or_not_at_all() {
+        let path = std::env::temp_dir().join(format!("umbrix_trans_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = path.to_str().unwrap();
+        // The same file under another name.
+        let odd = path.parent().unwrap().join(".").join(path.file_name().unwrap());
+        let odd = odd.to_str().unwrap();
+        let count = || query(db, "SELECT count(*) AS n FROM t", &[]).unwrap()[0].to_string();
+        let add = |db: &str| exec(db, "INSERT INTO t VALUES (1)", &[]);
+        let text = |e: String| e;
+        exec(db, "CREATE TABLE t (a)", &[]).unwrap();
+        assert_eq!(transaction(db, || add(db).and(add(odd)), text), Ok(1));
+        assert_eq!(count(), "{ n: 2 }");
+        let failed = transaction(db, || add(db).and(Err::<(), _>("no".to_string())), text);
+        assert_eq!(failed, Err("no".into()));
+        assert_eq!(count(), "{ n: 2 }");
+        let nested = transaction(
+            db,
+            || {
+                add(db)?;
+                let _ = transaction(odd, || add(db).and(Err::<(), _>(String::new())), text);
+                transaction(db, || add(db), text)
+            },
+            text,
+        );
+        assert_eq!(nested, Ok(1));
+        assert_eq!(count(), "{ n: 4 }");
+        assert!(OPEN.with_borrow(|o| o.is_empty()));
+        assert!(transaction("/no/existe/x.db", || Ok(()), text).is_err());
         std::fs::remove_file(&path).unwrap();
     }
 }

@@ -42,7 +42,19 @@
     ["intentar", "any -> map"],
     ["attempt", "any -> map"],
     ["esperar", "any -> any"],
-    ["wait", "any -> any"]
+    ["wait", "any -> any"],
+    ["rango", "int, int, int?, bool? -> ints"],
+    ["__rango", "int, int, int?, bool? -> ints"],
+    ["range", "int, int, int?, bool? -> ints"],
+    ["formatear", "any, text -> text"],
+    ["__formatear", "any, text -> text"],
+    ["format", "any, text -> text"],
+    ["reducir", "list, any, any -> any"],
+    ["reduce", "list, any, any -> any"],
+    ["codigo", "text -> int"],
+    ["char_code", "text -> int"],
+    ["caracter", "int -> text"],
+    ["from_code", "int -> text"]
   ],
   "math": [
     ["pi", "= float"],
@@ -60,8 +72,8 @@
     ["log", "num, num? -> float"],
     ["log10", "num -> float"],
     ["exp", "num -> float"],
-    ["min", "num, num -> float"],
-    ["max", "num, num -> float"],
+    ["min", "num, num -> any"],
+    ["max", "num, num -> any"],
     ["random", "-> float"],
     ["random_int", "int, int -> int"]
   ],
@@ -69,6 +81,7 @@
     ["read", "text -> text"],
     ["write", "text, text -> void"],
     ["append", "text, text -> void"],
+    ["replace", "text, text -> void"],
     ["exists", "text -> bool"],
     ["remove", "text -> void"],
     ["remove_dir", "text, bool? -> void"],
@@ -118,7 +131,10 @@
   "regex": [
     ["is_match", "text, text -> bool"],
     ["find_all", "text, text -> texts"],
-    ["replace", "text, text, text -> text"]
+    ["replace", "text, text, text -> text"],
+    ["search", "text, text, int? -> any"],
+    ["matches", "text, text -> list"],
+    ["split", "text, text -> texts"]
   ],
   "http": [
     ["get", "text, map? -> text"],
@@ -138,7 +154,9 @@
     ["sse", "list -> map"],
     ["escape", "any -> text"],
     ["form", "text -> map"],
-    ["serve", "int, any, map? -> void"]
+    ["serve", "int, any, map? -> void"],
+    ["send", "any, any -> bool"],
+    ["close", "any, int?, text? -> void"]
   ],
   "os": [
     ["env", "text -> text"],
@@ -147,56 +165,140 @@
     ["name", "-> text"],
     ["exit", "int? -> void"],
     ["notify", "text, text -> void"],
+    ["run", "text, list?, text? -> map"],
     ["launch_window", "text, int?, int? -> bool"]
   ],
   "sqlite": [
     ["exec", "text, text, list? -> int"],
-    ["query", "text, text, list? -> list"]
+    ["query", "text, text, list? -> list"],
+    ["transaction", "text, any -> any"]
+  ],
+  "canal": [
+    ["crear", "int? -> any"],
+    ["enviar", "any, any -> void"],
+    ["recibir", "any, num? -> any"],
+    ["cerrar", "any -> void"],
+    ["turno", "text, any -> any"]
+  ],
+  "umbrix": [
+    ["recurso", "text -> text"],
+    ["recursos", "-> texts"],
+    ["nativas", "-> texts"]
+  ],
+  "bits": [
+    ["y", "int, int -> int"],
+    ["o", "int, int -> int"],
+    ["xor", "int, int -> int"],
+    ["no", "int -> int"],
+    ["izquierda", "int, int -> int"],
+    ["derecha", "int, int -> int"]
+  ],
+  "lienzo": [
+    ["abrir", "int, int, text? -> void"],
+    ["limpiar", "text? -> void"],
+    ["rectangulo", "num, num, num, num, text, num? -> void"],
+    ["circulo", "num, num, num, text, num? -> void"],
+    ["linea", "num, num, num, num, text, num? -> void"],
+    ["poligono", "list, text, num? -> void"],
+    ["texto", "any, num, num, text, num?, text? -> void"],
+    ["imagen", "text, num, num, num?, num? -> bool"],
+    ["teclas", "bool? -> texts"],
+    ["raton", "-> map"],
+    ["animar", "any -> void"],
+    ["detener", "-> void"]
   ],
   "std/ai": [
     ["ai_ollama", "(modelo: text, prompt: text) -> text"],
     ["ai_chat_payload", "(modelo: text, sistema: text, usuario: text) -> text"],
-    ["ai_openai_chat", "(endpoint: text, api_key: text, modelo: text, prompt: text) -> text"]
+    ["ai_openai_chat", "(endpoint: text, api_key: text, modelo: text, prompt: text) -> text"],
+    ["ai_respuesta", "(respuesta: text) -> text"]
+  ],
+  "std/argumentos": [
+    ["argumentos", "(programa: text, descripcion?: text) -> Argumentos"]
   ],
   "std/auth": [
     ["auth_hash", "(clave: text) -> text"],
     ["auth_verificar", "(clave: text, hash: text) -> bool"],
-    ["auth_registrar", "(ruta_db: text, usuario: text, clave: text)"],
-    ["auth_login", "(ruta_db: text, usuario: text, clave: text)"]
+    ["auth_registrar", "(ruta_db: text, usuario: text, clave: text) -> map"],
+    ["auth_login", "(ruta_db: text, usuario: text, clave: text, ip?: text) -> map"],
+    ["auth_cambiar_clave", "(ruta_db: text, usuario: text, clave_nueva: text) -> map"]
   ],
   "std/cache": [
-    ["cache_nuevo", "()"],
-    ["cache_poner", "(c, clave: text, valor, ttl_ms: int)"],
-    ["cache_obtener", "(c, clave: text, defecto)"]
+    ["cache_nuevo", "() -> map"],
+    ["cache_poner", "(c: any, clave: text, valor: any, ttl_ms: int)"],
+    ["cache_obtener", "(c: any, clave: text, defecto: any)"],
+    ["cache_recordar", "(c: any, clave: text, ttl_ms: int, calcular: any)"],
+    ["cache_quitar", "(c: any, clave: text)"],
+    ["cache_limpiar", "(c: any)"]
   ],
   "std/charts": [
-    ["chart_barras", "(titulo: text, etiquetas, valores) -> text"],
+    ["chart_barras", "(titulo: text, etiquetas: any, valores: any) -> text"],
     ["chart_progreso", "(etiqueta: text, porcentaje: int) -> text"]
   ],
   "std/cli_ui": [
-    ["cli_barra", "(etiqueta: text, actual: int, total: int, ancho: int) -> text"],
-    ["cli_caja", "(titulo: text, contenido: text) -> text"]
+    ["cli_barra", "(etiqueta: text, actual: int, total: int, ancho?: int) -> text"],
+    ["cli_caja", "(titulo: text, contenido: text) -> text"],
+    ["cli_tabla", "(cabeceras: [text], filas: [any]) -> text"],
+    ["cli_color", "(s: text, color: text, negrita?: bool) -> text"]
+  ],
+  "std/cola": [
+    ["cola", "(lista?: [any]) -> Cola"],
+    ["cola_prioridad", "() -> Cola_prioridad"]
   ],
   "std/collections": [
-    ["primero", "(lista)"],
-    ["ultimo", "(lista)"],
-    ["tomar", "(lista, n: int)"],
-    ["saltar", "(lista, n: int)"],
-    ["contar_si", "(lista, predicado)"],
-    ["alguno", "(lista, predicado)"],
-    ["todos", "(lista, predicado)"],
-    ["aplanar", "(listas)"],
-    ["unicos", "(lista)"],
-    ["mapear_paralelo", "(lista, accion_item)"]
+    ["primero", "(lista: [any], respaldo?: any)"],
+    ["ultimo", "(lista: [any], respaldo?: any)"],
+    ["tomar", "(lista: [any], n: int) -> [any]"],
+    ["saltar", "(lista: [any], n: int) -> [any]"],
+    ["tomar_mientras", "(lista: [any], condicion: act(any) -> bool) -> [any]"],
+    ["saltar_mientras", "(lista: [any], condicion: act(any) -> bool) -> [any]"],
+    ["trozos", "(lista: [any], tamano: int) -> [[any]]"],
+    ["ventanas", "(lista: [any], tamano: int) -> [[any]]"],
+    ["partir", "(lista: [any], condicion: act(any) -> bool) -> [[any]]"],
+    ["rotar", "(lista: [any], n?: int) -> [any]"],
+    ["encontrar", "(lista: [any], condicion: act(any) -> bool, respaldo?: any)"],
+    ["indice_de", "(lista: [any], condicion: act(any) -> bool) -> int"],
+    ["contar_si", "(lista: [any], condicion: act(any) -> bool) -> int"],
+    ["alguno", "(lista: [any], condicion: act(any) -> bool) -> bool"],
+    ["todos", "(lista: [any], condicion: act(any) -> bool) -> bool"],
+    ["minimo", "(lista: [any])"],
+    ["maximo", "(lista: [any])"],
+    ["minimo_por", "(lista: [any], valor: any)"],
+    ["maximo_por", "(lista: [any], valor: any)"],
+    ["frecuencias", "(lista: [any]) -> [any]"],
+    ["aplanar", "(listas: [any]) -> [any]"],
+    ["unicos", "(lista: [any]) -> [any]"],
+    ["agrupar_con", "(lista: [any], grupo: any) -> map"],
+    ["acumular", "(lista: [any], inicial: any, accion_acumula: any) -> [any]"],
+    ["enumerar", "(lista: [any], desde?: int) -> [[any]]"],
+    ["emparejar", "(a: [any], b: [any]) -> [[any]]"],
+    ["intercalar", "(a: [any], b: [any]) -> [any]"],
+    ["cruzar", "(a: [any], b: [any]) -> [[any]]"],
+    ["combinaciones", "(lista: [any], n: int) -> [[any]]"],
+    ["permutaciones", "(lista: [any]) -> [[any]]"],
+    ["mapear_paralelo", "(lista: [any], accion_item: any, a_la_vez?: int) -> [any]"]
   ],
   "std/components": [
     ["ui_alerta", "(tipo: text, mensaje: text) -> text"],
     ["ui_modal", "(id: text, titulo: text, cuerpo: text) -> text"],
-    ["ui_precio_card", "(plan: text, precio: text, beneficios, destacado: bool) -> text"],
+    ["ui_precio_card", "(plan: text, precio: text, beneficios: any, destacado: bool) -> text"],
     ["ui_toast_js", "() -> text"]
   ],
+  "std/config": [
+    ["config_abrir", "(ruta: text, defecto?: map) -> map"],
+    ["config_combinar", "(base: map, encima: map) -> map"],
+    ["ini_leer", "(contenido: text) -> map"],
+    ["env_leer", "(contenido: text) -> map"],
+    ["toml_leer", "(contenido: text) -> map"]
+  ],
+  "std/conjunto": [
+    ["conjunto", "(lista?: [any]) -> Conjunto"]
+  ],
   "std/cron": [
-    ["cron_cada", "(intervalo_ms: int, repeticiones: int, tarea)"]
+    ["cron_horario", "(texto: text) -> Horario"],
+    ["cron_proxima", "(horario: any, desde?: int) -> int"],
+    ["cron_proximas", "(horario: any, cuantas: int, desde?: int) -> [int]"],
+    ["cron_cada", "(intervalo_ms: int, repeticiones: int, tarea: any)"]
   ],
   "std/crypto": [
     ["sha256", "(texto: text) -> text"],
@@ -206,8 +308,8 @@
   ],
   "std/csv": [
     ["csv_parse", "(contenido: text, separador?: text)"],
-    ["csv_stringify", "(cabeceras, filas, separador?: text) -> text"],
-    ["csv_tabla_html", "(cabeceras, filas) -> text"]
+    ["csv_stringify", "(cabeceras: any, filas: any, separador?: text, proteger?: bool) -> text"],
+    ["csv_tabla_html", "(cabeceras: any, filas: any) -> text"]
   ],
   "std/datetime": [
     ["fecha_hoy", "() -> text"],
@@ -223,41 +325,87 @@
   ],
   "std/db": [
     ["db_abrir", "(ruta: text)"],
-    ["db_guardar", "(db)"],
-    ["db_insertar", "(db, documento)"],
-    ["db_todos", "(db)"],
-    ["db_buscar", "(db, campo: text, consulta: text)"],
-    ["db_contar", "(db)"]
+    ["db_guardar", "(db: any)"],
+    ["db_cambiar", "(ruta: text, cambiar: any)"],
+    ["db_insertar", "(db: any, documento: any)"],
+    ["db_todos", "(db: any)"],
+    ["db_buscar", "(db: any, campo: text, consulta: text)"],
+    ["db_contar", "(db: any)"]
+  ],
+  "std/decimal": [
+    ["decimal", "(valor: any) -> Decimal"],
+    ["decimal_leer", "(texto: text) -> Decimal"]
   ],
   "std/desktop": [
-    ["desktop_app", "(titulo: text, puerto: int, ancho: int, alto: int, rutas)"]
+    ["desktop_app", "(titulo: text, puerto: int, ancho: int, alto: int, rutas: any)"]
   ],
   "std/docs": [
     ["docs_indexar_carpeta", "(carpeta: text, ruta_indice: text)"],
-    ["docs_buscar", "(indice, consulta: text)"]
+    ["docs_buscar", "(indice: any, consulta: text)"]
   ],
   "std/email": [
-    ["email_enviar_smtp", "(host: text, puerto: int, usuario: text, clave: text, destino: text, asunto: text, cuerpo: text) -> text"]
+    ["email_enviar_smtp", "(host: text, puerto: int, usuario: text, clave: text, destino: any, asunto: text, cuerpo: text, remitente?: text) -> text"]
   ],
   "std/embeddings": [
     ["similitud_texto", "(a: text, b: text) -> float"],
-    ["rag_buscar", "(documentos, pregunta: text, umbral: float)"]
+    ["rag_buscar", "(documentos: any, pregunta: text, umbral: float) -> [any]"]
+  ],
+  "std/estadistica": [
+    ["media", "(datos: [any]) -> float"],
+    ["media_ponderada", "(datos: [any], pesos: [any]) -> float"],
+    ["mediana", "(datos: [any]) -> float"],
+    ["moda", "(datos: [any])"],
+    ["modas", "(datos: [any]) -> [any]"],
+    ["varianza", "(datos: [any], poblacion?: bool) -> float"],
+    ["desviacion", "(datos: [any], poblacion?: bool) -> float"],
+    ["percentil", "(datos: [any], porcentaje: any) -> float"],
+    ["cuartiles", "(datos: [any]) -> [float]"],
+    ["correlacion", "(xs: [any], ys: [any]) -> float"],
+    ["recta_tendencia", "(xs: [any], ys: [any]) -> map"],
+    ["resumen_datos", "(datos: [any]) -> map"],
+    ["suma_exacta", "(datos: [any]) -> float"]
   ],
   "std/etl": [
-    ["etl_ejecutar", "(datos, pasos)"],
-    ["filtrar_campo", "(lista, campo: text, valor)"],
-    ["agrupar_por", "(lista, campo: text)"],
-    ["extraer_columna", "(lista, campo: text)"]
+    ["etl_ejecutar", "(datos: any, pasos: any)"],
+    ["filtrar_campo", "(lista: any, campo: text, valor: any)"],
+    ["agrupar_por", "(lista: any, campo: text)"],
+    ["extraer_columna", "(lista: any, campo: text)"]
   ],
   "std/excel": [
-    ["excel_exportar", "(cabeceras, filas, salida_xlsx: text) -> text"]
+    ["excel_exportar", "(cabeceras: any, filas: any, salida_xlsx: text, formulas?: bool) -> text"]
   ],
   "std/forms": [
     ["form_texto", "(id: text, etiqueta: text, placeholder: text) -> text"],
     ["form_numero", "(id: text, etiqueta: text, valor: int) -> text"],
     ["form_area", "(id: text, etiqueta: text, filas: int) -> text"],
-    ["form_select", "(id: text, etiqueta: text, opciones) -> text"],
+    ["form_select", "(id: text, etiqueta: text, opciones: any) -> text"],
     ["form_ventana", "(titulo: text, campos_html: text, texto_boton: text, ruta_envio: text) -> text"]
+  ],
+  "std/formulario": [
+    ["campo_texto", "(minimo?: int, maximo?: int) -> Campo"],
+    ["campo_clave", "(minimo?: int, maximo?: int) -> Campo"],
+    ["campo_entero", "(minimo?: int?, maximo?: int?) -> Campo"],
+    ["campo_numero", "(minimo?: any, maximo?: any) -> Campo"],
+    ["campo_decimal", "(minimo?: any, maximo?: any, decimales?: int) -> Campo"],
+    ["campo_correo", "() -> Campo"],
+    ["campo_url", "() -> Campo"],
+    ["campo_fecha", "(desde?: text?, hasta?: text?) -> Campo"],
+    ["campo_opcion", "(validas: any) -> Campo"],
+    ["campo_si_no", "() -> Campo"],
+    ["campo_aceptar", "(mensaje?: text) -> Campo"],
+    ["campo_lista", "(elemento: Campo, minimo?: int, maximo?: int) -> Campo"],
+    ["campo_grupo", "(otro: Formulario) -> Campo"],
+    ["formulario", "(campos: map) -> Formulario"]
+  ],
+  "std/fraccion": [
+    ["fraccion", "(arriba: any, abajo?: any) -> Fraccion"]
+  ],
+  "std/grande": [
+    ["grande", "(valor: any) -> Grande"],
+    ["factorial_grande", "(n: int) -> Grande"],
+    ["solo_cifras", "(texto: text) -> bool"],
+    ["cifras_formato", "(formato: text) -> map"],
+    ["cifras_mostrar", "(cifras: text, formato: map) -> text"]
   ],
   "std/html": [
     ["escapar_html", "(texto: text) -> text"],
@@ -276,20 +424,43 @@
   ],
   "std/installer": [
     ["installer_banner", "(nombre_app: text, version: text)"],
-    ["installer_copiar_carpeta", "(carpeta_destino: text, archivos_mapa)"],
+    ["installer_copiar_carpeta", "(carpeta_destino: text, archivos_mapa: any) -> [text]"],
     ["installer_agregar_path", "(carpeta_bin: text) -> text"],
     ["installer_acceso_directo", "(nombre_lnk: text, ruta_exe: text) -> text"]
   ],
   "std/interop": [
-    ["py_valor", "(valor) -> text"],
+    ["py_valor", "(valor: any) -> text"],
     ["py_run", "(codigo: text) -> text"],
+    ["py_aislado", "(codigo: text) -> text"],
     ["py_eval_json", "(expresion: text)"],
     ["js_run", "(codigo: text) -> text"],
     ["js_eval_json", "(expresion: text)"],
     ["shell_run", "(comando: text) -> text"],
     ["php_run", "(codigo: text) -> text"],
     ["ts_run", "(codigo: text) -> text"],
-    ["compat_detectar", "()"]
+    ["compat_detectar", "() -> map"]
+  ],
+  "std/lienzo": [
+    ["lienzo_abrir", "(ancho: int, alto: int, titulo?: text)"],
+    ["lienzo_animar", "(cuadro: any)"],
+    ["lienzo_detener", "()"],
+    ["dibujar_fondo", "(color?: text)"],
+    ["dibujar_rectangulo", "(x: any, y: any, ancho: any, alto: any, color: text, borde?: any)"],
+    ["dibujar_circulo", "(x: any, y: any, radio: any, color: text, borde?: any)"],
+    ["dibujar_linea", "(x1: any, y1: any, x2: any, y2: any, color: text, grosor?: any)"],
+    ["dibujar_poligono", "(puntos: [[any]], color: text, borde?: any)"],
+    ["dibujar_texto", "(texto: any, x: any, y: any, color?: text, tamano?: any, alineado?: text)"],
+    ["dibujar_imagen", "(archivo: text, x: any, y: any, ancho?: any, alto?: any) -> bool"],
+    ["tecla", "(nombre: text) -> bool"],
+    ["tecla_nueva", "(nombre: text) -> bool"],
+    ["teclas_nuevas", "() -> [text]"],
+    ["raton", "() -> map"],
+    ["distancia_puntos", "(x1: any, y1: any, x2: any, y2: any) -> float"]
+  ],
+  "std/limite": [
+    ["limite", "(maximo: int, ventana_ms: int) -> Limite"],
+    ["limite_texto", "(espera_ms: int) -> text"],
+    ["limite_respuesta", "(espera_ms: int) -> map"]
   ],
   "std/log": [
     ["log_info", "(mensaje: text)"],
@@ -301,15 +472,19 @@
   "std/math": [
     ["es_par", "(n: int) -> bool"],
     ["es_impar", "(n: int) -> bool"],
-    ["clamp", "(valor, minimo, maximo)"],
+    ["clamp", "(valor: any, minimo: any, maximo: any)"],
     ["lerp", "(a: float, b: float, t: float) -> float"],
     ["factorial", "(n: int) -> int"],
-    ["promedio", "(lista)"],
+    ["promedio", "(lista: any)"],
+    ["mcd", "(a: int, b: int) -> int"],
+    ["mcm", "(a: int, b: int) -> int"],
+    ["es_primo", "(n: int) -> bool"],
+    ["hipotenusa", "(a: any, b: any) -> float"],
     ["grados_a_rad", "(grados: float) -> float"],
     ["rad_a_grados", "(rad: float) -> float"],
     ["aleatorio", "(minimo: int, maximo: int) -> int"],
-    ["elegir", "(lista)"],
-    ["mezclar", "(lista)"]
+    ["elegir", "(lista: any)"],
+    ["mezclar", "(lista: any)"]
   ],
   "std/notify": [
     ["notificar", "(titulo: text, mensaje: text) -> text"]
@@ -320,18 +495,18 @@
   ],
   "std/office": [
     ["doc_crear", "(titulo: text)"],
-    ["doc_agregar_seccion", "(doc, subtitulo: text, parrafo: text)"],
-    ["doc_a_markdown", "(doc) -> text"],
-    ["doc_a_html", "(doc) -> text"],
-    ["hoja_crear", "(nombre: text, columnas)"],
-    ["hoja_agregar_fila", "(hoja, fila)"],
-    ["hoja_sumar_columna", "(hoja, col: text) -> float"],
-    ["hoja_exportar_csv", "(hoja, ruta: text) -> text"]
+    ["doc_agregar_seccion", "(doc: any, subtitulo: text, parrafo: text)"],
+    ["doc_a_markdown", "(doc: any) -> text"],
+    ["doc_a_html", "(doc: any) -> text"],
+    ["hoja_crear", "(nombre: text, columnas: any)"],
+    ["hoja_agregar_fila", "(hoja: any, fila: any)"],
+    ["hoja_sumar_columna", "(hoja: any, col: text) -> float"],
+    ["hoja_exportar_csv", "(hoja: any, ruta: text, proteger?: bool) -> text"]
   ],
   "std/pdf": [
     ["pdf_info", "(ruta: text) -> text"],
     ["pdf_extraer_texto", "(ruta: text) -> text"],
-    ["pdf_unir", "(rutas, salida: text) -> text"]
+    ["pdf_unir", "(rutas: any, salida: text) -> text"]
   ],
   "std/pytorch": [
     ["torch_info", "() -> text"],
@@ -340,86 +515,110 @@
   ],
   "std/regex": [
     ["regex_coincide", "(patron: text, texto: text) -> bool"],
-    ["regex_buscar_todos", "(patron: text, texto: text)"],
-    ["regex_reemplazar", "(patron: text, reemplazo: text, texto: text) -> text"]
+    ["regex_buscar_todos", "(patron: text, texto: text) -> [text]"],
+    ["regex_reemplazar", "(patron: text, reemplazo: text, texto: text) -> text"],
+    ["regex_encontrar", "(patron: text, texto: text, desde?: int)"],
+    ["regex_encontrar_todas", "(patron: text, texto: text) -> [any]"],
+    ["regex_dividir", "(patron: text, texto: text) -> [text]"],
+    ["regex_reemplazar_con", "(patron: text, cambiar: any, texto: text) -> text"],
+    ["regex_escapar", "(texto: text) -> text"]
   ],
   "std/result": [
-    ["ok", "(valor)"],
+    ["ok", "(valor: any)"],
     ["err", "(mensaje: text)"],
-    ["es_ok", "(res) -> bool"],
-    ["es_err", "(res) -> bool"],
-    ["obtener_o", "(res, defecto)"],
-    ["map_ok", "(res, transformacion)"]
+    ["es_ok", "(res: any) -> bool"],
+    ["es_err", "(res: any) -> bool"],
+    ["obtener_o", "(res: any, defecto: any)"],
+    ["obtener", "(res: any)"],
+    ["map_ok", "(res: any, transformacion: any)"]
   ],
   "std/router": [
     ["router_nuevo", "()"],
-    ["router_get", "(r, ruta: text, handler)"],
-    ["router_post", "(r, ruta: text, handler)"],
-    ["router_put", "(r, ruta: text, handler)"],
-    ["router_patch", "(r, ruta: text, handler)"],
-    ["router_delete", "(r, ruta: text, handler)"],
-    ["router_iniciar", "(r, puerto: int)"]
+    ["router_get", "(r: any, ruta: text, handler: any)"],
+    ["router_post", "(r: any, ruta: text, handler: any)"],
+    ["router_put", "(r: any, ruta: text, handler: any)"],
+    ["router_patch", "(r: any, ruta: text, handler: any)"],
+    ["router_delete", "(r: any, ruta: text, handler: any)"],
+    ["router_ws", "(r: any, ruta: text, acciones: any)"],
+    ["router_iniciar", "(r: any, puerto: int, opciones?: map)"]
   ],
   "std/scrape": [
     ["scrape_titulo", "(html: text) -> text"],
-    ["scrape_enlaces", "(html: text)"],
+    ["scrape_enlaces", "(html: text) -> [text]"],
     ["scrape_texto_limpio", "(html: text) -> text"],
-    ["scrape_url", "(url: text)"]
-  ],
-  "std/selfhost": [
-    ["selfhost_es_keyword", "(palabra: text) -> bool"],
-    ["selfhost_analizar_codigo", "(codigo: text)"],
-    ["selfhost_tokenizar", "(codigo: text)"],
-    ["selfhost_ejecutar", "(codigo: text)"],
-    ["selfhost_a_js", "(codigo: text) -> text"]
+    ["scrape_url", "(url: text) -> map"]
   ],
   "std/session": [
+    ["session_crear", "(ruta_db: text, usuario: text, rol: text) -> map"],
+    ["session_leer", "(ruta_db: text, token: text) -> map"],
+    ["session_destruir", "(ruta_db: text, token: text) -> bool"],
+    ["session_destruir_todas", "(ruta_db: text, usuario: text)"],
     ["csrf_nuevo", "() -> text"],
-    ["session_crear", "(ruta_db: text, usuario: text, rol: text)"],
-    ["session_leer", "(ruta_db: text, token: text)"],
-    ["session_destruir", "(ruta_db: text, token: text)"]
+    ["csrf_token", "(token_sesion: text) -> text"],
+    ["csrf_campo", "(token_sesion: text) -> text"],
+    ["csrf_valido", "(req: any, token_sesion: text) -> bool"]
   ],
   "std/site": [
-    ["site_exportar", "(carpeta_salida: text, nombre_sitio: text, paginas)"]
+    ["site_exportar", "(carpeta_salida: text, nombre_sitio: text, paginas: any)"]
   ],
   "std/sql": [
     ["sql_exec", "(archivo_db: text, consulta: text) -> text"],
-    ["sql_exec_params", "(archivo_db: text, consulta: text, params) -> text"],
-    ["sql_query_params", "(archivo_db: text, consulta: text, params)"],
-    ["sql_query", "(archivo_db: text, consulta: text)"]
+    ["sql_exec_params", "(archivo_db: text, consulta: text, params: any) -> text"],
+    ["sql_query_params", "(archivo_db: text, consulta: text, params: any)"],
+    ["sql_query", "(archivo_db: text, consulta: text)"],
+    ["sql_transaccion", "(archivo_db: text, tarea: any)"]
   ],
   "std/ssr": [
     ["ssr_si", "(condicion: bool, html_verdad: text, html_falso: text) -> text"],
-    ["ssr_repetir", "(lista, render_item) -> text"],
+    ["ssr_repetir", "(lista: any, render_item: any) -> text"],
     ["ssr_escapar_html", "(s: text) -> text"],
-    ["ssr_tabla", "(columnas, filas) -> text"]
+    ["ssr_tabla", "(columnas: any, filas: any) -> text"]
+  ],
+  "std/tabla": [
+    ["base_datos", "(ruta: text) -> Base"]
   ],
   "std/template": [
-    ["plantilla_render", "(plantilla: text, claves, valores) -> text"]
+    ["plantilla_render", "(plantilla: text, claves: any, valores: any) -> text"],
+    ["plantilla_datos", "(plantilla: text, datos: map) -> text"],
+    ["plantilla_html", "(plantilla: text, datos: map) -> text"]
   ],
   "std/tensor": [
-    ["vec_suma", "(a, b)"],
-    ["vec_escala", "(v, k: float)"],
-    ["dot", "(a, b) -> float"],
+    ["vec_suma", "(a: any, b: any) -> [float]"],
+    ["vec_escala", "(v: any, k: float) -> [float]"],
+    ["dot", "(a: any, b: any) -> float"],
     ["relu", "(x: float) -> float"],
     ["sigmoid", "(x: float) -> float"],
-    ["mse", "(predicciones, reales) -> float"],
-    ["entrenar_lineal", "(xs, ys, lr: float, epocas: int)"],
-    ["predecir_lineal", "(modelo_ml, x: float) -> float"]
+    ["mse", "(predicciones: any, reales: any) -> float"],
+    ["entrenar_lineal", "(xs: any, ys: any, lr: float, epocas: int) -> map"],
+    ["predecir_lineal", "(modelo_ml: any, x: float) -> float"]
   ],
   "std/test": [
-    ["test_igual", "(nombre: text, actual, esperado)"],
+    ["test_igual", "(nombre: text, actual: any, esperado: any)"],
     ["test_verdad", "(nombre: text, condicion: bool)"],
     ["test_contiene", "(nombre: text, texto: text, sub: text)"],
+    ["test_falla", "(nombre: text, accion_mala: any, mensaje?: text)"],
     ["test_resumen", "()"]
   ],
   "std/text": [
     ["es_vacio", "(s: text) -> bool"],
-    ["palabras", "(s: text)"],
-    ["lineas", "(s: text)"],
+    ["palabras", "(s: text) -> [text]"],
+    ["lineas", "(s: text) -> [text]"],
     ["repetir", "(s: text, veces: int) -> text"],
     ["envolver", "(s: text, izq: text, der: text) -> text"],
-    ["slugify", "(titulo: text) -> text"]
+    ["capitalizar", "(s: text) -> text"],
+    ["capitalizar_palabras", "(s: text) -> text"],
+    ["quitar_tildes", "(s: text) -> text"],
+    ["slugify", "(titulo: text) -> text"],
+    ["ajustar_lineas", "(s: text, ancho?: int) -> text"],
+    ["recortar_texto", "(s: text, largo: int, final?: text) -> text"],
+    ["sangrar", "(s: text, espacios?: int) -> text"],
+    ["contar_texto", "(s: text, buscado: text) -> int"],
+    ["partir_texto", "(s: text, separador: text) -> [text]"],
+    ["quitar_prefijo", "(s: text, prefijo: text) -> text"],
+    ["quitar_sufijo", "(s: text, sufijo: text) -> text"],
+    ["distancia_texto", "(a: text, b: text) -> int"],
+    ["parecido", "(a: text, b: text) -> float"],
+    ["mas_parecido", "(s: text, opciones_validas: [text], minimo?: float) -> text?"]
   ],
   "std/ui": [
     ["ui_badge", "(texto: text) -> text"],
@@ -436,27 +635,36 @@
     ["ui_app_layout", "(titulo: text, sidebar: text, main_html: text, script_js: text) -> text"]
   ],
   "std/upload": [
-    ["upload_validar", "(nombre_archivo: text, extensiones_permitidas) -> bool"],
-    ["upload_guardar", "(carpeta: text, nombre_original: text, contenido: text, extensiones_permitidas)"]
+    ["upload_validar", "(nombre_archivo: text, extensiones_permitidas: any) -> bool"],
+    ["upload_guardar", "(carpeta: text, nombre_original: text, contenido: any, extensiones_permitidas: any, maximo_bytes?: int) -> map"]
   ],
   "std/validate": [
     ["es_email", "(s: text) -> bool"],
     ["es_url", "(s: text) -> bool"],
     ["tiene_minimo", "(s: text, minimo: int) -> bool"],
     ["en_rango", "(valor: float, min: float, max: float) -> bool"],
-    ["validar_requeridos", "(datos, campos)"]
+    ["validar_requeridos", "(datos: any, campos: any) -> map"]
   ],
   "std/web": [
-    ["ok_json", "(datos)"],
+    ["ok_json", "(datos: any)"],
     ["error_json", "(mensaje: text)"],
     ["pagina_html", "(titulo: text, contenido: text)"],
-    ["con_cabecera", "(respuesta, nombre: text, valor: text)"],
-    ["con_cookie", "(respuesta, nombre: text, valor: text)"],
-    ["redirigir", "(destino: text)"]
+    ["con_cabecera", "(respuesta: any, nombre: text, valor: text)"],
+    ["con_codigo", "(respuesta: any, codigo: int)"],
+    ["con_cookie", "(respuesta: any, nombre: text, valor: text, dias?: int?, segura?: bool)"],
+    ["sin_cookie", "(respuesta: any, nombre: text)"],
+    ["redirigir", "(destino: text)"],
+    ["destino_local", "(destino: text, respaldo?: text) -> text"],
+    ["ruta_segura", "(carpeta: text, ruta: text) -> text?"],
+    ["carpeta_publica", "(carpeta: text)"]
+  ],
+  "std/ws": [
+    ["ws_enviar", "(conexion: any, mensaje: any) -> bool"],
+    ["ws_cerrar", "(conexion: any, motivo?: text, codigo?: int)"]
   ],
   "std/zip": [
     ["zip_listar", "(ruta_zip: text)"],
-    ["zip_crear", "(archivos, salida_zip: text) -> text"],
+    ["zip_crear", "(archivos: any, salida_zip: text) -> text"],
     ["zip_extraer", "(ruta_zip: text, destino: text) -> text"]
   ]
 }

@@ -1,58 +1,38 @@
 ###
-  std/embeddings.urx — Motor RAG y Búsqueda Semántica por Similitud Coseno en 100% .urx
-  Permite buscar documentos por significado/vocabulario compartido sin dependencias externas.
+  std/embeddings.urx — Búsqueda por similitud: qué textos comparten más palabras con una pregunta
+  Permite buscar documentos sin dependencias externas ni modelos.
 ###
 
 usar "std/text"
-usar "std/tensor"
 
-accion __norm_palabras(texto: text) =>
-    lower(texto)
-        |> replace(",", " ")
-        |> replace(".", " ")
-        |> replace(";", " ")
-        |> replace(":", " ")
-        |> palabras
-
-accion similitud_texto(a: text, b: text) -> float {
-    fijo pa = __norm_palabras(a)
-    fijo pb = __norm_palabras(b)
-    si len(pa) == 0 || len(pb) == 0 => dar 0.0
-
-    # Vocabulario combinado
-    dato vocab = []
-    bucle w en pa {
-        si !contains(vocab, w) { push(vocab, w) }
+# Cuántas veces está cada palabra, sin contar tildes, mayúsculas ni signos.
+accion _conteo(texto: text) -> map {
+    fijo veces = {}
+    bucle palabra en regex.find_all("\\w+", quitar_tildes(lower(texto))) {
+        veces[palabra] = (veces[palabra] ?? 0) + 1
     }
-    bucle w en pb {
-        si !contains(vocab, w) { push(vocab, w) }
-    }
-
-    dato va = []
-    dato vb = []
-    bucle w en vocab {
-        dato ca = 0.0
-        bucle x en pa { si x == w { ca = ca + 1.0 } }
-        dato cb = 0.0
-        bucle y en pb { si y == w { cb = cb + 1.0 } }
-        push(va, ca)
-        push(vb, cb)
-    }
-
-    fijo num = dot(va, vb)
-    fijo den = math.sqrt(dot(va, va)) * math.sqrt(dot(vb, vb))
-    si den == 0.0 => dar 0.0
-    dar num / den
+    dar veces
 }
 
-accion rag_buscar(documentos, pregunta: text, umbral: float) {
-    dato resultados = []
+# De 0 (ninguna palabra en común) a 1 (las mismas palabras): similitud del coseno.
+accion similitud_texto(a: text, b: text) -> float => _similitud(_conteo(a), _conteo(b))
+
+accion _similitud(a: map, b: map) -> float {
+    dato comun = 0
+    bucle palabra, veces en a { comun += veces * (b[palabra] ?? 0) }
+    si comun == 0 => dar 0.0
+    fijo largo = \c => math.sqrt(sum(map(valores(c), \n => n * n)))
+    dar math.min(1.0, float(comun) / (largo(a) * largo(b)))
+}
+
+# Los documentos { titulo, texto } que alcanzan el umbral, del más parecido al menos.
+accion rag_buscar(documentos: any, pregunta: text, umbral: float) -> [any] {
+    fijo buscado = _conteo(pregunta)
+    fijo resultados = []
     bucle doc en documentos {
-        fijo texto = text(doc.texto si_falla "")
-        fijo score = similitud_texto(texto, pregunta)
-        si score >= umbral {
-            push(resultados, { titulo: doc.titulo si_falla "doc", score: score, texto: texto })
-        }
+        fijo texto = text(doc["texto"] ?? "")
+        fijo nota = _similitud(_conteo(texto), buscado)
+        si nota >= umbral { push(resultados, { titulo: doc["titulo"] ?? "doc", score: nota, texto: texto }) }
     }
-    dar resultados
+    dar ordenar_por(resultados, \r => 0.0 - r.score)
 }

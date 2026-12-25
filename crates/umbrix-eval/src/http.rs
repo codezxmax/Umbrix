@@ -6,6 +6,8 @@ use crate::value::Value;
 use crate::value_map::ValueMap;
 use std::cell::RefCell;
 use std::fs;
+use std::io;
+use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
 use umbrix_ast::Span;
@@ -29,7 +31,7 @@ impl Reply {
                 "headers".to_string(),
                 Value::Map(Rc::new(RefCell::new(self.headers))),
             ),
-            ("body".to_string(), Value::Text(self.body)),
+            ("body".to_string(), Value::text(self.body)),
         ]))))
     }
 }
@@ -101,7 +103,7 @@ pub fn request(
             config.push_str("header = \"Content-Type: application/json\"\n");
         }
         let text = match body {
-            Value::Text(s) => s.clone(),
+            Value::Text(s) => s.to_string(),
             other => to_json(other, Span::default()).map_err(|e| e.message)?,
         };
         config.push_str(&format!("data-raw = {}\n", quote(&text)));
@@ -111,6 +113,7 @@ pub fn request(
     // that happens to look like them.
     let headers_file =
         std::env::temp_dir().join(format!("umbrix_http_{}", native_crypto::uuid_v4()?));
+    create_private(&headers_file).map_err(|e| e.to_string())?;
     let result = run_with_input(
         Command::new("curl")
             .args(["-sSL", "--globoff", "--proto", "=http,https", "-D"])
@@ -136,6 +139,15 @@ pub fn request(
     })
 }
 
+/// The answer may bring the keys of a session: nobody else in this computer may read them.
+fn create_private(path: &Path) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path).map(|_| ())
+}
+
 /// Reads the last block of headers: the earlier ones belong to redirects and proxies.
 fn parse_head(text: &str) -> (i64, ValueMap) {
     let mut status = 0;
@@ -156,7 +168,7 @@ fn parse_head(text: &str) -> (i64, ValueMap) {
                     previous.push_str(", ");
                     previous.push_str(value);
                 }
-                _ => headers.insert(name, Value::Text(value.to_string())),
+                _ => headers.insert(name, Value::text(value.to_string())),
             }
         }
     }
@@ -166,6 +178,18 @@ fn parse_head(text: &str) -> (i64, ValueMap) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn nobody_else_can_read_the_headers() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("umbrix_http_test_{}", std::process::id()));
+        create_private(&path).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert!(create_private(&path).is_err(), "no debe usar un archivo de otro");
+        fs::remove_file(&path).unwrap();
+        assert_eq!(mode & 0o777, 0o600);
+    }
 
     #[test]
     fn only_the_final_response_counts() {

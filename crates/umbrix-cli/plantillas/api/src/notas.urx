@@ -1,0 +1,32 @@
+# Las notas y el archivo donde se guardan.
+
+estructura Nota {
+    id: int
+    titulo: text
+    texto: text = ""
+}
+
+accion leer(archivo: text) -> [Nota] {
+    si !fs.exists(archivo) { dar [] }
+    dar map(json.parse(fs.read(archivo)), \n => Nota { id: n.id, titulo: n.titulo, texto: n.texto })
+}
+
+# Escribe aparte y cambia el nombre: un corte de luz no deja el archivo a medias.
+accion guardar(archivo: text, notas: [Nota]) {
+    fijo temporal = archivo + ".nuevo"
+    fs.write(temporal, json.stringify(notas))
+    fs.rename(temporal, archivo)
+}
+
+# Una nota con un número que nadie usa.
+accion nueva(notas: [Nota], titulo: text, texto: text = "") -> Nota {
+    fijo ultimo = reducir(notas, 0, \mayor, n => si n.id > mayor { n.id } sino { mayor })
+    dar Nota { id: ultimo + 1, titulo: titulo, texto: texto }
+}
+
+accion buscar(notas: [Nota], id: int) -> Nota? {
+    bucle nota en notas {
+        si nota.id == id { dar nota }
+    }
+    dar nulo
+}

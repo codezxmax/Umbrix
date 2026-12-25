@@ -16,6 +16,7 @@
   <header class="barra">
     <a class="marca" href="./"><img src="umbrix-icon.svg" alt="" width="34" height="34">Umbrix</a>
     <nav aria-label="Principal">
+      <a href="aprender.html">Aprender</a>
       <a href="#instalar">Instalar</a>
       <a href="https://github.com/codezxmax/Umbrix/blob/main/docs/MANUAL_COMPLETO.md">Manual</a>
       <a href="https://github.com/codezxmax/Umbrix">Código</a>
@@ -35,6 +36,7 @@
             <option value="mapas">Contar palabras</option>
             <option value="errores">Cuando algo falla</option>
             <option value="fechas">Fechas</option>
+            <option value="juego">Juego de la serpiente</option>
             <option value="ayuda">Un error a propósito</option>
           </select>
         </label>
@@ -53,7 +55,10 @@
             <textarea id="codigo" aria-label="Código" aria-describedby="atajos" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
           </div>
         </div>
-        <pre id="salida" class="salida" role="log" aria-label="Resultado" tabindex="0">Preparando Umbrix…</pre>
+        <div class="resultado">
+          <div id="dibujo" class="dibujo"></div>
+          <pre id="salida" class="salida" role="log" aria-label="Resultado" tabindex="0">Preparando Umbrix…</pre>
+        </div>
       </div>
       <p id="atajos" class="atajos">Ctrl + Enter ejecuta. Esc y luego Tab sale del editor. El código no se envía a ningún servidor.</p>
     </section>
@@ -107,8 +112,9 @@
 <section class="seccion">
   <h2>Sigue aprendiendo</h2>
   <dl class="lecturas">
-    <div><dt><a href="https://github.com/codezxmax/Umbrix/blob/main/docs/APRENDER_UMBRIX.md">Guía rápida</a></dt><dd>Lo esencial en una lectura corta, sin experiencia previa.</dd></div>
+    <div><dt><a href="aprender.html">Curso interactivo</a></dt><dd>14 lecciones cortas que se corrigen solas, sin experiencia previa.</dd></div>
     <div><dt><a href="https://github.com/codezxmax/Umbrix/blob/main/docs/MANUAL_COMPLETO.md">Manual completo</a></dt><dd>Todo el lenguaje, con recetas para web, escritorio y datos.</dd></div>
+    <div><dt><a href="https://github.com/codezxmax/Umbrix/blob/main/docs/UMBRIX_SPEC.md">Referencia del lenguaje</a></dt><dd>Los tipos, las reglas y la gramática completa.</dd></div>
     <div><dt><a href="api.html">Módulos de la librería</a></dt><dd>Las acciones que puedes importar con <code>usar</code>.</dd></div>
     <div><dt><a href="https://github.com/codezxmax/Umbrix/blob/main/CONTRIBUTING.md">Participar</a></dt><dd>Cómo reportar un problema o proponer una mejora.</dd></div>
   </dl>

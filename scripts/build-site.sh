@@ -10,5 +10,6 @@ cargo build --release --locked -p umbrix-web --target wasm32-unknown-unknown
 out="target/sitio"
 mkdir -p "$out"
 cp -R site/. "$out/"
+cp examples/juego.urx "$out/ejemplos/"
 cp target/wasm32-unknown-unknown/release/umbrix_web.wasm assets/umbrix-icon.svg docs/api.html "$out/"
 echo "Sitio generado en $out"

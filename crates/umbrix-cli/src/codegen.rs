@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use umbrix_ast::visit::prune_unused_acts;
+use umbrix_ast::visit::{prune_unused_acts, walk_stmts};
 use umbrix_ast::{
     AssignTarget, BinaryOp, Expr, ExprKind, MatchPattern, Program, Stmt, StmtKind, TemplatePart,
     Type, UnaryOp,
@@ -36,6 +36,9 @@ fn compile_with_rustc(tmp_rs: &Path, rs_code: &str, output_path: &Path) -> Resul
     let status = Command::new("rustc")
         .arg("-C")
         .arg("opt-level=3")
+        // The result of an operation that does not fit is an error, as in the interpreter.
+        .arg("-C")
+        .arg("overflow-checks=on")
         .arg("-A")
         .arg("warnings")
         .arg("--edition=2021")
@@ -76,7 +79,10 @@ fn collect_declarations(program: &Program) -> Result<(), String> {
         if let StmtKind::ActDecl { name, params, .. } = &stmt.kind {
             let values: Result<Vec<Option<String>>, String> = params
                 .iter()
-                .map(|p| p.default.as_ref().map(emit_expr).transpose())
+                .map(|p| match &p.default {
+                    Some(d) if !is_constant(d) => Err(unsupported("estos valores por defecto")),
+                    d => d.as_ref().map(emit_expr).transpose(),
+                })
                 .collect();
             let values = values?;
             DEFAULTS.with_borrow_mut(|d| d.insert(name.clone(), values));
@@ -85,8 +91,57 @@ fn collect_declarations(program: &Program) -> Result<(), String> {
     Ok(())
 }
 
+/// Lists and shapes are shared in Umbrix, and copied by the code made here. Nobody can tell
+/// the difference unless the program changes one that some action received or gave.
+fn check_sharing(program: &Program) -> Result<(), String> {
+    let mut changes = false;
+    let mut on_stmt = |s: &Stmt| {
+        changes |= matches!(
+            s.kind,
+            StmtKind::Assign {
+                target: AssignTarget::Index { .. } | AssignTarget::Field { .. },
+                ..
+            }
+        );
+    };
+    walk_stmts(&program.stmts, &mut on_stmt, &mut |_| {});
+    let is_shared = |ty: &Option<Type>| match ty {
+        Some(Type::Shape(name)) => !ENUMS.with_borrow(|e| e.contains(name)),
+        Some(ty) => !matches!(
+            ty,
+            Type::Int | Type::Float | Type::Bool | Type::Text | Type::Void
+        ),
+        None => false,
+    };
+    let travels = program.stmts.iter().any(|s| match &s.kind {
+        StmtKind::ActDecl {
+            params,
+            return_type,
+            ..
+        } => {
+            is_shared(return_type) || params.iter().any(|p| p.ty.is_none() || is_shared(&p.ty))
+        }
+        _ => false,
+    });
+    if changes && travels {
+        return Err(unsupported("acciones que comparten listas o estructuras que cambian"));
+    }
+    Ok(())
+}
+
+/// Default values are worked out by whoever calls, so only the ones that mean the same
+/// everywhere are accepted.
+fn is_constant(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Text(_) => true,
+        ExprKind::Grouping(e) | ExprKind::Unary { operand: e, .. } => is_constant(e),
+        _ => false,
+    }
+}
+
 fn emit_rust_program(program: &Program) -> Result<String, String> {
     collect_declarations(program)?;
+    check_sharing(program)?;
     let mut defs = String::new();
     let mut main_body = String::new();
 
@@ -113,10 +168,51 @@ fn __umbrix_map<T, U, F: Fn(T) -> U>(v: Vec<T>, f: F) -> Vec<U> {{ v.into_iter()
 fn __umbrix_filter<T, F: Fn(&T) -> bool>(v: Vec<T>, f: F) -> Vec<T> {{ v.into_iter().filter(f).collect() }}
 fn __umbrix_sum(v: Vec<i64>) -> i64 {{ v.into_iter().sum() }}
 
+// Dividing by zero is an error for every number.
+trait __UmbrixNumber: Sized {{
+    fn over(self, other: Self) -> Self;
+    fn rest(self, other: Self) -> Self;
+}}
+impl __UmbrixNumber for i64 {{
+    #[inline(always)]
+    fn over(self, other: Self) -> Self {{ self / other }}
+    #[inline(always)]
+    fn rest(self, other: Self) -> Self {{ self % other }}
+}}
+impl __UmbrixNumber for f64 {{
+    #[inline(always)]
+    fn over(self, other: Self) -> Self {{ if other == 0.0 {{ panic!("divide by zero") }} self / other }}
+    #[inline(always)]
+    fn rest(self, other: Self) -> Self {{ if other == 0.0 {{ panic!("divisor of zero") }} self % other }}
+}}
+
 {defs}
-fn main() {{
+// Errors read as in the interpreter, whose rules these panics enforce.
+fn __umbrix_errors() {{
+    std::panic::set_hook(Box::new(|info| {{
+        let text = info.payload().downcast_ref::<&str>().map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+        let message = if text.contains("divide by zero") {{ "División por cero".to_string() }}
+            else if text.contains("divisor of zero") {{ "Módulo por cero".to_string() }}
+            else if text.contains("overflow") {{ "El resultado no cabe en un 'int'".to_string() }}
+            else if text.contains("index out of bounds") {{ "Índice fuera de rango".to_string() }}
+            else {{ text }};
+        eprintln!("Error de ejecución: {{}}", message);
+    }}));
+}}
+
+fn __umbrix_main() {{
     let mut __umbrix_threads: Vec<thread::JoinHandle<()>> = Vec::new();
 {main_body}    for h in __umbrix_threads {{ let _ = h.join(); }}
+}}
+
+fn main() {{
+    __umbrix_errors();
+    // Room for deep recursion, as when it runs with the interpreter.
+    let program = thread::Builder::new().stack_size(256 * 1024 * 1024).spawn(__umbrix_main);
+    if !program.is_ok_and(|p| p.join().is_ok()) {{
+        std::process::exit(1);
+    }}
 }}
 "#,
         defs = defs,
@@ -185,11 +281,16 @@ fn emit_stmt(stmt: &Stmt, level: usize) -> Result<String, String> {
         },
         StmtKind::ShapeDecl {
             name,
+            type_params,
+            contracts,
             fields,
             methods,
         } => {
-            if !methods.is_empty() {
+            if !methods.is_empty() || !contracts.is_empty() {
                 return Err(unsupported("estructuras con métodos"));
+            }
+            if !type_params.is_empty() {
+                return Err(unsupported("tipos genéricos"));
             }
             let mut out = format!("#[derive(Debug, Clone)]\nstruct {} {{\n", name);
             for f in fields {
@@ -200,10 +301,14 @@ fn emit_stmt(stmt: &Stmt, level: usize) -> Result<String, String> {
         }
         StmtKind::ActDecl {
             name,
+            type_params,
             params,
             return_type,
             body,
         } => {
+            if !type_params.is_empty() {
+                return Err(unsupported("tipos genéricos"));
+            }
             let p_str: Vec<String> = params
                 .iter()
                 .map(|p| format!("{}: {}", p.name, rust_type(&p.ty)))
@@ -263,6 +368,9 @@ fn emit_stmt(stmt: &Stmt, level: usize) -> Result<String, String> {
             let mut keyword = "if";
             for arm in arms {
                 match &arm.pattern {
+                    _ if arm.guard.is_some() => {
+                        return Err(unsupported("casos de 'segun' con condiciones"))
+                    }
                     MatchPattern::Expr(e) => out.push_str(&format!(
                         "{}{} __umbrix_m == {} {{\n",
                         ind,
@@ -273,6 +381,7 @@ fn emit_stmt(stmt: &Stmt, level: usize) -> Result<String, String> {
                         out.push_str(&format!("{}{{\n", ind))
                     }
                     MatchPattern::Wildcard => out.push_str(&format!("{}else {{\n", ind)),
+                    _ => return Err(unsupported("estos casos de 'segun'")),
                 }
                 for s in &arm.body {
                     out.push_str(&emit_stmt(s, level + 1)?);
@@ -321,7 +430,13 @@ fn emit_stmt(stmt: &Stmt, level: usize) -> Result<String, String> {
         StmtKind::Stop => Ok(format!("{}break;\n", ind)),
         StmtKind::Skip => Ok(format!("{}continue;\n", ind)),
         StmtKind::ExprStmt(expr) => Ok(format!("{}{};\n", ind, emit_expr(expr)?)),
+        StmtKind::ContractDecl { .. } => Err(unsupported("contratos")),
+        StmtKind::Try { .. } => Err(unsupported("'intentar'")),
         StmtKind::EnumDecl { name, variants } => {
+            if variants.iter().any(|v| !v.fields.is_empty()) {
+                return Err(unsupported("opciones con datos"));
+            }
+            let variants: Vec<&str> = variants.iter().map(|v| v.name.as_str()).collect();
             let arms: String = variants
                 .iter()
                 .map(|v| format!("Self::{} => {:?}, ", v, v))
@@ -331,7 +446,8 @@ fn emit_stmt(stmt: &Stmt, level: usize) -> Result<String, String> {
                 variants.join(", ")
             ))
         }
-        StmtKind::Use { .. } => Err(unsupported("'use' dentro de un bloque")),
+        // The modules are already in place.
+        StmtKind::Use { .. } => Ok(String::new()),
         StmtKind::DestructureMap { .. } | StmtKind::DestructureList { .. } => {
             Err(unsupported("la desestructuración"))
         }
@@ -380,7 +496,13 @@ fn emit_expr(expr: &Expr) -> Result<String, String> {
             Ok(format!("HashMap::from([{}])", parts.join(", ")))
         }
         ExprKind::Lambda { params, body } => {
-            Ok(format!("|{}| {}", params.join(", "), emit_expr(body)?))
+            match body.as_slice() {
+                [Stmt {
+                    kind: StmtKind::Give(Some(value)),
+                    ..
+                }] => Ok(format!("|{}| {}", params.join(", "), emit_expr(value)?)),
+                _ => Err(unsupported("lambdas con varias líneas")),
+            }
         }
         ExprKind::ShapeInit { name, fields } => {
             let mut parts = Vec::new();
@@ -409,8 +531,8 @@ fn emit_expr(expr: &Expr) -> Result<String, String> {
                 BinaryOp::Add => "+",
                 BinaryOp::Sub => "-",
                 BinaryOp::Mul => "*",
-                BinaryOp::Div => "/",
-                BinaryOp::Mod => "%",
+                BinaryOp::Div => return Ok(format!("__UmbrixNumber::over({}, {})", l, r)),
+                BinaryOp::Mod => return Ok(format!("__UmbrixNumber::rest({}, {})", l, r)),
                 BinaryOp::Eq => "==",
                 BinaryOp::Neq => "!=",
                 BinaryOp::Lt => "<",
@@ -420,6 +542,7 @@ fn emit_expr(expr: &Expr) -> Result<String, String> {
                 BinaryOp::And => "&&",
                 BinaryOp::Or => "||",
                 BinaryOp::Range => return Ok(format!("(({})..({}))", l, r)),
+                BinaryOp::UpTo => return Ok(format!("(({})..=({}))", l, r)),
             };
             Ok(format!("({} {} {})", l, op_str, r))
         }
@@ -467,9 +590,12 @@ fn emit_expr(expr: &Expr) -> Result<String, String> {
         ExprKind::Match { subject, arms } => {
             let mut out = format!("{{ let __umbrix_m = {}; ", emit_expr(subject)?);
             let mut open = true;
-            for (pattern, value) in arms {
-                let value = emit_expr(value)?;
-                match pattern {
+            for arm in arms {
+                let value = emit_expr(&arm.value)?;
+                match &arm.pattern {
+                    _ if arm.guard.is_some() => {
+                        return Err(unsupported("casos de 'segun' con condiciones"))
+                    }
                     MatchPattern::Expr(p) => out.push_str(&format!(
                         "if __umbrix_m == {} {{ {} }} else ",
                         emit_expr(p)?,
@@ -480,17 +606,21 @@ fn emit_expr(expr: &Expr) -> Result<String, String> {
                         open = false;
                         break;
                     }
+                    _ => return Err(unsupported("estos casos de 'segun'")),
                 }
             }
             if open {
-                out.push_str("{ panic!(\"Ningún caso de 'match' coincide\") }");
+                out.push_str("{ panic!(\"Ningún caso de 'segun' coincide\") }");
             }
             out.push_str(" }");
             Ok(out)
         }
+        ExprKind::Null | ExprKind::OptionalField { .. } => Err(unsupported("'nulo'")),
+        ExprKind::Spread(_) => Err(unsupported("'...'")),
+        ExprKind::Named { .. } => Err(unsupported("argumentos por nombre")),
         ExprKind::Spawn { .. } => Err(unsupported("'paralelo' usado como valor")),
-        ExprKind::Rescue { .. } => Err(unsupported("el rescate de errores ('or', 'si_falla', '??')")),
-        ExprKind::Bridge { .. } => Err(unsupported("los puentes ('bridge')")),
+        ExprKind::Rescue { .. } => Err(unsupported("el rescate de errores ('si_falla', '??')")),
+        ExprKind::Bridge { .. } => Err(unsupported("los puentes ('puente')")),
         ExprKind::Placeholder => Err(unsupported("el comodín '_' fuera de un pipeline")),
     }
 }

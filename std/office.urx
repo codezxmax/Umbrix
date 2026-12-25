@@ -7,12 +7,12 @@ usar "std/csv"
 # --- Documentos de texto estructurados ---
 accion doc_crear(titulo: text) => { titulo: titulo, secciones: [] }
 
-accion doc_agregar_seccion(doc, subtitulo: text, parrafo: text) {
+accion doc_agregar_seccion(doc: any, subtitulo: text, parrafo: text) {
     push(doc.secciones, { subtitulo: subtitulo, parrafo: parrafo })
     dar doc
 }
 
-accion doc_a_markdown(doc) -> text {
+accion doc_a_markdown(doc: any) -> text {
     dato out = "# {doc.titulo}\n\n"
     bucle sec en doc.secciones {
         out = out + "## {sec.subtitulo}\n{sec.parrafo}\n\n"
@@ -20,7 +20,7 @@ accion doc_a_markdown(doc) -> text {
     dar out
 }
 
-accion doc_a_html(doc) -> text {
+accion doc_a_html(doc: any) -> text {
     dato body = "<h1>{web.escape(doc.titulo)}</h1>"
     bucle sec en doc.secciones {
         body = body + "<h2>{web.escape(sec.subtitulo)}</h2><p>{web.escape(sec.parrafo)}</p>"
@@ -29,14 +29,14 @@ accion doc_a_html(doc) -> text {
 }
 
 # --- Hojas de cálculo ---
-accion hoja_crear(nombre: text, columnas) => { nombre: nombre, columnas: columnas, filas: [] }
+accion hoja_crear(nombre: text, columnas: any) => { nombre: nombre, columnas: columnas, filas: [] }
 
-accion hoja_agregar_fila(hoja, fila) {
+accion hoja_agregar_fila(hoja: any, fila: any) {
     push(hoja.filas, fila)
     dar hoja
 }
 
-accion hoja_sumar_columna(hoja, col: text) -> float {
+accion hoja_sumar_columna(hoja: any, col: text) -> float {
     dato total = 0.0
     bucle fila en hoja.filas {
         fijo val = float(fila[col] si_falla 0.0) si_falla 0.0
@@ -45,8 +45,10 @@ accion hoja_sumar_columna(hoja, col: text) -> float {
     dar total
 }
 
-accion hoja_exportar_csv(hoja, ruta: text) -> text {
-    fijo raw = csv_stringify(hoja.columnas, hoja.filas)
+# Con proteger: verdadero, un dato que empieza como fórmula lleva un apóstrofo delante. Úsalo si
+# otras personas escribieron los datos.
+accion hoja_exportar_csv(hoja: any, ruta: text, proteger: bool = falso) -> text {
+    fijo raw = csv_stringify(hoja.columnas, hoja.filas, ",", proteger)
     fs.write(ruta, raw)
     dar ruta
 }

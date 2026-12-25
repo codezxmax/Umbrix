@@ -2,7 +2,7 @@
   std/etl.urx — Motor de Pipelines y Transformación de Datos (estilo Pandas) en puro .urx
 ###
 
-accion etl_ejecutar(datos, pasos) {
+accion etl_ejecutar(datos: any, pasos: any) {
     dato actual = datos
     bucle paso en pasos {
         actual = paso(actual)
@@ -10,11 +10,11 @@ accion etl_ejecutar(datos, pasos) {
     dar actual
 }
 
-accion filtrar_campo(lista, campo: text, valor) =>
+accion filtrar_campo(lista: any, campo: text, valor: any) =>
     filter(lista, \item => (item[campo] si_falla "") == valor)
 
-accion agrupar_por(lista, campo: text) {
-    dato grupos = {}
+accion agrupar_por(lista: any, campo: text) {
+    fijo grupos = {}
     bucle item en lista {
         fijo clave = text(item[campo] si_falla "otros")
         si !contains(grupos, clave) {
@@ -25,5 +25,5 @@ accion agrupar_por(lista, campo: text) {
     dar grupos
 }
 
-accion extraer_columna(lista, campo: text) =>
+accion extraer_columna(lista: any, campo: text) =>
     map(lista, \item => item[campo] si_falla "")

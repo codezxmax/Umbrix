@@ -1,0 +1,110 @@
+# Tareas en paralelo y canales. No está en tests/programas porque el navegador no tiene
+# varios hilos para un programa.
+usar "std/test"
+usar "std/db"
+usar "std/session"
+usar "std/auth"
+
+# ---------- Resultados y copias ----------
+dato compartido = [1, 2]
+fijo tarea = paralelo {
+    push(compartido, 3)
+    dar compartido
+}
+test_igual("la tarea trabaja sobre su copia", esperar(tarea), [1, 2, 3])
+test_igual("y no cambia el original", compartido, [1, 2])
+
+opciones Paso { Avanza(n: int), Alto }
+estructura Punto { x: int
+    accion mover(self, n: int) -> Punto => Punto { x: self.x + n } }
+fijo p = Punto { x: 5 }
+fijo sumar = \n => p.x + n
+fijo varias = esperar([paralelo { dar p.mover(2) }, paralelo { dar Paso.Avanza(3) }, paralelo { dar sumar(10) }])
+test_igual("estructuras, opciones y acciones cruzan de hilo", varias, [Punto { x: 7 }, Paso.Avanza(3), 15])
+
+dato ciclo = { nombre: "a" }
+ciclo.yo = ciclo
+test_igual("también los valores que se contienen", esperar(paralelo { dar ciclo.yo.yo.nombre }), "a")
+
+fijo mala = paralelo { dar [1][9] }
+test_igual("el error llega a quien espera", intentar(\() => esperar(mala)).error, "Índice 9 fuera de rango (longitud 1)")
+test_igual("una tarea puede crear otras", esperar(paralelo { dar esperar(paralelo { dar 7 }) + 1 }), 8)
+
+# ---------- Canales ----------
+fijo trabajos = canal.crear(4)
+fijo resultados = canal.crear()
+fijo obreros = map(0..3, \_n => paralelo {
+    dato hechos = 0
+    bucle n en trabajos {
+        canal.enviar(resultados, n * n)
+        hechos += 1
+    }
+    dar hechos
+})
+bucle i en 1..=200 { canal.enviar(trabajos, i) }
+canal.cerrar(trabajos)
+fijo hechos = esperar(obreros)
+canal.cerrar(resultados)
+dato total = 0
+bucle r en resultados { total += r }
+test_igual("cada trabajo se hace una sola vez", sum(hechos), 200)
+test_igual("ningún resultado se pierde", total, 2686700)
+
+fijo vacio = canal.crear()
+test_igual("recibir puede dejar de esperar", intentar(\() => canal.recibir(vacio, 30)).ok, falso)
+canal.enviar(vacio, { a: [1] })
+test_igual("los valores llegan completos", canal.recibir(vacio), { a: [1] })
+canal.cerrar(vacio)
+test_igual("un canal cerrado da nulo", canal.recibir(vacio), nulo)
+test_igual("y no acepta más", intentar(\() => canal.enviar(vacio, 1)).ok, falso)
+
+# Un canal con límite frena a quien envía hasta que alguien recibe.
+fijo lento = canal.crear(1)
+fijo productor = paralelo {
+    bucle i en 0..5 { canal.enviar(lento, i) }
+    canal.cerrar(lento)
+    dar "listo"
+}
+dato recibidos = []
+bucle x en lento { push(recibidos, x) }
+test_igual("se recibe en orden", recibidos, [0, 1, 2, 3, 4])
+test_igual("el productor termina", esperar(productor), "listo")
+
+# ---------- Programas del sistema ----------
+fijo programa = si os.name() == "windows" { ["cmd", ["/C", "echo hola"]] } sino { ["echo", ["hola"]] }
+fijo salida = os.run(programa[0], programa[1])
+test_igual("os.run da la salida", [salida.codigo, trim(salida.salida)], [0, "hola"])
+test_igual("os.run explica lo que no existe", intentar(\() => os.run("programa-que-no-existe")).ok, falso)
+
+# ---------- Turnos ----------
+fijo CUENTA = "tests/.turno_test.txt"
+fs.write(CUENTA, "0")
+accion sumar_uno() => canal.turno("cuenta", \ {
+    # Quien ya tiene el turno puede volver a pedirlo.
+    fijo n = canal.turno("cuenta", \ { dar int(fs.read(CUENTA)) })
+    time.sleep(1)
+    fs.write(CUENTA, text(n + 1))
+})
+esperar(map(0..8, \_i => paralelo { bucle 5 { sumar_uno() } }))
+test_igual("con turnos nadie pisa lo de otro", fs.read(CUENTA), "40")
+fs.remove(CUENTA)
+fijo turno_roto = intentar(\() => canal.turno("cuenta", \ { fallar("se rompió") }))
+test_igual("un error deja libre el turno", [turno_roto.error, esperar(paralelo { dar canal.turno("cuenta", \ { dar 1 }) })], ["se rompió", 1])
+
+fijo BASE = "tests/.turno_test.json"
+esperar(map(0..12, \i => paralelo { db_cambiar(BASE, \db { push(db.registros, { n: i }) }) }))
+test_igual("db_cambiar no pierde nada", len(db_todos(db_abrir(BASE))), 12)
+test_igual("si falla no guarda nada", [intentar(\() => db_cambiar(BASE, \db {
+    push(db.registros, { n: 99 })
+    fallar("no")
+})).error, len(db_todos(db_abrir(BASE)))], ["no", 12])
+fs.remove(BASE)
+bucle nombre en ["leo", "ana"] { session_crear(BASE, nombre, "x") }
+esperar(map(0..10, \i => paralelo { session_crear(BASE, "u{i}", "x") }))
+test_igual("ninguna sesión se pierde", len(db_todos(db_abrir(BASE))), 12)
+fs.remove(BASE)
+fijo registros = esperar(map(["eva", "leo", "eva"], \u => paralelo { dar auth_registrar(BASE, u, "clave").ok }))
+test_igual("dos registros a la vez", [len(filter(registros, \r => r)), ordenar(map(db_todos(db_abrir(BASE)), \u => u.usuario))], [2, ["eva", "leo"]])
+fs.remove(BASE)
+
+test_resumen()

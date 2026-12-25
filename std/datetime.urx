@@ -32,7 +32,6 @@ accion fecha_sumar_meses(fecha: text, meses: int) -> text {
         si ms != -1 || dia <= 28 => dar __fecha_texto(time.make({ anio: anio, mes: mes, dia: dia }, true))
         dia -= 1
     }
-    dar ""
 }
 
 # Días que hay desde la primera fecha hasta la segunda (negativo si va antes).

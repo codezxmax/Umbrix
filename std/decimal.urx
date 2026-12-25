@@ -1,0 +1,245 @@
+###
+  std/decimal.urx — Decimales exactos, para dinero y cuentas que deben cuadrar
+
+  Con float, 0.1 + 0.2 da 0.30000000000000004. Un Decimal guarda las cifras tal como se
+  escriben, sin límite de tamaño:
+
+    usar "std/decimal"
+    fijo precio = decimal("19990.50")
+    fijo total = precio * 3 + decimal("0.10")
+    decir "Total: ${total:miles.2}"          # Total: $59.971,60
+    decir total.redondear(0)                 # 59972
+    decir decimal("100.00").repartir(3)      # 33.34, 33.33 y 33.33
+
+  Escribe los decimales entre comillas. Se mezclan con int y con Grande, pero no con float:
+    decimal("1.10") + 0.1    # error; escribe decimal("0.1")
+
+  Para guardarlos en una base de datos o en JSON usa text(d), y decimal(texto) al leerlos.
+###
+
+usar "std/grande"
+
+# Qué hacer con las cifras que sobran.
+opciones Redondeo {
+    # La mitad sube: 2.5 -> 3 y -2.5 -> -3. Es el de las boletas y el habitual.
+    Comercial,
+    # La mitad va al par más cercano: 2.5 -> 2 y 3.5 -> 4. No acumula error al sumar mucho.
+    Bancario,
+    # Quita las cifras: 2.9 -> 2
+    Hacia_cero,
+    # Cualquier sobra suma uno: 2.1 -> 3
+    Desde_cero,
+    # Hacia abajo: -2.1 -> -3
+    Piso,
+    # Hacia arriba: 2.1 -> 3 y -2.9 -> -2
+    Techo
+}
+
+# Cifras significativas de una división que no termina, como 1 / 3.
+fijo _PRECISION = 28
+
+# El valor es cifras / 10^escala: 12.50 se guarda como 1250 con escala 2.
+estructura Decimal {
+    cifras: Grande
+    escala: int
+
+    accion mas(self, otro: any) -> Decimal {
+        fijo [a, b, escala] = _alinear(self, _operando(otro))
+        dar Decimal { cifras: a + b, escala: escala }
+    }
+
+    accion menos(self, otro: any) -> Decimal => self.mas(_operando(otro).negar())
+
+    accion por(self, otro: any) -> Decimal {
+        fijo b = _operando(otro)
+        dar Decimal { cifras: self.cifras * b.cifras, escala: self.escala + b.escala }
+    }
+
+    # Exacta si termina: 1 / 8 es 0.125. Si no, da 28 cifras significativas. Para elegir los
+    # decimales usa dividir().
+    accion entre(self, otro: any) -> Decimal {
+        fijo b = _operando(otro)
+        fijo enteras = (self.cifras.cifras() - self.escala) - (b.cifras.cifras() - b.escala)
+        fijo minimo = int(math.max(self.escala, b.escala))
+        dar self.dividir(b, int(math.max(minimo, _PRECISION - enteras))).sin_ceros(minimo)
+    }
+
+    accion dividir(self, otro: any, decimales: int, modo: Redondeo = Redondeo.Comercial) -> Decimal {
+        fijo b = _operando(otro)
+        si b.cifras.es_cero() => fallar("División por cero")
+        # Se llevan al mismo tamaño para que la división de enteros dé los decimales pedidos.
+        fijo ajuste = decimales + b.escala - self.escala
+        fijo arriba = si ajuste > 0 { self.cifras * _diez(ajuste) } sino { self.cifras }
+        fijo abajo = si ajuste < 0 { b.cifras * _diez(0 - ajuste) } sino { b.cifras }
+        dar _con_escala(_cociente(arriba, abajo, modo), decimales)
+    }
+
+    # Lo que sobra de una división entera, con el signo de este número.
+    accion resto(self, otro: any) -> Decimal {
+        fijo [a, b, escala] = _alinear(self, _operando(otro))
+        dar Decimal { cifras: a % b, escala: escala }
+    }
+
+    accion negar(self) -> Decimal => Decimal { cifras: -self.cifras, escala: self.escala }
+    accion absoluto(self) -> Decimal => Decimal { cifras: self.cifras.absoluto(), escala: self.escala }
+    accion es_cero(self) -> bool => self.cifras.es_cero()
+
+    # -1, 0 o 1
+    accion signo(self) -> int => self.cifras.signo()
+
+    accion comparar(self, otro: any) -> int {
+        fijo [a, b, _escala] = _alinear(self, _operando(otro))
+        dar a.comparar(b)
+    }
+
+    # 1.5 y 1.50 son iguales.
+    accion igual(self, otro: any) -> bool => segun type_of(otro) {
+        "Decimal" | "Grande" | "int" => self.comparar(otro) == 0
+        _ => falso
+    }
+
+    # Deja esa cantidad de decimales. Con -2 redondea a centenas.
+    accion redondear(self, decimales: int = 0, modo: Redondeo = Redondeo.Comercial) -> Decimal {
+        si decimales >= self.escala {
+            dar Decimal { cifras: self.cifras * _diez(decimales - self.escala), escala: decimales }
+        }
+        dar _con_escala(_cociente(self.cifras, _diez(self.escala - decimales), modo), decimales)
+    }
+
+    # Quita los ceros finales, dejando al menos esa cantidad de decimales: 2.500 -> 2.5
+    accion sin_ceros(self, minimo: int = 0) -> Decimal {
+        si self.escala <= minimo => dar self
+        si self.es_cero() => dar Decimal { cifras: self.cifras, escala: minimo }
+        # Se cuentan en el texto y se quitan todos juntos: de a uno, un número largo tarda mucho.
+        fijo escrito = self.cifras.a_texto()
+        dato sobran = 0
+        bucle mientras sobran < self.escala - minimo && escrito[len(escrito) - 1 - sobran] == "0" { sobran += 1 }
+        si sobran == 0 => dar self
+        dar Decimal { cifras: grande(cortar(escrito, 0, 0 - sobran)), escala: self.escala - sobran }
+    }
+
+    accion potencia(self, exponente: int) -> Decimal =>
+        Decimal { cifras: self.cifras.potencia(exponente), escala: self.escala * exponente }
+
+    # Reparte sin perder ni un centavo: la suma de las partes es siempre el total. Recibe
+    # cuántas partes iguales, o una lista con lo que pesa cada una: total.repartir([50, 30, 20])
+    accion repartir(self, partes: any) -> [Decimal] {
+        fijo iguales = type_of(partes) != "list"
+        fijo pesos = si iguales { map(0..partes, \_i => 1) } sino { partes }
+        # Entre partes iguales, el centavo que sobra le toca a las primeras.
+        fijo modo = si iguales { Redondeo.Desde_cero } sino { Redondeo.Comercial }
+        fijo suma = sum(pesos)
+        si len(pesos) == 0 || suma <= 0 => fallar("repartir() necesita al menos una parte con peso")
+        dato queda = self.cifras
+        dato falta = suma
+        fijo salida = []
+        # Cada parte se calcula sobre lo que queda, así lo que sobra se va repartiendo.
+        bucle peso en pesos {
+            fijo parte = _cociente(queda * peso, grande(falta), modo)
+            push(salida, Decimal { cifras: parte, escala: self.escala })
+            queda = queda - parte
+            falta -= peso
+            si falta == 0 { falta = 1 }
+        }
+        dar salida
+    }
+
+    # La parte entera, sin redondear.
+    accion entera(self) -> Grande => self.redondear(0, Redondeo.Hacia_cero).cifras
+
+    accion a_int(self) -> int => self.entera().a_int()
+    accion a_float(self) -> float => float(self.a_texto())
+
+    accion a_texto(self) -> text {
+        si self.escala == 0 => dar self.cifras.a_texto()
+        dato cifras = self.cifras.absoluto().a_texto()
+        si len(cifras) <= self.escala { cifras = join(map(len(cifras)..=self.escala, \_i => "0"), "") + cifras }
+        fijo signo = si self.cifras.negativo { "-" } sino { "" }
+        dar signo + cortar(cifras, 0, 0 - self.escala) + "." + cortar(cifras, 0 - self.escala)
+    }
+
+    # {x:.2} y {x:miles.2} redondean la mitad hacia arriba; {x:.1%} es un porcentaje.
+    accion con_formato(self, formato: text) -> text {
+        fijo pedido = cifras_formato(formato)
+        fijo valor = si pedido.porcentaje { self * 100 } sino { self }
+        fijo listo = si pedido.decimales != nulo { valor.redondear(pedido.decimales) }
+        sino si pedido.porcentaje { valor.sin_ceros() } sino { valor }
+        dar cifras_mostrar(listo.a_texto(), pedido)
+    }
+}
+
+# Convierte un texto como "1234.50", un int o un Grande. Un float se toma como se muestra:
+# decimal(0.1) es 0.1.
+accion decimal(valor: any) -> Decimal => segun type_of(valor) {
+    "Decimal" => valor
+    "int" | "Grande" => Decimal { cifras: grande(valor), escala: 0 }
+    "text" | "float" => _leer_decimal(text(valor))
+    _ => fallar("No se puede convertir '{type_of(valor)}' en decimal")
+}
+
+# Lee un monto escrito como se acostumbra en español: "$ 1.234.567,50", "12,5" o "-1.000".
+accion decimal_leer(texto: text) -> Decimal {
+    dato limpio = trim(texto) |> replace("$", "") |> replace("€", "") |> replace(" ", "") |> replace(caracter(160), "")
+    fijo negativo = starts_with(limpio, "-")
+    si negativo { limpio = cortar(limpio, 1) }
+    fijo mitades = split(limpio, ",")
+    fijo grupos = split(mitades[0], ".")
+    # Los puntos solo pueden separar miles: así "12.5" no se lee como 125.
+    fijo mal = len(mitades) > 2 || len(filter(cortar(grupos, 1), \g => len(g) != 3)) > 0
+        || (len(grupos) > 1 && (len(grupos[0]) == 0 || len(grupos[0]) > 3))
+    si mal => fallar("'{texto}' no es un monto como 1.234,50")
+    fijo valor = intentar(\() => _leer_decimal(join([join(grupos, ""), ...cortar(mitades, 1)], ".")))
+    si !valor.ok => fallar("'{texto}' no es un monto como 1.234,50")
+    dar si negativo { valor.valor.negar() } sino { valor.valor }
+}
+
+accion _leer_decimal(texto: text) -> Decimal {
+    dato cifras = trim(texto)
+    fijo negativo = starts_with(cifras, "-")
+    si negativo || starts_with(cifras, "+") { cifras = cortar(cifras, 1) }
+    fijo partes = split(cifras, ".")
+    fijo decimales = partes[1] ?? ""
+    si len(partes) > 2 || !solo_cifras(partes[0] + decimales) || (len(partes) == 2 && decimales == "") {
+        fallar("'{texto}' no es un número decimal como 1234.50")
+    }
+    fijo valor = grande(partes[0] + decimales)
+    dar Decimal { cifras: si negativo { -valor } sino { valor }, escala: len(decimales) }
+}
+
+accion _operando(valor: any) -> Decimal {
+    si type_of(valor) == "float" => fallar("Un Decimal no se mezcla con 'float': escribe decimal(\"{valor}\")")
+    dar decimal(valor)
+}
+
+accion _diez(exponente: int) -> Grande => grande(10).potencia(exponente)
+
+# Los dos con la misma escala: [cifras de a, cifras de b, escala]
+accion _alinear(a: Decimal, b: Decimal) {
+    si a.escala == b.escala => dar [a.cifras, b.cifras, a.escala]
+    si a.escala < b.escala => dar [a.cifras * _diez(b.escala - a.escala), b.cifras, b.escala]
+    dar [a.cifras, b.cifras * _diez(a.escala - b.escala), a.escala]
+}
+
+# Una escala negativa se escribe con ceros: 12 centenas son 1200.
+accion _con_escala(cifras: Grande, escala: int) -> Decimal {
+    si escala >= 0 => dar Decimal { cifras: cifras, escala: escala }
+    dar Decimal { cifras: cifras * _diez(0 - escala), escala: 0 }
+}
+
+# a / b en enteros, redondeando lo que sobra.
+accion _cociente(a: Grande, b: Grande, modo: Redondeo) -> Grande {
+    fijo [cociente, sobra] = a.dividir(b)
+    si sobra.es_cero() => dar cociente
+    fijo negativo = a.negativo != b.negativo
+    fijo mitad = (sobra.absoluto() * 2).comparar(b.absoluto())
+    fijo aleja = segun modo {
+        Redondeo.Comercial => mitad >= 0
+        Redondeo.Bancario => mitad > 0 || (mitad == 0 && !cociente.es_par())
+        Redondeo.Hacia_cero => falso
+        Redondeo.Desde_cero => verdadero
+        Redondeo.Piso => negativo
+        Redondeo.Techo => !negativo
+    }
+    si !aleja => dar cociente
+    dar si negativo { cociente - 1 } sino { cociente + 1 }
+}

@@ -1,27 +1,1316 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1.0" />
-<title>Documentación Umbrix (.urx)</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Módulos de Umbrix</title>
 <style>
-  body { font-family: 'Segoe UI', system-ui, sans-serif; background: #070a12; color: #ebf1fb; margin: 0; padding: 32px; }
-  .wrap { max-width: 1100px; margin: 0 auto; }
-  h1 { font-size: 32px; margin-bottom: 6px; background: linear-gradient(135deg,#22d3ee,#7c5cff); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
-  .sub { color: #8fa3c4; margin-bottom: 24px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
-  .card { background: #101626; border: 1px solid #24304d; border-radius: 14px; padding: 18px; }
-  .card h2 { font-size: 17px; color: #22d3ee; margin: 0 0 8px; }
-  .desc { font-size: 13px; color: #9ab0d1; margin: 0 0 12px; line-height: 1.5; }
-  ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
-  code { font-family: 'Cascadia Code', Consolas, monospace; font-size: 12px; background: #090d16; padding: 4px 8px; border-radius: 6px; display: block; color: #d8e4ff; }
+@font-face { font-family: "Chivo"; src: url("fuentes/chivo.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Chivo Mono"; src: url("fuentes/chivo-mono.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+:root { --azul: #1b3bc4; --cielo: #dfe9ff; --linea: #c9d5f5; --tinta: #14204f; --gris: #4c5880; }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 1rem; }
+body { margin: 0; color: var(--tinta); font: 400 1rem/1.55 "Chivo", system-ui, sans-serif; display: grid; grid-template-columns: 17rem minmax(0, 1fr); }
+a { color: var(--azul); }
+nav { background: var(--azul); color: #fff; padding: 1.6rem 1.4rem; height: 100vh; position: sticky; top: 0; overflow-y: auto; }
+nav h1 { font-size: 1.35rem; font-weight: 800; margin: 0 0 1rem; }
+nav a { color: #fff; text-decoration: none; display: block; padding: .18rem 0; }
+nav a:hover { text-decoration: underline; }
+nav ul { list-style: none; margin: 1rem 0 0; padding: 0; }
+label { display: block; font-size: .93rem; margin-bottom: .3rem; }
+input { font: inherit; width: 100%; border: 0; border-radius: 6px; padding: .5rem .7rem; color: var(--tinta); }
+main { padding: 2rem clamp(1.2rem, 4vw, 4rem) 6rem; max-width: 62rem; }
+section { padding: 1.6rem 0 2rem; border-bottom: 1px solid var(--linea); }
+h2 { font-size: 1.7rem; font-weight: 750; letter-spacing: -.015em; margin: 0 0 .6rem; }
+p { max-width: 70ch; margin: 0 0 .8rem; }
+code, pre { font-family: "Chivo Mono", ui-monospace, monospace; font-size: .93rem; font-variant-ligatures: none; }
+.usar { color: var(--gris); margin: 0 0 1rem; }
+dl { margin: 0; }
+dt { margin-top: .8rem; }
+dt code { white-space: pre-wrap; display: block; background: var(--cielo); border-radius: 6px; padding: .5rem .8rem; }
+dd { margin: .3rem 0 0 .8rem; color: var(--gris); max-width: 70ch; }
+[hidden] { display: none; }
+:focus-visible { outline: 3px solid #ffb400; outline-offset: 2px; }
+@media (max-width: 800px) { body { display: block; } nav { position: static; height: auto; } nav ul { columns: 2; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <h1>Umbrix (.urx) — Documentación Oficial</h1>
-  <p class="sub">Generada automáticamente por <code>umbrix doc</code> · 48 módulos documentados</p>
-  <div class="grid"><div class="card"><h2>ai.urx</h2><p class="desc">std/ai.urx — Cliente de IA escrito 100% en Umbrix (.urx) Compatible con Ollama local y endpoints REST compatibles con OpenAI.</p><ul><li><code>act ai_ollama(modelo: text, prompt: text) -&gt; text</code></li><li><code>act ai_chat_payload(modelo: text, sistema: text, usuario: text) -&gt; text</code></li><li><code>act ai_openai_chat(endpoint: text, api_key: text, modelo: text, prompt: text) -&gt; text</code></li></ul></div><div class="card"><h2>auth.urx</h2><p class="desc">std/auth.urx — Registro e inicio de sesión de usuarios en Umbrix (.urx) Las claves se guardan con PBKDF2-SHA256 y sal aleatoria: del archivo no se pueden recuperar.</p><ul><li><code>act auth_hash(clave: text) -&gt; text</code></li><li><code>act auth_verificar(clave: text, hash: text) -&gt; bool</code></li><li><code>act auth_registrar(ruta_db: text, usuario: text, clave: text)</code></li><li><code>act auth_login(ruta_db: text, usuario: text, clave: text)</code></li></ul></div><div class="card"><h2>cache.urx</h2><p class="desc">std/cache.urx — Caché en Memoria con Expiración TTL (estilo APCu/Redis ligero) en puro .urx</p><ul><li><code>act cache_nuevo()</code></li><li><code>act cache_poner(c, clave: text, valor, ttl_ms: int)</code></li><li><code>act cache_obtener(c, clave: text, defecto)</code></li></ul></div><div class="card"><h2>charts.urx</h2><p class="desc">std/charts.urx — Gráficos SVG modernos generados 100% en Umbrix (.urx) Sin dependencias JavaScript externas: ideal para dashboards y reportes web/escritorio.</p><ul><li><code>act chart_barras(titulo: text, etiquetas, valores) -&gt; text</code></li><li><code>act chart_progreso(etiqueta: text, porcentaje: int) -&gt; text</code></li></ul></div><div class="card"><h2>cli_ui.urx</h2><p class="desc">std/cli_ui.urx — Interfaz visual bonita en terminal (Barras, Cajas, Tablas) en puro .urx</p><ul><li><code>act cli_barra(etiqueta: text, actual: int, total: int, ancho: int) -&gt; text</code></li><li><code>act cli_caja(titulo: text, contenido: text) -&gt; text</code></li></ul></div><div class="card"><h2>collections.urx</h2><p class="desc">std/collections.urx — Operaciones funcionales sobre listas en puro Umbrix (.urx)</p><ul><li><code>act primero(lista)</code></li><li><code>act ultimo(lista)</code></li><li><code>act tomar(lista, n: int)</code></li><li><code>act saltar(lista, n: int)</code></li><li><code>act contar_si(lista, predicado)</code></li><li><code>act alguno(lista, predicado)</code></li><li><code>act todos(lista, predicado)</code></li><li><code>act aplanar(listas)</code></li><li><code>act unicos(lista)</code></li><li><code>act mapear_paralelo(lista, accion_item)</code></li></ul></div><div class="card"><h2>components.urx</h2><p class="desc">std/components.urx — Componentes UI Avanzados (Modales, Alertas, Toasts, Tablas, Pricing) en puro .urx</p><ul><li><code>act ui_alerta(tipo: text, mensaje: text) -&gt; text</code></li><li><code>act ui_modal(id: text, titulo: text, cuerpo: text) -&gt; text</code></li><li><code>act ui_precio_card(plan: text, precio: text, beneficios, destacado: bool) -&gt; text</code></li><li><code>act ui_toast_js() -&gt; text</code></li></ul></div><div class="card"><h2>cron.urx</h2><p class="desc">std/cron.urx — Programador de Tareas Periódicas en puro Umbrix (.urx)</p><ul><li><code>act cron_cada(intervalo_ms: int, repeticiones: int, tarea)</code></li></ul></div><div class="card"><h2>crypto.urx</h2><p class="desc">std/crypto.urx — Criptografía 100% Nativa (SHA-256, Base64, UUID v4) sin Python! Más de 1,000x más rápida que subprocesos externos.</p><ul><li><code>act sha256(texto: text) -&gt; text</code></li><li><code>act base64_codificar(texto: text) -&gt; text</code></li><li><code>act base64_decodificar(b64: text) -&gt; text</code></li><li><code>act uuid_nuevo() -&gt; text</code></li></ul></div><div class="card"><h2>csv.urx</h2><p class="desc">std/csv.urx — Lector, generador y renderizador HTML de tablas CSV en puro Umbrix (.urx)</p><ul><li><code>act csv_parse(contenido: text, separador: text)</code></li><li><code>act csv_stringify(cabeceras, filas, separador: text) -&gt; text</code></li><li><code>act csv_tabla_html(cabeceras, filas) -&gt; text</code></li></ul></div><div class="card"><h2>datetime.urx</h2><p class="desc">std/datetime.urx — Fechas y horas nativas en Umbrix (.urx), en la hora local del equipo Las fechas son textos AAAA-MM-DD, que se pueden comparar y ordenar directamente.</p><ul><li><code>act fecha_hoy() -&gt; text</code></li><li><code>act hora_actual() -&gt; text</code></li><li><code>act fecha_iso() -&gt; text</code></li><li><code>act fecha_normal(fecha: text) -&gt; text</code></li><li><code>act es_fecha(fecha: text) -&gt; bool</code></li><li><code>act fecha_sumar(fecha: text, dias: int) -&gt; text</code></li><li><code>act fecha_sumar_meses(fecha: text, meses: int) -&gt; text</code></li><li><code>act fecha_diferencia(desde: text, hasta: text) -&gt; int</code></li><li><code>act fecha_formatear(fecha: text, patron: text) -&gt; text</code></li><li><code>act fecha_dia_semana(fecha: text) -&gt; text</code></li></ul></div><div class="card"><h2>db.urx</h2><p class="desc">std/db.urx — Base de datos documental persistente escrita 100% en Umbrix (.urx) Ideal para apps estilo Paperless-ngx, gestores de notas y APIs rápidas.</p><ul><li><code>act db_abrir(ruta: text)</code></li><li><code>act db_guardar(db)</code></li><li><code>act db_insertar(db, documento)</code></li><li><code>act db_todos(db)</code></li><li><code>act db_buscar(db, campo: text, consulta: text)</code></li><li><code>act db_contar(db)</code></li></ul></div><div class="card"><h2>desktop.urx</h2><p class="desc">std/desktop.urx — Framework de Aplicaciones de Escritorio en puro Umbrix (.urx) Estilo Tauri: levanta tu backend Umbrix y abre una ventana nativa de escritorio sin barra de navegador.</p><ul><li><code>act desktop_app(titulo: text, puerto: int, ancho: int, alto: int, rutas)</code></li></ul></div><div class="card"><h2>docs.urx</h2><p class="desc">std/docs.urx — Motor de indexación y búsqueda documental en puro Umbrix (.urx) Inspirado en Paperless-ngx: escanea carpetas, indexa archivos y busca texto al instante.</p><ul><li><code>act docs_indexar_carpeta(carpeta: text, ruta_indice: text)</code></li><li><code>act docs_buscar(indice, consulta: text)</code></li></ul></div><div class="card"><h2>email.urx</h2><p class="desc">std/email.urx — Envío de correos SMTP desde Umbrix (.urx)</p><ul><li><code>act email_enviar_smtp(host: text, puerto: int, usuario: text, clave: text, destino: text, asunto: text, cuerpo: text) -&gt; text</code></li></ul></div><div class="card"><h2>embeddings.urx</h2><p class="desc">std/embeddings.urx — Motor RAG y Búsqueda Semántica por Similitud Coseno en 100% .urx Permite buscar documentos por significado/vocabulario compartido sin dependencias externas.</p><ul><li><code>act similitud_texto(a: text, b: text) -&gt; float</code></li><li><code>act rag_buscar(documentos, pregunta: text, umbral: float)</code></li></ul></div><div class="card"><h2>etl.urx</h2><p class="desc">std/etl.urx — Motor de Pipelines y Transformación de Datos (estilo Pandas) en puro .urx</p><ul><li><code>act etl_ejecutar(datos, pasos)</code></li><li><code>act filtrar_campo(lista, campo: text, valor)</code></li><li><code>act agrupar_por(lista, campo: text)</code></li><li><code>act extraer_columna(lista, campo: text)</code></li></ul></div><div class="card"><h2>excel.urx</h2><p class="desc">std/excel.urx — Exportación y lectura de hojas Excel (.xlsx / CSV compatible) desde Umbrix (.urx)</p><ul><li><code>act excel_exportar(cabeceras, filas, salida_xlsx: text) -&gt; text</code></li></ul></div><div class="card"><h2>forms.urx</h2><p class="desc">std/forms.urx — Constructor Visual de Formularios estilo VB6 en puro Umbrix (.urx) Crea apps de escritorio y formularios interactivos en pocas líneas de código.</p><ul><li><code>act form_texto(id: text, etiqueta: text, placeholder: text) -&gt; text</code></li><li><code>act form_numero(id: text, etiqueta: text, valor: int) -&gt; text</code></li><li><code>act form_area(id: text, etiqueta: text, filas: int) -&gt; text</code></li><li><code>act form_select(id: text, etiqueta: text, opciones) -&gt; text</code></li><li><code>act form_ventana(titulo: text, campos_html: text, texto_boton: text, ruta_envio: text) -&gt; text</code></li></ul></div><div class="card"><h2>html.urx</h2><p class="desc">std/html.urx — Motor declarativo de componentes HTML/UI en puro Umbrix (.urx) Permite construir dashboards y portales modernos sin escribir HTML repetitivo.</p><ul><li><code>act escapar_html(texto: text) -&gt; text</code></li><li><code>act tag(nombre: text, attrs: text, contenido: text) -&gt; text</code></li><li><code>act div(clase: text, contenido: text) -&gt; text</code></li><li><code>act h1(texto: text) -&gt; text</code></li><li><code>act h2(texto: text) -&gt; text</code></li><li><code>act p(texto: text) -&gt; text</code></li><li><code>act badge(texto: text) -&gt; text</code></li><li><code>act card(titulo: text, cuerpo: text) -&gt; text</code></li><li><code>act layout_oscuro(titulo: text, cuerpo: text) -&gt; text</code></li></ul></div><div class="card"><h2>image.urx</h2><p class="desc">std/image.urx — Procesamiento de Imágenes (info, redimensionar, convertir) desde Umbrix (.urx)</p><ul><li><code>act img_info(ruta: text) -&gt; text</code></li><li><code>act img_redimensionar(entrada: text, salida: text, ancho: int, alto: int) -&gt; text</code></li></ul></div><div class="card"><h2>installer.urx</h2><p class="desc">std/installer.urx — Constructor de Instaladores Setup (.exe) escrito 100% en Umbrix (.urx) Combínalo con `umbrix bundle mi_setup.urx -o MiApp-Setup.exe` para crear instaladores reales!</p><ul><li><code>act installer_banner(nombre_app: text, version: text)</code></li><li><code>act installer_copiar_carpeta(carpeta_destino: text, archivos_mapa)</code></li><li><code>act installer_agregar_path(carpeta_bin: text) -&gt; text</code></li><li><code>act installer_acceso_directo(nombre_lnk: text, ruta_exe: text) -&gt; text</code></li></ul></div><div class="card"><h2>interop.urx</h2><p class="desc">std/interop.urx — Capa de Compatibilidad Universal de Umbrix v1.0.0 (.urx) Compatible con: Python, JavaScript, TypeScript, PHP, Go, Java, C/C++, C#, Rust y Shell, además de la librería dinámica C-ABI `umbrix_ffi.dll` (`umbrix.h`).</p><ul><li><code>act py_valor(valor) -&gt; text</code></li><li><code>act py_run(codigo: text) -&gt; text</code></li><li><code>act py_eval_json(expresion: text)</code></li><li><code>act js_run(codigo: text) -&gt; text</code></li><li><code>act js_eval_json(expresion: text)</code></li><li><code>act shell_run(comando: text) -&gt; text</code></li><li><code>act php_run(codigo: text) -&gt; text</code></li><li><code>act ts_run(codigo: text) -&gt; text</code></li><li><code>act compat_detectar()</code></li></ul></div><div class="card"><h2>log.urx</h2><p class="desc">std/log.urx — Sistema de Logging estructurado escrito 100% en Umbrix (.urx)</p><ul><li><code>act log_info(mensaje: text)</code></li><li><code>act log_ok(mensaje: text)</code></li><li><code>act log_warn(mensaje: text)</code></li><li><code>act log_error(mensaje: text)</code></li><li><code>act log_archivo(ruta: text, nivel: text, mensaje: text)</code></li></ul></div><div class="card"><h2>math.urx</h2><p class="desc">std/math.urx — Librería matemática escrita 100% en Umbrix (.urx)</p><ul><li><code>act es_par(n: int) -&gt; bool</code></li><li><code>act es_impar(n: int) -&gt; bool</code></li><li><code>act clamp(valor, minimo, maximo)</code></li><li><code>act lerp(a: float, b: float, t: float) -&gt; float</code></li><li><code>act factorial(n: int) -&gt; int</code></li><li><code>act promedio(lista)</code></li><li><code>act grados_a_rad(grados: float) -&gt; float</code></li><li><code>act rad_a_grados(rad: float) -&gt; float</code></li><li><code>act aleatorio(minimo: int, maximo: int) -&gt; int</code></li><li><code>act elegir(lista)</code></li><li><code>act mezclar(lista)</code></li></ul></div><div class="card"><h2>notify.urx</h2><p class="desc">std/notify.urx — Notificaciones nativas de escritorio en Windows, macOS y Linux</p><ul><li><code>act notificar(titulo: text, mensaje: text) -&gt; text</code></li></ul></div><div class="card"><h2>ocr.urx</h2><p class="desc">std/ocr.urx — Reconocimiento Óptico de Texto (estilo RapidOCR) desde Umbrix (.urx)</p><ul><li><code>act ocr_disponible() -&gt; text</code></li><li><code>act ocr_leer_imagen(ruta_imagen: text) -&gt; text</code></li></ul></div><div class="card"><h2>office.urx</h2><p class="desc">std/office.urx — Documentos y Hojas de Cálculo estilo LibreOffice en puro Umbrix (.urx)</p><ul><li><code>act doc_crear(titulo: text)</code></li><li><code>act doc_agregar_seccion(doc, subtitulo: text, parrafo: text)</code></li><li><code>act doc_a_markdown(doc) -&gt; text</code></li><li><code>act doc_a_html(doc) -&gt; text</code></li><li><code>act hoja_crear(nombre: text, columnas)</code></li><li><code>act hoja_agregar_fila(hoja, fila)</code></li><li><code>act hoja_sumar_columna(hoja, col: text) -&gt; float</code></li><li><code>act hoja_exportar_csv(hoja, ruta: text) -&gt; text</code></li></ul></div><div class="card"><h2>pdf.urx</h2><p class="desc">std/pdf.urx — Utilidades de PDF en puro Umbrix (.urx) vía std/interop.urx Inspirado en Stirling-PDF: extrae texto, cuenta páginas y une PDFs (requiere pypdf en Python).</p><ul><li><code>act pdf_info(ruta: text) -&gt; text</code></li><li><code>act pdf_extraer_texto(ruta: text) -&gt; text</code></li><li><code>act pdf_unir(rutas, salida: text) -&gt; text</code></li></ul></div><div class="card"><h2>pytorch.urx</h2><p class="desc">std/pytorch.urx — Compatibilidad directa con PyTorch / NumPy / GPU desde Umbrix (.urx)</p><ul><li><code>act torch_info() -&gt; text</code></li><li><code>act torch_matmul_demo() -&gt; text</code></li><li><code>act torch_entrenar_mlp(epocas: int) -&gt; text</code></li></ul></div><div class="card"><h2>regex.urx</h2><p class="desc">std/regex.urx — Expresiones Regulares 100% Nativas en Umbrix (.urx) sin Python!</p><ul><li><code>act regex_coincide(patron: text, texto: text) -&gt; bool</code></li><li><code>act regex_buscar_todos(patron: text, texto: text)</code></li><li><code>act regex_reemplazar(patron: text, reemplazo: text, texto: text) -&gt; text</code></li></ul></div><div class="card"><h2>result.urx</h2><p class="desc">std/result.urx — Manejo de errores explícito estilo Result&lt;T, E&gt; de Rust en puro .urx</p><ul><li><code>act ok(valor)</code></li><li><code>act err(mensaje: text)</code></li><li><code>act es_ok(res) -&gt; bool</code></li><li><code>act es_err(res) -&gt; bool</code></li><li><code>act obtener_o(res, defecto)</code></li><li><code>act map_ok(res, transformacion)</code></li></ul></div><div class="card"><h2>router.urx</h2><p class="desc">std/router.urx — Enrutador Web extensible escrito 100% en Umbrix (.urx) Las rutas pueden llevar parámetros: &quot;/usuarios/:id&quot; llega como req.params.id, y &quot;/archivos/*&quot; como req.params[&quot;*&quot;].</p><ul><li><code>act router_nuevo()</code></li><li><code>act router_get(r, ruta: text, handler)</code></li><li><code>act router_post(r, ruta: text, handler)</code></li><li><code>act router_put(r, ruta: text, handler)</code></li><li><code>act router_patch(r, ruta: text, handler)</code></li><li><code>act router_delete(r, ruta: text, handler)</code></li><li><code>act router_iniciar(r, puerto: int)</code></li></ul></div><div class="card"><h2>scrape.urx</h2><p class="desc">std/scrape.urx — Web Scraping y Extracción de HTML real desde Umbrix (.urx)</p><ul><li><code>act scrape_titulo(html: text) -&gt; text</code></li><li><code>act scrape_enlaces(html: text)</code></li><li><code>act scrape_texto_limpio(html: text) -&gt; text</code></li><li><code>act scrape_url(url: text)</code></li></ul></div><div class="card"><h2>selfhost.urx</h2><p class="desc">std/selfhost.urx — Compilador, Tokenizador, Intérprete y Transpilador (.urx -&gt; JS) Escrito 100% en el propio lenguaje Umbrix (.urx)!</p><ul><li><code>act selfhost_es_keyword(palabra: text) -&gt; bool</code></li><li><code>act selfhost_analizar_codigo(codigo: text)</code></li><li><code>act selfhost_tokenizar(codigo: text)</code></li><li><code>act selfhost_ejecutar(codigo: text)</code></li><li><code>act selfhost_a_js(codigo: text) -&gt; text</code></li></ul></div><div class="card"><h2>session.urx</h2><p class="desc">std/session.urx — Sesiones Web Persistentes y Tokens CSRF (estilo PHP/Laravel) en puro .urx Para enviar el token al navegador en una cookie usa con_cookie (std/web) y léelo en req.cookies.</p><ul><li><code>act csrf_nuevo() -&gt; text</code></li><li><code>act session_crear(ruta_db: text, usuario: text, rol: text)</code></li><li><code>act session_leer(ruta_db: text, token: text)</code></li><li><code>act session_destruir(ruta_db: text, token: text)</code></li></ul></div><div class="card"><h2>site.urx</h2><p class="desc">std/site.urx — Generador de Sitios Web Estáticos escrito 100% en Umbrix (.urx) Exporta sitios completos HTML + CSS listos para desplegar en Vercel, Netlify o Cloudflare.</p><ul><li><code>act site_exportar(carpeta_salida: text, nombre_sitio: text, paginas)</code></li></ul></div><div class="card"><h2>sql.urx</h2><p class="desc">std/sql.urx — Base de Datos SQLite real desde Umbrix (.urx), sin instalar nada Ejecuta SQL real (CREATE TABLE, INSERT, SELECT, UPDATE, DELETE) y devuelve listas de mapas. Usa la copia de SQLite que incluyen Windows 10/11, macOS y casi todos los Linux. Si no la encuentra, recurre a Python. Nunca pegues datos de usuarios dentro del SQL. Usa las versiones con parámetros: sql_exec_params(DB, &quot;INSERT INTO docs (titulo) VALUES (?)&quot;, [titulo]) sql_query_params(DB, &quot;SELECT * FROM docs WHERE id = ?&quot;, [id])</p><ul><li><code>act sql_exec(archivo_db: text, consulta: text) -&gt; text</code></li><li><code>act sql_exec_params(archivo_db: text, consulta: text, params) -&gt; text</code></li><li><code>act sql_query_params(archivo_db: text, consulta: text, params)</code></li><li><code>act sql_query(archivo_db: text, consulta: text)</code></li></ul></div><div class="card"><h2>ssr.urx</h2><p class="desc">std/ssr.urx — Renderizado Web del Lado del Servidor (estilo PHP / Laravel Blade) en puro .urx</p><ul><li><code>act ssr_si(condicion: bool, html_verdad: text, html_falso: text) -&gt; text</code></li><li><code>act ssr_repetir(lista, render_item) -&gt; text</code></li><li><code>act ssr_escapar_html(s: text) -&gt; text</code></li><li><code>act ssr_tabla(columnas, filas) -&gt; text</code></li></ul></div><div class="card"><h2>template.urx</h2><p class="desc">std/template.urx — Motor de Plantillas {{variable}} (estilo Jinja2) escrito 100% en .urx</p><ul><li><code>act plantilla_render(plantilla: text, claves, valores) -&gt; text</code></li></ul></div><div class="card"><h2>tensor.urx</h2><p class="desc">std/tensor.urx — Álgebra Lineal y Machine Learning puro en Umbrix (.urx) Vectores, producto punto, funciones de activación (ReLU, Sigmoid) y descenso de gradiente.</p><ul><li><code>act vec_suma(a, b)</code></li><li><code>act vec_escala(v, k: float)</code></li><li><code>act dot(a, b) -&gt; float</code></li><li><code>act relu(x: float) -&gt; float</code></li><li><code>act sigmoid(x: float) -&gt; float</code></li><li><code>act mse(predicciones, reales) -&gt; float</code></li><li><code>act entrenar_lineal(xs, ys, lr: float, epocas: int)</code></li><li><code>act predecir_lineal(modelo_ml, x: float) -&gt; float</code></li></ul></div><div class="card"><h2>test.urx</h2><p class="desc">std/test.urx — Framework oficial de pruebas unitarias escrito 100% en Umbrix (.urx)</p><ul><li><code>act test_igual(nombre: text, actual, esperado)</code></li><li><code>act test_verdad(nombre: text, condicion: bool)</code></li><li><code>act test_contiene(nombre: text, texto: text, sub: text)</code></li><li><code>act test_resumen()</code></li></ul></div><div class="card"><h2>text.urx</h2><p class="desc">std/text.urx — Utilidades de texto escritas 100% en Umbrix (.urx)</p><ul><li><code>act es_vacio(s: text) -&gt; bool</code></li><li><code>act palabras(s: text)</code></li><li><code>act lineas(s: text)</code></li><li><code>act repetir(s: text, veces: int) -&gt; text</code></li><li><code>act envolver(s: text, izq: text, der: text) -&gt; text</code></li><li><code>act slugify(titulo: text) -&gt; text</code></li></ul></div><div class="card"><h2>ui.urx</h2><p class="desc">std/ui.urx — Sistema de Diseño Moderno v2 (Sidebar, Temas Oscuro/Claro, Glassmorphism, Tabs) Escrito 100% en Umbrix (.urx)</p><ul><li><code>act ui_badge(texto: text) -&gt; text</code></li><li><code>act ui_btn(etiqueta: text, onclick_js: text) -&gt; text</code></li><li><code>act ui_btn_ghost(etiqueta: text, onclick_js: text) -&gt; text</code></li><li><code>act ui_navbar(marca: text, subtitulo: text, derecha: text) -&gt; text</code></li><li><code>act ui_hero(etiqueta: text, titulo: text, descripcion: text, acciones: text) -&gt; text</code></li><li><code>act ui_stat(valor: text, etiqueta: text) -&gt; text</code></li><li><code>act ui_card(titulo: text, cuerpo: text) -&gt; text</code></li><li><code>act ui_grid(cols: int, contenido: text) -&gt; text</code></li><li><code>act ui_nav_item(id: text, icono: text, texto: text, activo: bool) -&gt; text</code></li><li><code>act ui_css_moderno() -&gt; text</code></li><li><code>act ui_pagina(titulo: text, contenido: text, script_js: text) -&gt; text</code></li><li><code>act ui_app_layout(titulo: text, sidebar: text, main_html: text, script_js: text) -&gt; text</code></li></ul></div><div class="card"><h2>upload.urx</h2><p class="desc">std/upload.urx — Validación y Guardado Seguro de Archivos Web en puro Umbrix (.urx)</p><ul><li><code>act upload_validar(nombre_archivo: text, extensiones_permitidas) -&gt; bool</code></li><li><code>act upload_guardar(carpeta: text, nombre_original: text, contenido: text, extensiones_permitidas)</code></li></ul></div><div class="card"><h2>validate.urx</h2><p class="desc">std/validate.urx — Validador declarativo de datos (estilo Zod / Pydantic) en puro Umbrix (.urx)</p><ul><li><code>act es_email(s: text) -&gt; bool</code></li><li><code>act es_url(s: text) -&gt; bool</code></li><li><code>act tiene_minimo(s: text, minimo: int) -&gt; bool</code></li><li><code>act en_rango(valor: float, min: float, max: float) -&gt; bool</code></li><li><code>act validar_requeridos(datos, campos)</code></li></ul></div><div class="card"><h2>web.urx</h2><p class="desc">std/web.urx — Helpers web escritos 100% en Umbrix (.urx)</p><ul><li><code>act ok_json(datos)</code></li><li><code>act error_json(mensaje: text)</code></li><li><code>act pagina_html(titulo: text, contenido: text)</code></li><li><code>act con_cabecera(respuesta, nombre: text, valor: text)</code></li><li><code>act con_cookie(respuesta, nombre: text, valor: text)</code></li><li><code>act redirigir(destino: text)</code></li></ul></div><div class="card"><h2>zip.urx</h2><p class="desc">std/zip.urx — Compresión y lectura real de archivos .zip desde Umbrix (.urx)</p><ul><li><code>act zip_listar(ruta_zip: text)</code></li><li><code>act zip_crear(archivos, salida_zip: text) -&gt; text</code></li><li><code>act zip_extraer(ruta_zip: text, destino: text) -&gt; text</code></li></ul></div></div>
-</div>
+<nav>
+<h1>Módulos de Umbrix</h1>
+<label for="buscar">Buscar una acción o módulo</label>
+<input id="buscar" type="search" autocomplete="off">
+<ul>
+<li><a href="#ai">ai</a></li>
+<li><a href="#argumentos">argumentos</a></li>
+<li><a href="#auth">auth</a></li>
+<li><a href="#cache">cache</a></li>
+<li><a href="#charts">charts</a></li>
+<li><a href="#cli_ui">cli_ui</a></li>
+<li><a href="#cola">cola</a></li>
+<li><a href="#collections">collections</a></li>
+<li><a href="#components">components</a></li>
+<li><a href="#config">config</a></li>
+<li><a href="#conjunto">conjunto</a></li>
+<li><a href="#cron">cron</a></li>
+<li><a href="#crypto">crypto</a></li>
+<li><a href="#csv">csv</a></li>
+<li><a href="#datetime">datetime</a></li>
+<li><a href="#db">db</a></li>
+<li><a href="#decimal">decimal</a></li>
+<li><a href="#desktop">desktop</a></li>
+<li><a href="#docs">docs</a></li>
+<li><a href="#email">email</a></li>
+<li><a href="#embeddings">embeddings</a></li>
+<li><a href="#estadistica">estadistica</a></li>
+<li><a href="#etl">etl</a></li>
+<li><a href="#excel">excel</a></li>
+<li><a href="#forms">forms</a></li>
+<li><a href="#formulario">formulario</a></li>
+<li><a href="#fraccion">fraccion</a></li>
+<li><a href="#grande">grande</a></li>
+<li><a href="#html">html</a></li>
+<li><a href="#image">image</a></li>
+<li><a href="#installer">installer</a></li>
+<li><a href="#interop">interop</a></li>
+<li><a href="#lienzo">lienzo</a></li>
+<li><a href="#limite">limite</a></li>
+<li><a href="#log">log</a></li>
+<li><a href="#math">math</a></li>
+<li><a href="#notify">notify</a></li>
+<li><a href="#ocr">ocr</a></li>
+<li><a href="#office">office</a></li>
+<li><a href="#pdf">pdf</a></li>
+<li><a href="#pytorch">pytorch</a></li>
+<li><a href="#regex">regex</a></li>
+<li><a href="#result">result</a></li>
+<li><a href="#router">router</a></li>
+<li><a href="#scrape">scrape</a></li>
+<li><a href="#session">session</a></li>
+<li><a href="#site">site</a></li>
+<li><a href="#sql">sql</a></li>
+<li><a href="#ssr">ssr</a></li>
+<li><a href="#tabla">tabla</a></li>
+<li><a href="#template">template</a></li>
+<li><a href="#tensor">tensor</a></li>
+<li><a href="#test">test</a></li>
+<li><a href="#text">text</a></li>
+<li><a href="#ui">ui</a></li>
+<li><a href="#upload">upload</a></li>
+<li><a href="#validate">validate</a></li>
+<li><a href="#web">web</a></li>
+<li><a href="#ws">ws</a></li>
+<li><a href="#zip">zip</a></li>
+</ul>
+</nav>
+<main>
+<p id="nada" hidden>No hay nada con ese nombre.</p>
+<section id="ai">
+<h2>ai</h2>
+<pre class="usar"><code>usar "std/ai"</code></pre>
+<p>Cliente de IA escrito 100% en Umbrix (.urx)
+Compatible con Ollama local y endpoints REST compatibles con OpenAI.</p>
+<dl>
+<dt><code>ai_ollama(modelo: text, prompt: text) -&gt; text</code></dt>
+<dt><code>ai_chat_payload(modelo: text, sistema: text, usuario: text) -&gt; text</code></dt>
+<dt><code>ai_openai_chat(endpoint: text, api_key: text, modelo: text, prompt: text) -&gt; text</code></dt><dd>Da la respuesta completa del servicio, en JSON. ai_respuesta() saca de ella el texto.</dd>
+<dt><code>ai_respuesta(respuesta: text) -&gt; text</code></dt><dd>El texto que contestó el modelo. Si el servicio dio un error, falla con su explicación.</dd>
+</dl>
+</section>
+<section id="argumentos">
+<h2>argumentos</h2>
+<pre class="usar"><code>usar "std/argumentos"</code></pre>
+<p>Opciones de un programa de terminal, con su ayuda</p>
+<p>usar &quot;std/argumentos&quot;
+fijo pedido = argumentos(&quot;copiar&quot;, &quot;Copia una carpeta con todo lo que tiene.&quot;)
+.posicional(&quot;origen&quot;, &quot;Carpeta que se copia&quot;)
+.posicional(&quot;destino&quot;, &quot;Dónde queda&quot;, defecto: &quot;.&quot;)
+.opcion(&quot;veces&quot;, &quot;Cuántas copias hacer&quot;, corta: &quot;n&quot;, defecto: 1)
+.opcion(&quot;excluir&quot;, &quot;Archivos que no se copian; se puede repetir&quot;, tipo: &quot;lista&quot;)
+.bandera(&quot;forzar&quot;, &quot;Reemplaza lo que ya existe&quot;, corta: &quot;f&quot;)
+.leer()
+decir &quot;{pedido.origen} -&gt; {pedido.destino} x{pedido.veces} {pedido.forzar}&quot;</p>
+<p>Se usa así:  umbrix run copiar.urx fotos respaldo --veces 2 -f --excluir=*.tmp</p>
+<p>leer() muestra la ayuda con --ayuda, -h o --help, y si algo está mal lo explica y termina
+con código 2. Los guiones de un nombre se leen con guion bajo: --solo-lectura llega como
+pedido.solo_lectura. Después de -- todo es posicional.</p>
+<dl>
+<dt><code>estructura Argumentos { programa: text, descripcion: text, _posicionales: [any], _opciones: [any] }
+    .posicional(nombre: text, ayuda: text = …, defecto: any = …, tipo: text = …) -&gt; Argumentos
+    .opcion(nombre: text, ayuda: text = …, defecto: any = …, tipo: text = …, corta: text = …) -&gt; Argumentos
+    .bandera(nombre: text, ayuda: text = …, corta: text = …) -&gt; Argumentos
+    .leer() -&gt; map
+    .analizar(lista: [text]) -&gt; map
+    .uso() -&gt; text
+    .ayuda() -&gt; text</code></dt>
+<dt><code>argumentos(programa: text, descripcion: text = …) -&gt; Argumentos</code></dt>
+</dl>
+</section>
+<section id="auth">
+<h2>auth</h2>
+<pre class="usar"><code>usar "std/auth"</code></pre>
+<p>Registro e inicio de sesión de usuarios en Umbrix (.urx)
+Las claves se guardan con PBKDF2-SHA256 y sal aleatoria: del archivo no se pueden recuperar.
+Tras varios intentos fallidos seguidos, auth_login() deja de comprobar claves por un rato.</p>
+<dl>
+<dt><code>auth_hash(clave: text) -&gt; text</code></dt><dd>Hash con sal para guardar una clave. Compruébalo con auth_verificar.</dd>
+<dt><code>auth_verificar(clave: text, hash: text) -&gt; bool</code></dt>
+<dt><code>auth_registrar(ruta_db: text, usuario: text, clave: text) -&gt; map</code></dt><dd>Da { ok: verdadero, usuario } o { ok: falso, error }.</dd>
+<dt><code>auth_login(ruta_db: text, usuario: text, clave: text, ip: text = …) -&gt; map</code></dt><dd>Comprueba la clave. En un servidor pasa la dirección de quien pregunta, y si hay un proxy delante inicia el servidor con { proxy: verdadero } para que sea la de esa persona: auth_login(DB, usuario, clave, req.ip) Tras 5 fallos en 15 minutos da también &#39;espera_ms&#39;, lo que falta para volver a intentar.</dd>
+<dt><code>auth_cambiar_clave(ruta_db: text, usuario: text, clave_nueva: text) -&gt; map</code></dt><dd>Reemplaza la clave de una cuenta. Pide antes la actual, o usa un enlace de un solo uso.</dd>
+</dl>
+</section>
+<section id="cache">
+<h2>cache</h2>
+<pre class="usar"><code>usar "std/cache"</code></pre>
+<p>Caché en memoria: guarda resultados por un tiempo</p>
+<p>fijo paginas = cache_nuevo()
+fijo inicio = cache_recordar(paginas, &quot;inicio&quot;, 60000, \ { dar armar_pagina() })</p>
+<dl>
+<dt><code>cache_nuevo() -&gt; map</code></dt>
+<dt><code>cache_poner(c: any, clave: text, valor: any, ttl_ms: int)</code></dt>
+<dt><code>cache_obtener(c: any, clave: text, defecto: any)</code></dt>
+<dt><code>cache_recordar(c: any, clave: text, ttl_ms: int, calcular: any)</code></dt><dd>Lo guardado si sigue vigente; si no, lo calcula y lo guarda. Un error no se guarda.</dd>
+<dt><code>cache_quitar(c: any, clave: text)</code></dt>
+<dt><code>cache_limpiar(c: any)</code></dt><dd>Borra lo que ya venció.</dd>
+</dl>
+</section>
+<section id="charts">
+<h2>charts</h2>
+<pre class="usar"><code>usar "std/charts"</code></pre>
+<p>Gráficos SVG modernos generados 100% en Umbrix (.urx)
+Sin dependencias JavaScript externas: ideal para dashboards y reportes web/escritorio.</p>
+<dl>
+<dt><code>chart_barras(titulo: text, etiquetas: any, valores: any) -&gt; text</code></dt><dd>Una barra por etiqueta. La más larga es la del valor mayor; un negativo queda sin barra.</dd>
+<dt><code>chart_progreso(etiqueta: text, porcentaje: int) -&gt; text</code></dt>
+</dl>
+</section>
+<section id="cli_ui">
+<h2>cli_ui</h2>
+<pre class="usar"><code>usar "std/cli_ui"</code></pre>
+<p>Barras, cajas, tablas y colores para programas de terminal</p>
+<p>decir cli_tabla([&quot;Producto&quot;, &quot;Precio&quot;], [[&quot;Pan&quot;, 1200], [&quot;Té&quot;, 990]])
+decir cli_color(&quot;Listo&quot;, &quot;verde&quot;, negrita: verdadero)</p>
+<dl>
+<dt><code>cli_barra(etiqueta: text, actual: int, total: int, ancho: int = …) -&gt; text</code></dt>
+<dt><code>cli_caja(titulo: text, contenido: text) -&gt; text</code></dt><dd>Una caja del tamaño de lo que lleva dentro. El contenido puede tener varias líneas.</dd>
+<dt><code>cli_tabla(cabeceras: [text], filas: [any]) -&gt; text</code></dt><dd>Una tabla con las columnas alineadas: los números a la derecha y lo demás a la izquierda. Las filas son listas, o mapas con las cabeceras como claves.</dd>
+<dt><code>cli_color(s: text, color: text, negrita: bool = …) -&gt; text</code></dt><dd>Un texto en color. Si la persona definió la variable NO_COLOR, queda sin colores.</dd>
+</dl>
+</section>
+<section id="cola">
+<h2>cola</h2>
+<pre class="usar"><code>usar "std/cola"</code></pre>
+<p>Colas y colas de prioridad</p>
+<p>fijo espera = cola()
+espera.agregar(&quot;Ana&quot;)
+espera.agregar(&quot;Leo&quot;)
+decir espera.sacar()                    # Ana: el primero en llegar</p>
+<p>fijo urgencias = cola_prioridad()
+urgencias.agregar(&quot;resfrío&quot;, 5)
+urgencias.agregar(&quot;fractura&quot;, 1)
+decir urgencias.sacar()                 # fractura: el número menor va antes</p>
+<p>Sacar del inicio de una lista mueve todos los demás; aquí cuesta siempre lo mismo. Para una
+pila basta una lista: push(pila, x) y pop(pila).</p>
+<dl>
+<dt><code>estructura Cola { _lista: [any], _inicio: int }
+    .agregar(x: any)
+    .agregar_al_inicio(x: any)
+    .sacar()
+    .sacar_ultimo()
+    .mirar()
+    .cuantos() -&gt; int
+    .esta_vacia() -&gt; bool
+    .lista() -&gt; [any]
+    .a_texto() -&gt; text</code></dt><dd>Se puede agregar y sacar por los dos lados.</dd>
+<dt><code>cola(lista: [any] = …) -&gt; Cola</code></dt>
+<dt><code>estructura Cola_prioridad { _monton: [any], _llegadas: int }
+    .agregar(x: any, prioridad: any)
+    .sacar()
+    .mirar()
+    .mirar_prioridad()
+    .cuantos() -&gt; int
+    .esta_vacia() -&gt; bool</code></dt><dd>Sale primero el de menor prioridad. Entre iguales, el que llegó antes.</dd>
+<dt><code>cola_prioridad() -&gt; Cola_prioridad</code></dt>
+</dl>
+</section>
+<section id="collections">
+<h2>collections</h2>
+<pre class="usar"><code>usar "std/collections"</code></pre>
+<p>Trabajar con listas: tomar partes, buscar, agrupar y combinar</p>
+<p>trozos([1, 2, 3, 4, 5], 2)                  # [[1, 2], [3, 4], [5]]
+emparejar([&quot;a&quot;, &quot;b&quot;], [1, 2])               # [[a, 1], [b, 2]]
+agrupar_con(personas, \p =&gt; p.ciudad)       # { Talca: [...], Curicó: [...] }</p>
+<p>Todas dan una lista nueva: la original no cambia.</p>
+<dl>
+<dt><code>primero(lista: [any], respaldo: any = …)</code></dt><dd>El primer elemento, o el respaldo si está vacía.</dd>
+<dt><code>ultimo(lista: [any], respaldo: any = …)</code></dt>
+<dt><code>tomar(lista: [any], n: int) -&gt; [any]</code></dt>
+<dt><code>saltar(lista: [any], n: int) -&gt; [any]</code></dt>
+<dt><code>tomar_mientras(lista: [any], condicion: act(any) -&gt; bool) -&gt; [any]</code></dt><dd>Los elementos hasta el primero que no cumple.</dd>
+<dt><code>saltar_mientras(lista: [any], condicion: act(any) -&gt; bool) -&gt; [any]</code></dt><dd>Lo que tomar_mientras() deja fuera.</dd>
+<dt><code>trozos(lista: [any], tamano: int) -&gt; [[any]]</code></dt><dd>Listas de hasta &#39;tamano&#39; elementos: la última puede ser más corta.</dd>
+<dt><code>ventanas(lista: [any], tamano: int) -&gt; [[any]]</code></dt><dd>Cada grupo de elementos seguidos: ventanas([1, 2, 3], 2) da [[1, 2], [2, 3]].</dd>
+<dt><code>partir(lista: [any], condicion: act(any) -&gt; bool) -&gt; [[any]]</code></dt><dd>[los que cumplen, los que no]</dd>
+<dt><code>rotar(lista: [any], n: int = …) -&gt; [any]</code></dt><dd>Pasa los primeros n al final. Con n negativo, los últimos al inicio.</dd>
+<dt><code>encontrar(lista: [any], condicion: act(any) -&gt; bool, respaldo: any = …)</code></dt><dd>El primero que cumple, o el respaldo si no hay ninguno.</dd>
+<dt><code>indice_de(lista: [any], condicion: act(any) -&gt; bool) -&gt; int</code></dt><dd>La posición del primero que cumple, o -1.</dd>
+<dt><code>contar_si(lista: [any], condicion: act(any) -&gt; bool) -&gt; int</code></dt>
+<dt><code>alguno(lista: [any], condicion: act(any) -&gt; bool) -&gt; bool</code></dt>
+<dt><code>todos(lista: [any], condicion: act(any) -&gt; bool) -&gt; bool</code></dt>
+<dt><code>minimo(lista: [any])</code></dt>
+<dt><code>maximo(lista: [any])</code></dt>
+<dt><code>minimo_por(lista: [any], valor: any)</code></dt><dd>El elemento con el menor valor: minimo_por(productos, \p =&gt; p.precio)</dd>
+<dt><code>maximo_por(lista: [any], valor: any)</code></dt>
+<dt><code>frecuencias(lista: [any]) -&gt; [any]</code></dt><dd>Cuántas veces está cada elemento, del más repetido al menos: [{ valor, veces }, ...]</dd>
+<dt><code>aplanar(listas: [any]) -&gt; [any]</code></dt>
+<dt><code>unicos(lista: [any]) -&gt; [any]</code></dt><dd>Quita los repetidos y conserva el orden.</dd>
+<dt><code>agrupar_con(lista: [any], grupo: any) -&gt; map</code></dt><dd>Un mapa con la lista de elementos de cada grupo. La acción dice el grupo de cada uno.</dd>
+<dt><code>acumular(lista: [any], inicial: any, accion_acumula: any) -&gt; [any]</code></dt><dd>Los resultados parciales de reducir(): acumular([1, 2, 3], 0, \a, b =&gt; a + b) da [1, 3, 6].</dd>
+<dt><code>enumerar(lista: [any], desde: int = …) -&gt; [[any]]</code></dt><dd>[[0, &quot;a&quot;], [1, &quot;b&quot;]]. Para solo recorrer basta: bucle i, x en lista { ... }</dd>
+<dt><code>emparejar(a: [any], b: [any]) -&gt; [[any]]</code></dt><dd>Junta los elementos de igual posición, hasta donde alcance la lista más corta.</dd>
+<dt><code>intercalar(a: [any], b: [any]) -&gt; [any]</code></dt><dd>Un elemento de cada lista por turno: intercalar([1, 2, 3], [&quot;a&quot;]) da [1, a, 2, 3].</dd>
+<dt><code>cruzar(a: [any], b: [any]) -&gt; [[any]]</code></dt><dd>Cada elemento de una lista con cada uno de la otra.</dd>
+<dt><code>combinaciones(lista: [any], n: int) -&gt; [[any]]</code></dt><dd>Todas las formas de elegir n elementos, sin importar el orden.</dd>
+<dt><code>permutaciones(lista: [any]) -&gt; [[any]]</code></dt><dd>Todas las formas de ordenar la lista. Crecen muy rápido: con 10 elementos son 3.628.800.</dd>
+<dt><code>mapear_paralelo(lista: [any], accion_item: any, a_la_vez: int = …) -&gt; [any]</code></dt><dd>Como map, pero cada elemento se procesa en su propia tarea. Útil para descargas u otros trabajos que esperan; cada tarea trabaja sobre una copia de las variables. Para no saturar el equipo, como máximo trabajan &#39;a_la_vez&#39; tareas.</dd>
+</dl>
+</section>
+<section id="components">
+<h2>components</h2>
+<pre class="usar"><code>usar "std/components"</code></pre>
+<p>Componentes UI Avanzados (Modales, Alertas, Toasts, Tablas, Pricing) en puro .urx</p>
+<dl>
+<dt><code>ui_alerta(tipo: text, mensaje: text) -&gt; text</code></dt>
+<dt><code>ui_modal(id: text, titulo: text, cuerpo: text) -&gt; text</code></dt><dd>Se abre con document.getElementById(id).style.display = &#39;grid&#39;.</dd>
+<dt><code>ui_precio_card(plan: text, precio: text, beneficios: any, destacado: bool) -&gt; text</code></dt>
+<dt><code>ui_toast_js() -&gt; text</code></dt>
+</dl>
+</section>
+<section id="config">
+<h2>config</h2>
+<pre class="usar"><code>usar "std/config"</code></pre>
+<p>Lee archivos de configuración: TOML, INI, .env y JSON</p>
+<p>usar &quot;std/config&quot;
+fijo config = config_abrir(&quot;app.toml&quot;, { puerto: 8080, base: { ruta: &quot;datos.sqlite&quot; } })
+decir config.base.ruta</p>
+<p>Lo que falta en el archivo se toma de los valores por defecto, también dentro de las
+secciones. Si el archivo no existe se usan todos; si está mal escrito, el error dice en
+qué línea.</p>
+<dl>
+<dt><code>config_abrir(ruta: text, defecto: map = …) -&gt; map</code></dt><dd>El formato lo decide la extensión: .toml, .ini, .cfg, .env o .json.</dd>
+<dt><code>config_combinar(base: map, encima: map) -&gt; map</code></dt><dd>Un mapa nuevo con todo lo de &#39;base&#39;, cambiado por lo que diga &#39;encima&#39;.</dd>
+<dt><code>ini_leer(contenido: text) -&gt; map</code></dt><dd>Las secciones son mapas y todos los valores quedan como texto. Lo que va antes de la primera sección queda en el primer nivel.</dd>
+<dt><code>env_leer(contenido: text) -&gt; map</code></dt><dd>NOMBRE=valor en cada línea, con &#39;export&#39; opcional.</dd>
+<dt><code>toml_leer(contenido: text) -&gt; map</code></dt><dd>Todo TOML 1.0. Las fechas y horas quedan como texto, listas para time.parse().</dd>
+</dl>
+</section>
+<section id="conjunto">
+<h2>conjunto</h2>
+<pre class="usar"><code>usar "std/conjunto"</code></pre>
+<p>Conjuntos: elementos sin repetir, con búsqueda inmediata</p>
+<p>fijo vistos = conjunto([&quot;a&quot;, &quot;b&quot;, &quot;a&quot;])
+vistos.agregar(&quot;c&quot;)
+decir vistos.tiene(&quot;b&quot;)                      # true, sin recorrer la lista
+fijo comunes = vistos.interseccion(conjunto([&quot;b&quot;, &quot;z&quot;]))
+bucle x en comunes.lista() { decir x }</p>
+<p>También con operadores: a + b une y a - b quita los de b. Los elementos quedan en el orden
+en que se agregaron. Sirve cualquier valor; 1 y 1.0 son el mismo, igual que con ==.</p>
+<dl>
+<dt><code>estructura Conjunto { _grupos: map, _cuantos: int }
+    .agregar(x: any) -&gt; bool
+    .agregar_todos(lista: [any])
+    .quitar(x: any) -&gt; bool
+    .tiene(x: any) -&gt; bool
+    .cuantos() -&gt; int
+    .esta_vacio() -&gt; bool
+    .lista() -&gt; [any]
+    .copia() -&gt; Conjunto
+    .union(otro: Conjunto) -&gt; Conjunto
+    .interseccion(otro: Conjunto) -&gt; Conjunto
+    .diferencia(otro: Conjunto) -&gt; Conjunto
+    .exclusivos(otro: Conjunto) -&gt; Conjunto
+    .mas(otro: Conjunto) -&gt; Conjunto
+    .menos(otro: Conjunto) -&gt; Conjunto
+    .dentro_de(otro: Conjunto) -&gt; bool
+    .igual(otro: any) -&gt; bool
+    .a_texto() -&gt; text</code></dt>
+<dt><code>conjunto(lista: [any] = …) -&gt; Conjunto</code></dt>
+</dl>
+</section>
+<section id="cron">
+<h2>cron</h2>
+<pre class="usar"><code>usar "std/cron"</code></pre>
+<p>Tareas que se repiten: cada tantos minutos, a una hora o ciertos días</p>
+<p>usar &quot;std/cron&quot;
+fijo agenda = Agenda {}
+agenda.agregar(&quot;03:00&quot;, respaldar)
+agenda.agregar(&quot;lunes a viernes 08:30&quot;, enviar_resumen)
+agenda.agregar(&quot;cada 15 minutos&quot;, revisar_correo)
+agenda.iniciar()                      # espera y ejecuta, sin terminar nunca</p>
+<p>Para seguir con otra cosa, como un servidor web:  paralelo { agenda.iniciar() }</p>
+<p>Los horarios se escriben así, en la hora local del equipo:
+cada minuto · cada 15 minutos · cada 2 horas · cada hora · cada hora a los 20
+08:30 · diario 08:30 · lunes 09:00 · lunes a viernes 18:00 · sábado y domingo 10:00
+día 1 08:00 · último día 23:00</p>
+<dl>
+<dt><code>opciones Horario { Cada_minutos(minutos: int), Cada_hora(minuto: int), Diario(hora: int, minuto: int), Semanal(dias: [int], hora: int, minuto: int), Mensual(dia: int, hora: int, minuto: int) }</code></dt>
+<dt><code>cron_horario(texto: text) -&gt; Horario</code></dt><dd>Entiende un horario escrito como en los ejemplos de arriba.</dd>
+<dt><code>cron_proxima(horario: any, desde: int = …) -&gt; int</code></dt><dd>El próximo momento, en milisegundos, después de &#39;desde&#39;. El horario es un texto o un valor de Horario. No espera ni mira el reloj: sirve para probar y para mostrar.</dd>
+<dt><code>cron_proximas(horario: any, cuantas: int, desde: int = …) -&gt; [int]</code></dt><dd>Los próximos momentos de un horario, para mostrarlos: cron_proximas(&quot;lunes 09:00&quot;, 3)</dd>
+<dt><code>estructura Agenda { _tareas: [any] }
+    .agregar(horario: any, tarea: any, desde: int = …) -&gt; Agenda
+    .avanzar(ahora: int = …) -&gt; int
+    .iniciar()</code></dt><dd>Un grupo de tareas con su horario.</dd>
+<dt><code>cron_cada(intervalo_ms: int, repeticiones: int, tarea: any)</code></dt><dd>Llama a la tarea cada tantos milisegundos, esa cantidad de veces. Recibe 1, 2, 3...</dd>
+</dl>
+</section>
+<section id="crypto">
+<h2>crypto</h2>
+<pre class="usar"><code>usar "std/crypto"</code></pre>
+<p>Huellas SHA-256, Base64 e identificadores únicos</p>
+<p>SHA-256 sirve para comprobar que algo no cambió. Para guardar claves usa auth_hash() de
+std/auth, y para códigos secretos crypto.random_hex(32).</p>
+<dl>
+<dt><code>sha256(texto: text) -&gt; text</code></dt>
+<dt><code>base64_codificar(texto: text) -&gt; text</code></dt>
+<dt><code>base64_decodificar(b64: text) -&gt; text</code></dt>
+<dt><code>uuid_nuevo() -&gt; text</code></dt>
+</dl>
+</section>
+<section id="csv">
+<h2>csv</h2>
+<pre class="usar"><code>usar "std/csv"</code></pre>
+<p>Lector, generador y renderizador HTML de tablas CSV en puro Umbrix (.urx)</p>
+<dl>
+<dt><code>csv_parse(contenido: text, separador: text = …)</code></dt><dd>Una lista de mapas, uno por fila, con la primera fila como nombres de columna. Entiende las celdas entre comillas de Excel. En español Excel suele separar con &quot;;&quot;.</dd>
+<dt><code>csv_stringify(cabeceras: any, filas: any, separador: text = …, proteger: bool = …) -&gt; text</code></dt><dd> Con proteger: verdadero, un dato que empieza como fórmula (&quot;=...&quot;) lleva un apóstrofo delante. Úsalo si otras personas escribieron los datos y el archivo se abrirá en Excel, que de otro modo ejecutaría esas fórmulas.</dd>
+<dt><code>csv_tabla_html(cabeceras: any, filas: any) -&gt; text</code></dt>
+</dl>
+</section>
+<section id="datetime">
+<h2>datetime</h2>
+<pre class="usar"><code>usar "std/datetime"</code></pre>
+<p>Fechas y horas nativas en Umbrix (.urx), en la hora local del equipo
+Las fechas son textos AAAA-MM-DD, que se pueden comparar y ordenar directamente.</p>
+<dl>
+<dt><code>fecha_hoy() -&gt; text</code></dt>
+<dt><code>hora_actual() -&gt; text</code></dt>
+<dt><code>fecha_iso() -&gt; text</code></dt><dd>Fecha y hora en UTC, para guardar o intercambiar con otros sistemas.</dd>
+<dt><code>fecha_normal(fecha: text) -&gt; text</code></dt><dd>Convierte &quot;25/12/2026&quot; (o cualquier formato admitido) en &quot;2026-12-25&quot;.</dd>
+<dt><code>es_fecha(fecha: text) -&gt; bool</code></dt>
+<dt><code>fecha_sumar(fecha: text, dias: int) -&gt; text</code></dt>
+<dt><code>fecha_sumar_meses(fecha: text, meses: int) -&gt; text</code></dt><dd>Si el mes de destino es más corto, usa su último día: 31 de enero + 1 mes = 28 de febrero.</dd>
+<dt><code>fecha_diferencia(desde: text, hasta: text) -&gt; int</code></dt><dd>Días que hay desde la primera fecha hasta la segunda (negativo si va antes).</dd>
+<dt><code>fecha_formatear(fecha: text, patron: text = …) -&gt; text</code></dt><dd>Patrones: YYYY, MM, DD, HH, mm, ss, MMMM (enero) y dddd (lunes).</dd>
+<dt><code>fecha_dia_semana(fecha: text) -&gt; text</code></dt>
+</dl>
+</section>
+<section id="db">
+<h2>db</h2>
+<pre class="usar"><code>usar "std/db"</code></pre>
+<p>Base de datos documental persistente escrita 100% en Umbrix (.urx)
+Ideal para apps estilo Paperless-ngx, gestores de notas y APIs rápidas.</p>
+<dl>
+<dt><code>db_abrir(ruta: text)</code></dt><dd>Si el archivo existe pero no se puede leer o está dañado, da error en vez de empezar una base vacía: así el siguiente guardado no borra los datos que aún se pueden recuperar.</dd>
+<dt><code>db_guardar(db: any)</code></dt>
+<dt><code>db_cambiar(ruta: text, cambiar: any)</code></dt><dd>Lee la base, la cambia con la acción y la guarda, sin que otra tarea de este programa haga lo mismo a la vez: entre leer y guardar se perdería lo de una de las dos. Da lo que dé la acción, y si ella falla no se guarda nada. db_cambiar(&quot;notas.json&quot;, \db { push(db.registros, nota) })</dd>
+<dt><code>db_insertar(db: any, documento: any)</code></dt>
+<dt><code>db_todos(db: any)</code></dt>
+<dt><code>db_buscar(db: any, campo: text, consulta: text)</code></dt>
+<dt><code>db_contar(db: any)</code></dt>
+</dl>
+</section>
+<section id="decimal">
+<h2>decimal</h2>
+<pre class="usar"><code>usar "std/decimal"</code></pre>
+<p>Decimales exactos, para dinero y cuentas que deben cuadrar</p>
+<p>Con float, 0.1 + 0.2 da 0.30000000000000004. Un Decimal guarda las cifras tal como se
+escriben, sin límite de tamaño:</p>
+<p>usar &quot;std/decimal&quot;
+fijo precio = decimal(&quot;19990.50&quot;)
+fijo total = precio * 3 + decimal(&quot;0.10&quot;)
+decir &quot;Total: ${total:miles.2}&quot;          # Total: $59.971,60
+decir total.redondear(0)                 # 59972
+decir decimal(&quot;100.00&quot;).repartir(3)      # 33.34, 33.33 y 33.33</p>
+<p>Escribe los decimales entre comillas. Se mezclan con int y con Grande, pero no con float:
+decimal(&quot;1.10&quot;) + 0.1    # error; escribe decimal(&quot;0.1&quot;)</p>
+<p>Para guardarlos en una base de datos o en JSON usa text(d), y decimal(texto) al leerlos.</p>
+<dl>
+<dt><code>opciones Redondeo { Comercial, Bancario, Hacia_cero, Desde_cero, Piso, Techo }</code></dt><dd>Qué hacer con las cifras que sobran.</dd>
+<dt><code>estructura Decimal { cifras: Grande, escala: int }
+    .mas(otro: any) -&gt; Decimal
+    .menos(otro: any) -&gt; Decimal
+    .por(otro: any) -&gt; Decimal
+    .entre(otro: any) -&gt; Decimal
+    .dividir(otro: any, decimales: int, modo: Redondeo = …) -&gt; Decimal
+    .resto(otro: any) -&gt; Decimal
+    .negar() -&gt; Decimal
+    .absoluto() -&gt; Decimal
+    .es_cero() -&gt; bool
+    .signo() -&gt; int
+    .comparar(otro: any) -&gt; int
+    .igual(otro: any) -&gt; bool
+    .redondear(decimales: int = …, modo: Redondeo = …) -&gt; Decimal
+    .sin_ceros(minimo: int = …) -&gt; Decimal
+    .potencia(exponente: int) -&gt; Decimal
+    .repartir(partes: any) -&gt; [Decimal]
+    .entera() -&gt; Grande
+    .a_int() -&gt; int
+    .a_float() -&gt; float
+    .a_texto() -&gt; text
+    .con_formato(formato: text) -&gt; text</code></dt><dd>El valor es cifras / 10^escala: 12.50 se guarda como 1250 con escala 2.</dd>
+<dt><code>decimal(valor: any) -&gt; Decimal</code></dt><dd>Convierte un texto como &quot;1234.50&quot;, un int o un Grande. Un float se toma como se muestra: decimal(0.1) es 0.1.</dd>
+<dt><code>decimal_leer(texto: text) -&gt; Decimal</code></dt><dd>Lee un monto escrito como se acostumbra en español: &quot;$ 1.234.567,50&quot;, &quot;12,5&quot; o &quot;-1.000&quot;.</dd>
+</dl>
+</section>
+<section id="desktop">
+<h2>desktop</h2>
+<pre class="usar"><code>usar "std/desktop"</code></pre>
+<p>Framework de Aplicaciones de Escritorio en puro Umbrix (.urx)
+Estilo Tauri: levanta tu backend Umbrix y abre una ventana nativa de escritorio sin barra de navegador.</p>
+<dl>
+<dt><code>desktop_app(titulo: text, puerto: int, ancho: int, alto: int, rutas: any)</code></dt>
+</dl>
+</section>
+<section id="docs">
+<h2>docs</h2>
+<pre class="usar"><code>usar "std/docs"</code></pre>
+<p>Motor de indexación y búsqueda documental en puro Umbrix (.urx)
+Inspirado en Paperless-ngx: escanea carpetas, indexa archivos y busca texto al instante.</p>
+<dl>
+<dt><code>docs_indexar_carpeta(carpeta: text, ruta_indice: text)</code></dt>
+<dt><code>docs_buscar(indice: any, consulta: text)</code></dt>
+</dl>
+</section>
+<section id="email">
+<h2>email</h2>
+<pre class="usar"><code>usar "std/email"</code></pre>
+<p>Envío de correos SMTP desde Umbrix (.urx). Necesita Python.</p>
+<dl>
+<dt><code>email_enviar_smtp(host: text, puerto: int, usuario: text, clave: text, destino: any, asunto: text, cuerpo: text, remitente: text = …) -&gt; text</code></dt><dd>Con el puerto 465 la conexión va cifrada desde el inicio; con los demás (587) se cifra antes de enviar la clave. Siempre se comprueba que el servidor sea quien dice ser. Da &quot;OK&quot; o el motivo del error. El destino es una dirección o una lista de ellas.</dd>
+</dl>
+</section>
+<section id="embeddings">
+<h2>embeddings</h2>
+<pre class="usar"><code>usar "std/embeddings"</code></pre>
+<p>Búsqueda por similitud: qué textos comparten más palabras con una pregunta
+Permite buscar documentos sin dependencias externas ni modelos.</p>
+<dl>
+<dt><code>similitud_texto(a: text, b: text) -&gt; float</code></dt><dd>De 0 (ninguna palabra en común) a 1 (las mismas palabras): similitud del coseno.</dd>
+<dt><code>rag_buscar(documentos: any, pregunta: text, umbral: float) -&gt; [any]</code></dt><dd>Los documentos { titulo, texto } que alcanzan el umbral, del más parecido al menos.</dd>
+</dl>
+</section>
+<section id="estadistica">
+<h2>estadistica</h2>
+<pre class="usar"><code>usar "std/estadistica"</code></pre>
+<p>Medidas de un grupo de números</p>
+<p>fijo notas = [5.5, 6.0, 4.8, 7.0, 5.5]
+decir &quot;{media(notas):.2} {mediana(notas)} {desviacion(notas):.2} {percentil(notas, 90)}&quot;</p>
+<p>Todas las acciones fallan con una lista vacía: no hay promedio de nada.</p>
+<dl>
+<dt><code>media(datos: [any]) -&gt; float</code></dt>
+<dt><code>media_ponderada(datos: [any], pesos: [any]) -&gt; float</code></dt><dd>El promedio donde cada dato cuenta según su peso, como una nota con porcentajes.</dd>
+<dt><code>mediana(datos: [any]) -&gt; float</code></dt><dd>El dato del medio, o el promedio de los dos del medio.</dd>
+<dt><code>moda(datos: [any])</code></dt><dd>El dato que más se repite; si hay empate, el que apareció primero.</dd>
+<dt><code>modas(datos: [any]) -&gt; [any]</code></dt><dd>Todos los que más se repiten.</dd>
+<dt><code>varianza(datos: [any], poblacion: bool = …) -&gt; float</code></dt><dd>De una muestra: divide por n - 1. Si los datos son toda la población usa poblacion: verdadero.</dd>
+<dt><code>desviacion(datos: [any], poblacion: bool = …) -&gt; float</code></dt><dd>Desviación estándar: cuánto se alejan los datos de su promedio.</dd>
+<dt><code>percentil(datos: [any], porcentaje: any) -&gt; float</code></dt><dd>El valor bajo el cual queda ese porcentaje de los datos, de 0 a 100. Entre dos datos calcula el punto intermedio, como PERCENTIL de Excel.</dd>
+<dt><code>cuartiles(datos: [any]) -&gt; [float]</code></dt><dd>Los tres valores que parten los datos en cuatro grupos iguales.</dd>
+<dt><code>correlacion(xs: [any], ys: [any]) -&gt; float</code></dt><dd>De -1 a 1: cerca de 1 suben juntos, cerca de -1 uno sube cuando el otro baja.</dd>
+<dt><code>recta_tendencia(xs: [any], ys: [any]) -&gt; map</code></dt><dd>La recta y = pendiente * x + inicio que mejor sigue a los datos.</dd>
+<dt><code>resumen_datos(datos: [any]) -&gt; map</code></dt><dd>Lo más usado, de una vez.</dd>
+<dt><code>suma_exacta(datos: [any]) -&gt; float</code></dt><dd>Suma sin acumular el error de redondeo (Neumaier): 0.1 sumado diez veces da 1.</dd>
+</dl>
+</section>
+<section id="etl">
+<h2>etl</h2>
+<pre class="usar"><code>usar "std/etl"</code></pre>
+<p>Motor de Pipelines y Transformación de Datos (estilo Pandas) en puro .urx</p>
+<dl>
+<dt><code>etl_ejecutar(datos: any, pasos: any)</code></dt>
+<dt><code>filtrar_campo(lista: any, campo: text, valor: any)</code></dt>
+<dt><code>agrupar_por(lista: any, campo: text)</code></dt>
+<dt><code>extraer_columna(lista: any, campo: text)</code></dt>
+</dl>
+</section>
+<section id="excel">
+<h2>excel</h2>
+<pre class="usar"><code>usar "std/excel"</code></pre>
+<p>Exportación de hojas Excel (.xlsx, o CSV si no está openpyxl) desde Umbrix (.urx)</p>
+<dl>
+<dt><code>excel_exportar(cabeceras: any, filas: any, salida_xlsx: text, formulas: bool = …) -&gt; text</code></dt><dd>Un texto que empieza con &quot;=&quot; queda como texto: si lo escribió otra persona, Excel no debe ejecutarlo. Con formulas: verdadero esos textos son fórmulas. Da &quot;OK&quot;, o &quot;CSV_FALLBACK:&quot; y el nombre del CSV si no se pudo hacer el .xlsx.</dd>
+</dl>
+</section>
+<section id="forms">
+<h2>forms</h2>
+<pre class="usar"><code>usar "std/forms"</code></pre>
+<p>Constructor Visual de Formularios estilo VB6 en puro Umbrix (.urx)
+Crea apps de escritorio y formularios interactivos en pocas líneas de código.</p>
+<dl>
+<dt><code>form_texto(id: text, etiqueta: text, placeholder: text) -&gt; text</code></dt>
+<dt><code>form_numero(id: text, etiqueta: text, valor: int) -&gt; text</code></dt>
+<dt><code>form_area(id: text, etiqueta: text, filas: int) -&gt; text</code></dt>
+<dt><code>form_select(id: text, etiqueta: text, opciones: any) -&gt; text</code></dt>
+<dt><code>form_ventana(titulo: text, campos_html: text, texto_boton: text, ruta_envio: text) -&gt; text</code></dt>
+</dl>
+</section>
+<section id="formulario">
+<h2>formulario</h2>
+<pre class="usar"><code>usar "std/formulario"</code></pre>
+<p>Revisa lo que envió una persona y da los datos ya convertidos</p>
+<p>usar &quot;std/formulario&quot;
+fijo inscripcion = formulario({
+nombre: campo_texto(2, 60),
+edad: campo_entero(18, 120),
+correo: campo_correo(),
+nacimiento: campo_fecha().opcional(),
+plan: campo_opcion([&quot;básico&quot;, &quot;pro&quot;]),
+clave: campo_clave(8),
+repetir: campo_clave()
+}).regla(&quot;repetir&quot;, \d =&gt; d.clave == d.repetir, &quot;Las claves no coinciden&quot;)</p>
+<p>accion inscribir(req) {
+fijo r = inscripcion.revisar(web.form(req.body))      # o json.parse(req.body)
+si !r.ok =&gt; dar mostrar_formulario(r.valores, r.errores)
+guardar(r.datos.nombre, r.datos.edad)                 # edad ya es un int
+}</p>
+<p>El resultado tiene:
+ok        si todo está bien
+datos     los valores convertidos; solo los campos pedidos, nunca los que alguien agregue
+errores   un mensaje por campo con problemas: { edad: &quot;Debe ser 18 o más&quot; }
+valores   lo que se escribió, para volver a mostrarlo. Escápalo con web.escape(), y no
+incluye las claves</p>
+<dl>
+<dt><code>estructura Campo { convertir: any, falta: text, exigido: bool, defecto: any, secreto: bool, _reglas: [any] }
+    .opcional(defecto: any = …) -&gt; Campo
+    .regla(condicion: any, mensaje: text) -&gt; Campo
+    .obligatorio(mensaje: text = …) -&gt; Campo
+    .leer(recibido: any)</code></dt>
+<dt><code>campo_texto(minimo: int = …, maximo: int = …) -&gt; Campo</code></dt><dd>Sin los espacios de los extremos.</dd>
+<dt><code>campo_clave(minimo: int = …, maximo: int = …) -&gt; Campo</code></dt><dd>Como un texto, pero respeta los espacios y nunca vuelve en &#39;valores&#39;.</dd>
+<dt><code>campo_entero(minimo: int? = …, maximo: int? = …) -&gt; Campo</code></dt><dd>Un int. Acepta los miles con punto: 1.500</dd>
+<dt><code>campo_numero(minimo: any = …, maximo: any = …) -&gt; Campo</code></dt><dd>Un float. Para dinero usa campo_decimal().</dd>
+<dt><code>campo_decimal(minimo: any = …, maximo: any = …, decimales: int = …) -&gt; Campo</code></dt><dd>Un Decimal de std/decimal, exacto. Entiende 1234.50 y también 1.234,50.</dd>
+<dt><code>campo_correo() -&gt; Campo</code></dt><dd>Da el correo sin espacios alrededor y con el dominio en minúsculas.</dd>
+<dt><code>campo_url() -&gt; Campo</code></dt>
+<dt><code>campo_fecha(desde: text? = …, hasta: text? = …) -&gt; Campo</code></dt><dd>Da la fecha como AAAA-MM-DD, el formato de std/datetime. Los límites se escriben igual, o &quot;hoy&quot;: campo_fecha(&quot;1900-01-01&quot;, &quot;hoy&quot;) para un nacimiento.</dd>
+<dt><code>campo_opcion(validas: any) -&gt; Campo</code></dt><dd>Una de varias. Recibe una lista, o un conjunto de &#39;opciones&#39;: campo_opcion(Estado) da un valor Estado listo para usar con segun.</dd>
+<dt><code>campo_si_no() -&gt; Campo</code></dt><dd>Una casilla: una página no envía nada si está sin marcar, y entonces es falso.</dd>
+<dt><code>campo_aceptar(mensaje: text = …) -&gt; Campo</code></dt><dd>Una casilla que hay que marcar, como la de aceptar las condiciones.</dd>
+<dt><code>campo_lista(elemento: Campo, minimo: int = …, maximo: int = …) -&gt; Campo</code></dt><dd>Una lista en la que cada elemento cumple con el campo dado. Llega en JSON; de una página también sirve un texto separado por comas.</dd>
+<dt><code>campo_grupo(otro: Formulario) -&gt; Campo</code></dt><dd>Un formulario dentro de otro, como la dirección de una persona en un JSON.</dd>
+<dt><code>estructura Formulario { campos: map, _reglas: [any] }
+    .regla(campo: text, condicion: any, mensaje: text) -&gt; Formulario
+    .revisar(recibido: any) -&gt; map</code></dt>
+<dt><code>formulario(campos: map) -&gt; Formulario</code></dt>
+</dl>
+</section>
+<section id="fraccion">
+<h2>fraccion</h2>
+<pre class="usar"><code>usar "std/fraccion"</code></pre>
+<p>Fracciones exactas</p>
+<p>fijo receta = fraccion(3, 4) + fraccion(&quot;1/3&quot;)
+decir receta                      # 13/12
+decir receta.a_mixta()            # 1 1/12
+decir fraccion(&quot;0.125&quot;)           # 1/8</p>
+<p>Siempre quedan simplificadas y con el signo arriba. Se mezclan con int.</p>
+<dl>
+<dt><code>estructura Fraccion { arriba: Grande, abajo: Grande }
+    .mas(otra: any) -&gt; Fraccion
+    .menos(otra: any) -&gt; Fraccion
+    .por(otra: any) -&gt; Fraccion
+    .entre(otra: any) -&gt; Fraccion
+    .inversa() -&gt; Fraccion
+    .negar() -&gt; Fraccion
+    .absoluto() -&gt; Fraccion
+    .potencia(exponente: int) -&gt; Fraccion
+    .comparar(otra: any) -&gt; int
+    .igual(otra: any) -&gt; bool
+    .entera() -&gt; Grande
+    .a_float() -&gt; float
+    .a_texto() -&gt; text
+    .a_mixta() -&gt; text</code></dt>
+<dt><code>fraccion(arriba: any, abajo: any = …) -&gt; Fraccion</code></dt><dd>fraccion(3, 4), fraccion(&quot;3/4&quot;), fraccion(&quot;0.75&quot;) o fraccion(3).</dd>
+</dl>
+</section>
+<section id="grande">
+<h2>grande</h2>
+<pre class="usar"><code>usar "std/grande"</code></pre>
+<p>Enteros de cualquier tamaño</p>
+<p>Un int llega hasta 9.223.372.036.854.775.807. Un Grande no tiene límite, y se usa igual:</p>
+<p>fijo n = grande(&quot;123456789012345678901234567890&quot;)
+decir n * n + 1
+decir &quot;{grande(2).potencia(200):miles}&quot;</p>
+<p>Admite + - * / % entre valores Grande e int, y comparar, ordenar y sumar listas. Como en
+int, la división descarta los decimales: grande(-7) / 2 es -3.</p>
+<dl>
+<dt><code>estructura Grande { partes: [int], negativo: bool }
+    .mas(otro: any) -&gt; Grande
+    .menos(otro: any) -&gt; Grande
+    .por(otro: any) -&gt; Grande
+    .entre(otro: any) -&gt; Grande
+    .resto(otro: any) -&gt; Grande
+    .dividir(otro: any) -&gt; [Grande]
+    .negar() -&gt; Grande
+    .absoluto() -&gt; Grande
+    .es_cero() -&gt; bool
+    .es_par() -&gt; bool
+    .signo() -&gt; int
+    .comparar(otro: any) -&gt; int
+    .igual(otro: any) -&gt; bool
+    .potencia(exponente: int) -&gt; Grande
+    .mcd(otro: any) -&gt; Grande
+    .raiz() -&gt; Grande
+    .cifras() -&gt; int
+    .a_int() -&gt; int
+    .a_float() -&gt; float
+    .a_texto() -&gt; text
+    .con_formato(formato: text) -&gt; text</code></dt>
+<dt><code>grande(valor: any) -&gt; Grande</code></dt><dd>Convierte un int, un texto como &quot;-123&quot; o un float sin decimales.</dd>
+<dt><code>factorial_grande(n: int) -&gt; Grande</code></dt><dd>1 x 2 x 3 x ... x n, sin límite.</dd>
+<dt><code>solo_cifras(texto: text) -&gt; bool</code></dt><dd>Si un texto tiene al menos una cifra y nada más.</dd>
+<dt><code>cifras_formato(formato: text) -&gt; map</code></dt><dd>Lee un formato como &quot;miles.2&quot; o &quot;&gt;12.3%&quot;. Las estructuras que muestran números lo usan en su acción con_formato.</dd>
+<dt><code>cifras_mostrar(cifras: text, formato: map) -&gt; text</code></dt><dd>Aplica un formato ya leído a &quot;-1234.50&quot;. No redondea: si faltan decimales agrega ceros.</dd>
+</dl>
+</section>
+<section id="html">
+<h2>html</h2>
+<pre class="usar"><code>usar "std/html"</code></pre>
+<p>Motor declarativo de componentes HTML/UI en puro Umbrix (.urx)
+Permite construir dashboards y portales modernos sin escribir HTML repetitivo.</p>
+<dl>
+<dt><code>escapar_html(texto: text) -&gt; text</code></dt><dd>Convierte texto cualquiera (por ejemplo, lo que escribió un usuario) en HTML inofensivo.</dd>
+<dt><code>tag(nombre: text, attrs: text, contenido: text) -&gt; text</code></dt>
+<dt><code>div(clase: text, contenido: text) -&gt; text</code></dt>
+<dt><code>h1(texto: text) -&gt; text</code></dt><dd>Estas reciben texto normal y lo escapan. Para anidar etiquetas usa tag() o div().</dd>
+<dt><code>h2(texto: text) -&gt; text</code></dt>
+<dt><code>p(texto: text) -&gt; text</code></dt>
+<dt><code>badge(texto: text) -&gt; text</code></dt>
+<dt><code>card(titulo: text, cuerpo: text) -&gt; text</code></dt>
+<dt><code>layout_oscuro(titulo: text, cuerpo: text) -&gt; text</code></dt>
+</dl>
+</section>
+<section id="image">
+<h2>image</h2>
+<pre class="usar"><code>usar "std/image"</code></pre>
+<p>Procesamiento de Imágenes (info, redimensionar, convertir) desde Umbrix (.urx)</p>
+<dl>
+<dt><code>img_info(ruta: text) -&gt; text</code></dt>
+<dt><code>img_redimensionar(entrada: text, salida: text, ancho: int, alto: int) -&gt; text</code></dt>
+</dl>
+</section>
+<section id="installer">
+<h2>installer</h2>
+<pre class="usar"><code>usar "std/installer"</code></pre>
+<p>Constructor de Instaladores Setup (.exe) escrito 100% en Umbrix (.urx)
+Combínalo con <code>umbrix bundle mi_setup.urx -o MiApp-Setup.exe</code> para crear instaladores reales!</p>
+<dl>
+<dt><code>installer_banner(nombre_app: text, version: text)</code></dt>
+<dt><code>installer_copiar_carpeta(carpeta_destino: text, archivos_mapa: any) -&gt; [text]</code></dt><dd>Escribe los archivos [{ nombre, contenido }] en la carpeta y da sus rutas. Un nombre puede incluir subcarpetas, pero no salir de la carpeta. El contenido es un texto o una lista de bytes, como la que da fs.read_bytes().</dd>
+<dt><code>installer_agregar_path(carpeta_bin: text) -&gt; text</code></dt><dd>Agrega una carpeta al PATH de la persona en Windows, si no estaba.</dd>
+<dt><code>installer_acceso_directo(nombre_lnk: text, ruta_exe: text) -&gt; text</code></dt><dd>Deja un acceso directo en el escritorio de Windows.</dd>
+</dl>
+</section>
+<section id="interop">
+<h2>interop</h2>
+<pre class="usar"><code>usar "std/interop"</code></pre>
+<p>Usar otros lenguajes y programas desde Umbrix (.urx)
+Python, JavaScript, TypeScript, PHP y la terminal del sistema, además de la librería C-ABI
+<code>umbrix_ffi</code> (<code>umbrix.h</code>) para llamar a Umbrix desde C, C++, C#, Go y otros.</p>
+<p>Para ejecutar un programa con datos de otras personas usa os.run(&quot;programa&quot;, [datos]): cada
+dato viaja aparte y la terminal nunca lo interpreta.</p>
+<dl>
+<dt><code>py_valor(valor: any) -&gt; text</code></dt><dd>Pasa un valor de Umbrix a un script de Python: devuelve una expresión que lo reconstruye. Viaja en Base64, así comillas, tildes o saltos de línea nunca se mezclan con el código.</dd>
+<dt><code>py_run(codigo: text) -&gt; text</code></dt>
+<dt><code>py_aislado(codigo: text) -&gt; text</code></dt><dd>Como py_run, pero sin importar archivos .py de la carpeta actual: un &quot;json.py&quot; que otra persona dejó ahí no se ejecuta. Es para guiones que solo usan módulos instalados.</dd>
+<dt><code>py_eval_json(expresion: text)</code></dt>
+<dt><code>js_run(codigo: text) -&gt; text</code></dt>
+<dt><code>js_eval_json(expresion: text)</code></dt>
+<dt><code>shell_run(comando: text) -&gt; text</code></dt><dd>Ejecuta una línea completa en la terminal (sh, o cmd en Windows). Nunca le agregues datos de otras personas: podrían terminar la orden y empezar otra.</dd>
+<dt><code>php_run(codigo: text) -&gt; text</code></dt>
+<dt><code>ts_run(codigo: text) -&gt; text</code></dt>
+<dt><code>compat_detectar() -&gt; map</code></dt><dd>Qué lenguajes hay instalados: { python, node, rust, php, go, java, gcc, dotnet }</dd>
+</dl>
+</section>
+<section id="lienzo">
+<h2>lienzo</h2>
+<pre class="usar"><code>usar "std/lienzo"</code></pre>
+<p>Dibujos y juegos en 2D: figuras, textos, imágenes, teclado y ratón</p>
+<p>Un programa abre el lienzo y da la acción que dibuja cada cuadro:</p>
+<p>usar &quot;std/lienzo&quot;
+dato x = 0.0
+lienzo_abrir(400, 300, &quot;Mi juego&quot;)
+lienzo_animar(\segundos {
+si tecla(&quot;derecha&quot;) { x += 200.0 * segundos }
+dibujar_fondo(&quot;negro&quot;)
+dibujar_circulo(x, 150, 20, &quot;amarillo&quot;)
+})</p>
+<p>Con &#39;umbrix run&#39; se abre en una ventana del navegador. Con &#39;umbrix build --web juego.urx&#39;
+se obtiene una página que funciona sola y se puede publicar.</p>
+<p>Las medidas son puntos desde la esquina de arriba a la izquierda. Los colores son nombres
+en español (&quot;rojo&quot;, &quot;celeste&quot;, &quot;transparente&quot;...) o códigos como &quot;#e03131&quot; y &quot;#0008&quot;.</p>
+<dl>
+<dt><code>lienzo_abrir(ancho: int, alto: int, titulo: text = …)</code></dt><dd>Prepara el espacio para dibujar. Es lo primero que hace un juego.</dd>
+<dt><code>lienzo_animar(cuadro: any)</code></dt><dd>Llama a la acción unas 60 veces por segundo, hasta lienzo_detener(). Recibe los segundos que pasaron desde el cuadro anterior: multiplica por ellos las velocidades, y el juego irá igual de rápido en cualquier equipo.</dd>
+<dt><code>lienzo_detener()</code></dt>
+<dt><code>dibujar_fondo(color: text = …)</code></dt><dd>Borra todo y pinta el fondo.</dd>
+<dt><code>dibujar_rectangulo(x: any, y: any, ancho: any, alto: any, color: text, borde: any = …)</code></dt><dd>Con borde: 2 dibuja solo el contorno, de ese grosor.</dd>
+<dt><code>dibujar_circulo(x: any, y: any, radio: any, color: text, borde: any = …)</code></dt><dd>(x, y) es el centro.</dd>
+<dt><code>dibujar_linea(x1: any, y1: any, x2: any, y2: any, color: text, grosor: any = …)</code></dt>
+<dt><code>dibujar_poligono(puntos: [[any]], color: text, borde: any = …)</code></dt><dd>Une los puntos en orden: dibujar_poligono([[10, 90], [50, 10], [90, 90]], &quot;verde&quot;)</dd>
+<dt><code>dibujar_texto(texto: any, x: any, y: any, color: text = …, tamano: any = …, alineado: text = …)</code></dt><dd>El texto empieza en (x, y), o queda centrado en x con alineado: &quot;centro&quot;.</dd>
+<dt><code>dibujar_imagen(archivo: text, x: any, y: any, ancho: any = …, alto: any = …) -&gt; bool</code></dt><dd>Mientras la imagen se descarga no dibuja nada y da falso.</dd>
+<dt><code>tecla(nombre: text) -&gt; bool</code></dt><dd>Si la tecla está pulsada: &quot;izquierda&quot;, &quot;derecha&quot;, &quot;arriba&quot;, &quot;abajo&quot;, &quot;espacio&quot;, &quot;entrar&quot;, &quot;escape&quot;, &quot;mayus&quot;, &quot;control&quot;, &quot;tab&quot;, &quot;borrar&quot;, una letra en minúscula o un número.</dd>
+<dt><code>tecla_nueva(nombre: text) -&gt; bool</code></dt><dd>Solo en el cuadro en que se pulsa: para saltar o disparar una vez por pulsación.</dd>
+<dt><code>teclas_nuevas() -&gt; [text]</code></dt><dd>Las teclas de este cuadro, en el orden en que se pulsaron.</dd>
+<dt><code>raton() -&gt; map</code></dt><dd>{ x, y, pulsado, clic }: &#39;clic&#39; solo es verdadero en el cuadro en que se pulsa. Un dedo sobre la pantalla cuenta como el ratón.</dd>
+<dt><code>estructura Caja { x: any, y: any, ancho: any, alto: any }
+    .choca(otra: Caja) -&gt; bool
+    .contiene(x: any, y: any) -&gt; bool
+    .dibujar(color: text, borde: any = …)</code></dt><dd>Un rectángulo del juego: un personaje, un ladrillo o un botón.</dd>
+<dt><code>distancia_puntos(x1: any, y1: any, x2: any, y2: any) -&gt; float</code></dt><dd>Distancia entre dos puntos. Dos círculos chocan si es menor que la suma de sus radios.</dd>
+</dl>
+</section>
+<section id="limite">
+<h2>limite</h2>
+<pre class="usar"><code>usar "std/limite"</code></pre>
+<p>Límite de uso: cuántas veces puede hacer algo una persona en un rato</p>
+<p>usar &quot;std/limite&quot;
+fijo busquedas = limite(20, 60000)          # 20 por minuto</p>
+<p>accion buscar(req) {
+si !busquedas.permitir(req.ip) =&gt; dar limite_respuesta(busquedas.espera(req.ip))
+...
+}</p>
+<p>La clave dice a quién se le cuenta: req.ip, el usuario o los dos juntos. La cuenta vive en
+la memoria del programa y vuelve a cero al reiniciarlo. Si hay un proxy delante del
+servidor, req.ip es la dirección del proxy, la misma para todos: inicia el servidor con
+web.serve(puerto, rutas, { proxy: verdadero }) para que sea la de cada persona.</p>
+<dl>
+<dt><code>estructura Limite { maximo: int, ventana_ms: int, _usos: map, _nuevas: int }
+    .permitir(clave: text, ahora: int = …) -&gt; bool
+    .anotar(clave: text, ahora: int = …)
+    .restantes(clave: text, ahora: int = …) -&gt; int
+    .espera(clave: text, ahora: int = …) -&gt; int
+    .olvidar(clave: text)
+    .limpiar(ahora: int = …)</code></dt>
+<dt><code>limite(maximo: int, ventana_ms: int) -&gt; Limite</code></dt><dd>Hasta &#39;maximo&#39; veces en cualquier período de &#39;ventana_ms&#39; milisegundos.</dd>
+<dt><code>limite_texto(espera_ms: int) -&gt; text</code></dt><dd>&quot;3 minutos&quot;, &quot;1 hora&quot;: para decirle a una persona cuánto falta. Redondea hacia arriba.</dd>
+<dt><code>limite_respuesta(espera_ms: int) -&gt; map</code></dt><dd>La respuesta 429 de un servidor, con la cabecera que dice cuándo volver.</dd>
+</dl>
+</section>
+<section id="log">
+<h2>log</h2>
+<pre class="usar"><code>usar "std/log"</code></pre>
+<p>Sistema de Logging estructurado escrito 100% en Umbrix (.urx)</p>
+<dl>
+<dt><code>log_info(mensaje: text)</code></dt>
+<dt><code>log_ok(mensaje: text)</code></dt>
+<dt><code>log_warn(mensaje: text)</code></dt>
+<dt><code>log_error(mensaje: text)</code></dt>
+<dt><code>log_archivo(ruta: text, nivel: text, mensaje: text)</code></dt>
+</dl>
+</section>
+<section id="math">
+<h2>math</h2>
+<pre class="usar"><code>usar "std/math"</code></pre>
+<p>Librería matemática escrita 100% en Umbrix (.urx)
+Para promedios, medianas y desviaciones está std/estadistica; para enteros sin límite,
+std/grande; para dinero, std/decimal.</p>
+<dl>
+<dt><code>es_par(n: int) -&gt; bool</code></dt>
+<dt><code>es_impar(n: int) -&gt; bool</code></dt>
+<dt><code>clamp(valor: any, minimo: any, maximo: any)</code></dt>
+<dt><code>lerp(a: float, b: float, t: float) -&gt; float</code></dt>
+<dt><code>factorial(n: int) -&gt; int</code></dt><dd>Hasta 20, el mayor que cabe en un int. Después usa factorial_grande() de std/grande.</dd>
+<dt><code>promedio(lista: any)</code></dt>
+<dt><code>mcd(a: int, b: int) -&gt; int</code></dt><dd>Máximo común divisor y mínimo común múltiplo.</dd>
+<dt><code>mcm(a: int, b: int) -&gt; int</code></dt>
+<dt><code>es_primo(n: int) -&gt; bool</code></dt>
+<dt><code>hipotenusa(a: any, b: any) -&gt; float</code></dt>
+<dt><code>grados_a_rad(grados: float) -&gt; float</code></dt>
+<dt><code>rad_a_grados(rad: float) -&gt; float</code></dt>
+<dt><code>aleatorio(minimo: int, maximo: int) -&gt; int</code></dt><dd>Azar para juegos y simulaciones. Para claves o tokens usa crypto.random_hex.</dd>
+<dt><code>elegir(lista: any)</code></dt>
+<dt><code>mezclar(lista: any)</code></dt>
+</dl>
+</section>
+<section id="notify">
+<h2>notify</h2>
+<pre class="usar"><code>usar "std/notify"</code></pre>
+<p>Notificaciones nativas de escritorio en Windows, macOS y Linux</p>
+<dl>
+<dt><code>notificar(titulo: text, mensaje: text) -&gt; text</code></dt><dd>Muestra la notificación. Devuelve &quot;OK&quot;, o el motivo si el sistema no la admite.</dd>
+</dl>
+</section>
+<section id="ocr">
+<h2>ocr</h2>
+<pre class="usar"><code>usar "std/ocr"</code></pre>
+<p>Reconocimiento Óptico de Texto (estilo RapidOCR) desde Umbrix (.urx)</p>
+<dl>
+<dt><code>ocr_disponible() -&gt; text</code></dt>
+<dt><code>ocr_leer_imagen(ruta_imagen: text) -&gt; text</code></dt>
+</dl>
+</section>
+<section id="office">
+<h2>office</h2>
+<pre class="usar"><code>usar "std/office"</code></pre>
+<p>Documentos y Hojas de Cálculo estilo LibreOffice en puro Umbrix (.urx)</p>
+<dl>
+<dt><code>doc_crear(titulo: text)</code></dt>
+<dt><code>doc_agregar_seccion(doc: any, subtitulo: text, parrafo: text)</code></dt>
+<dt><code>doc_a_markdown(doc: any) -&gt; text</code></dt>
+<dt><code>doc_a_html(doc: any) -&gt; text</code></dt>
+<dt><code>hoja_crear(nombre: text, columnas: any)</code></dt>
+<dt><code>hoja_agregar_fila(hoja: any, fila: any)</code></dt>
+<dt><code>hoja_sumar_columna(hoja: any, col: text) -&gt; float</code></dt>
+<dt><code>hoja_exportar_csv(hoja: any, ruta: text, proteger: bool = …) -&gt; text</code></dt><dd>Con proteger: verdadero, un dato que empieza como fórmula lleva un apóstrofo delante. Úsalo si otras personas escribieron los datos.</dd>
+</dl>
+</section>
+<section id="pdf">
+<h2>pdf</h2>
+<pre class="usar"><code>usar "std/pdf"</code></pre>
+<p>Utilidades de PDF en puro Umbrix (.urx) vía std/interop.urx
+Inspirado en Stirling-PDF: extrae texto, cuenta páginas y une PDFs (requiere pypdf en Python).</p>
+<dl>
+<dt><code>pdf_info(ruta: text) -&gt; text</code></dt>
+<dt><code>pdf_extraer_texto(ruta: text) -&gt; text</code></dt>
+<dt><code>pdf_unir(rutas: any, salida: text) -&gt; text</code></dt>
+</dl>
+</section>
+<section id="pytorch">
+<h2>pytorch</h2>
+<pre class="usar"><code>usar "std/pytorch"</code></pre>
+<p>Compatibilidad directa con PyTorch / NumPy / GPU desde Umbrix (.urx)</p>
+<dl>
+<dt><code>torch_info() -&gt; text</code></dt>
+<dt><code>torch_matmul_demo() -&gt; text</code></dt>
+<dt><code>torch_entrenar_mlp(epocas: int) -&gt; text</code></dt>
+</dl>
+</section>
+<section id="regex">
+<h2>regex</h2>
+<pre class="usar"><code>usar "std/regex"</code></pre>
+<p>Expresiones regulares: buscar, separar y reemplazar por un patrón</p>
+<p>regex_buscar_todos(&quot;[0-9]+&quot;, &quot;v1 y v20&quot;)                      # [1, 20]
+fijo m = regex_encontrar(&quot;(?&lt;dia&gt;\\d+) de (?&lt;mes&gt;\\w+)&quot;, &quot;el 25 de diciembre&quot;)
+decir m.nombres.mes                                           # diciembre
+regex_reemplazar_con(&quot;\\d+&quot;, \m =&gt; text(int(m.texto) * 2), &quot;3 y 4&quot;)   # 6 y 8</p>
+<p>En un patrón:
+.  cualquier letra menos el salto de línea     \\d \\w \\s  cifra, letra o cifra, espacio
+[a-z]  una de esas; [^a-z]  ninguna de esas    \\D \\W \\S  lo contrario
+a|b  una u otra                                ^ $ \\b  inicio, final y borde de palabra
+* + ? {2} {2,5}  cuántas veces; con ? detrás, las menos posibles
+( )  grupo; (?&lt;nombre&gt; )  con nombre; (?: )  sin guardarlo
+(?i) (?m) (?s) al inicio: sin distinguir mayúsculas, ^ y $ en cada línea, . lo abarca todo</p>
+<p>Una búsqueda nunca se queda pensando, tampoco con patrones de otra persona: tarda según el
+largo del texto. Las acciones que buscan todas las coincidencias dan un error si el patrón las
+obliga a releer el texto demasiadas veces, como &quot;a.*b|a&quot;.</p>
+<dl>
+<dt><code>regex_coincide(patron: text, texto: text) -&gt; bool</code></dt>
+<dt><code>regex_buscar_todos(patron: text, texto: text) -&gt; [text]</code></dt><dd>El texto de cada coincidencia, o el de su primer grupo si el patrón tiene uno.</dd>
+<dt><code>regex_reemplazar(patron: text, reemplazo: text, texto: text) -&gt; text</code></dt><dd>Cambia cada coincidencia por el reemplazo, tal como está escrito.</dd>
+<dt><code>regex_encontrar(patron: text, texto: text, desde: int = …)</code></dt><dd>La primera coincidencia desde esa posición, o nulo: { texto, inicio, fin, grupos: [...], nombres: { ... } } Un grupo que no participó queda en nulo.</dd>
+<dt><code>regex_encontrar_todas(patron: text, texto: text) -&gt; [any]</code></dt><dd>Lo mismo con todas.</dd>
+<dt><code>regex_dividir(patron: text, texto: text) -&gt; [text]</code></dt>
+<dt><code>regex_reemplazar_con(patron: text, cambiar: any, texto: text) -&gt; text</code></dt><dd>La acción recibe cada coincidencia y da el texto que va en su lugar.</dd>
+<dt><code>regex_escapar(texto: text) -&gt; text</code></dt><dd>Convierte un texto cualquiera en un patrón que solo coincide con ese texto.</dd>
+</dl>
+</section>
+<section id="result">
+<h2>result</h2>
+<pre class="usar"><code>usar "std/result"</code></pre>
+<p>Manejo de errores explícito estilo Result&lt;T, E&gt; de Rust en puro .urx</p>
+<dl>
+<dt><code>ok(valor: any)</code></dt>
+<dt><code>err(mensaje: text)</code></dt>
+<dt><code>es_ok(res: any) -&gt; bool</code></dt>
+<dt><code>es_err(res: any) -&gt; bool</code></dt>
+<dt><code>obtener_o(res: any, defecto: any)</code></dt>
+<dt><code>obtener(res: any)</code></dt><dd>El valor, o el error convertido en un fallo que se puede rescatar con ??.</dd>
+<dt><code>map_ok(res: any, transformacion: any)</code></dt>
+</dl>
+</section>
+<section id="router">
+<h2>router</h2>
+<pre class="usar"><code>usar "std/router"</code></pre>
+<p>Enrutador Web extensible escrito 100% en Umbrix (.urx)
+Las rutas pueden llevar parámetros: &quot;/usuarios/:id&quot; llega como req.params.id, y
+&quot;/archivos/*&quot; como req.params[&quot;*&quot;].</p>
+<dl>
+<dt><code>router_nuevo()</code></dt>
+<dt><code>router_get(r: any, ruta: text, handler: any)</code></dt>
+<dt><code>router_post(r: any, ruta: text, handler: any)</code></dt>
+<dt><code>router_put(r: any, ruta: text, handler: any)</code></dt>
+<dt><code>router_patch(r: any, ruta: text, handler: any)</code></dt>
+<dt><code>router_delete(r: any, ruta: text, handler: any)</code></dt>
+<dt><code>router_ws(r: any, ruta: text, acciones: any)</code></dt><dd>Una ruta de WebSocket, con lo que hace al abrir, al recibir un mensaje y al cerrar. Los detalles están en std/ws.</dd>
+<dt><code>router_iniciar(r: any, puerto: int, opciones: map = …)</code></dt><dd>Las opciones son las de web.serve(): { cors, proxy, solo_local }.</dd>
+</dl>
+</section>
+<section id="scrape">
+<h2>scrape</h2>
+<pre class="usar"><code>usar "std/scrape"</code></pre>
+<p>Sacar datos de páginas web: título, enlaces y texto</p>
+<p>fijo pagina = scrape_url(&quot;https://ejemplo.com&quot;)
+decir &quot;{pagina.titulo}: {len(pagina.enlaces)} enlaces&quot;</p>
+<p>Los enlaces y textos vienen de otra persona: escápalos con web.escape() antes de mostrarlos
+en una página tuya.</p>
+<dl>
+<dt><code>scrape_titulo(html: text) -&gt; text</code></dt>
+<dt><code>scrape_enlaces(html: text) -&gt; [text]</code></dt><dd>La dirección de cada &lt;a href&gt;, con comillas de cualquier tipo o sin ellas.</dd>
+<dt><code>scrape_texto_limpio(html: text) -&gt; text</code></dt><dd>El texto que vería una persona, en una sola línea.</dd>
+<dt><code>scrape_url(url: text) -&gt; map</code></dt><dd>Descarga la página. Si no se pudo, &#39;error&#39; dice por qué y lo demás queda vacío.</dd>
+</dl>
+</section>
+<section id="session">
+<h2>session</h2>
+<pre class="usar"><code>usar "std/session"</code></pre>
+<p>Sesiones web guardadas en un archivo y protección CSRF</p>
+<p># Al entrar
+fijo s = session_crear(SESIONES, usuario, &quot;admin&quot;)
+dar con_cookie(redirigir(&quot;/&quot;), &quot;sesion&quot;, s.token)          # con_cookie está en std/web</p>
+<p># En cada petición
+fijo leida = session_leer(SESIONES, req.cookies[&quot;sesion&quot;] ?? &quot;&quot;)
+si !leida.ok =&gt; dar redirigir(&quot;/entrar&quot;)</p>
+<p># En cada formulario que cambia algo, y al recibirlo
+&quot;&lt;form method=\&quot;post\&quot;&gt;{csrf_campo(token)}...&lt;/form&gt;&quot;
+si !csrf_valido(req, token) =&gt; dar web.status(403, &quot;Vuelve a abrir la página e inténtalo de nuevo&quot;)</p>
+<p>El archivo guarda solo la huella de cada token: quien lo lea no puede usar las sesiones.</p>
+<dl>
+<dt><code>fijo SESSION_DURACION_MS</code></dt><dd>Una sesión deja de valer 24 horas después de crearse.</dd>
+<dt><code>session_crear(ruta_db: text, usuario: text, rol: text) -&gt; map</code></dt>
+<dt><code>session_leer(ruta_db: text, token: text) -&gt; map</code></dt><dd>Da { ok, sesion: { token, usuario, rol, creado } } o { ok: falso, error }.</dd>
+<dt><code>session_destruir(ruta_db: text, token: text) -&gt; bool</code></dt>
+<dt><code>session_destruir_todas(ruta_db: text, usuario: text)</code></dt><dd>Cierra la sesión de una persona en todos sus equipos, por ejemplo al cambiar su clave.</dd>
+<dt><code>csrf_nuevo() -&gt; text</code></dt><dd>Un código al azar, para guardarlo donde haga falta. Con sesiones basta csrf_token().</dd>
+<dt><code>csrf_token(token_sesion: text) -&gt; text</code></dt><dd>El código de una sesión. Se calcula a partir de su token, así no hay nada más que guardar, y con él no se puede averiguar el token.</dd>
+<dt><code>csrf_campo(token_sesion: text) -&gt; text</code></dt><dd>El campo oculto que va dentro de cada formulario.</dd>
+<dt><code>csrf_valido(req: any, token_sesion: text) -&gt; bool</code></dt><dd>Si la petición trae el código de su sesión, en el campo _csrf de un formulario o de un JSON, o en la cabecera X-CSRF-Token que agregue el JavaScript de la página.</dd>
+</dl>
+</section>
+<section id="site">
+<h2>site</h2>
+<pre class="usar"><code>usar "std/site"</code></pre>
+<p>Generador de Sitios Web Estáticos escrito 100% en Umbrix (.urx)
+Exporta sitios completos HTML + CSS listos para desplegar en Vercel, Netlify o Cloudflare.</p>
+<dl>
+<dt><code>site_exportar(carpeta_salida: text, nombre_sitio: text, paginas: any)</code></dt>
+</dl>
+</section>
+<section id="sql">
+<h2>sql</h2>
+<pre class="usar"><code>usar "std/sql"</code></pre>
+<p>Base de Datos SQLite real desde Umbrix (.urx), sin instalar nada
+Ejecuta SQL real (CREATE TABLE, INSERT, SELECT, UPDATE, DELETE) y devuelve listas de mapas.</p>
+<p>Usa la copia de SQLite que incluyen Windows 10/11, macOS y casi todos los Linux. Si no la
+encuentra, recurre a Python.</p>
+<p>Nunca pegues datos de usuarios dentro del SQL. Usa las versiones con parámetros:
+sql_exec_params(DB, &quot;INSERT INTO docs (titulo) VALUES (?)&quot;, [titulo])
+sql_query_params(DB, &quot;SELECT * FROM docs WHERE id = ?&quot;, [id])</p>
+<dl>
+<dt><code>sql_exec(archivo_db: text, consulta: text) -&gt; text</code></dt><dd>Ejecuta una o varias sentencias separadas por &#39;;&#39;. Devuelve &quot;OK&quot; o &quot;[Error SQL] detalle&quot;.</dd>
+<dt><code>sql_exec_params(archivo_db: text, consulta: text, params: any) -&gt; text</code></dt><dd>Ejecuta una sentencia sustituyendo cada &#39;?&#39; por el parámetro correspondiente.</dd>
+<dt><code>sql_query_params(archivo_db: text, consulta: text, params: any)</code></dt><dd>Devuelve las filas como mapas. Si la consulta tiene un error, lo lanza: rescátalo con ??.</dd>
+<dt><code>sql_query(archivo_db: text, consulta: text)</code></dt>
+<dt><code>sql_transaccion(archivo_db: text, tarea: any)</code></dt><dd>Todo lo que haga la acción en esa base se guarda junto, o nada si falla: sql_transaccion(DB, \ { sql_query_params(DB, &quot;UPDATE ...&quot;, [a]) sql_query_params(DB, &quot;UPDATE ...&quot;, [b]) }) sql_exec() no falla, solo da el texto del error: compruébalo y usa fallar() para deshacer. Para no escribir SQL mira std/tabla.</dd>
+</dl>
+</section>
+<section id="ssr">
+<h2>ssr</h2>
+<pre class="usar"><code>usar "std/ssr"</code></pre>
+<p>Renderizado Web del Lado del Servidor (estilo PHP / Laravel Blade) en puro .urx</p>
+<dl>
+<dt><code>ssr_si(condicion: bool, html_verdad: text, html_falso: text) -&gt; text</code></dt>
+<dt><code>ssr_repetir(lista: any, render_item: any) -&gt; text</code></dt>
+<dt><code>ssr_escapar_html(s: text) -&gt; text</code></dt>
+<dt><code>ssr_tabla(columnas: any, filas: any) -&gt; text</code></dt>
+</dl>
+</section>
+<section id="tabla">
+<h2>tabla</h2>
+<pre class="usar"><code>usar "std/tabla"</code></pre>
+<p>Guardar y buscar en SQLite sin escribir SQL</p>
+<p>usar &quot;std/tabla&quot;
+fijo bd = base_datos(&quot;tienda.sqlite&quot;)
+fijo clientes = bd.tabla(&quot;clientes&quot;, {
+nombre: &quot;text&quot;,
+correo: &quot;text unico&quot;,
+edad: &quot;int?&quot;,
+saldo: &quot;decimal = 0&quot;,
+activo: &quot;bool = verdadero&quot;
+})</p>
+<p>fijo ana = clientes.crear({ nombre: &quot;Ana&quot;, correo: &quot;ana@ejemplo.com&quot; })
+ana.edad = 30
+clientes.guardar(ana)
+clientes.buscar(ana.id)                          # o nulo si no existe
+clientes.donde(&quot;edad&quot;, &quot;&gt;=&quot;, 18).donde(&quot;nombre&quot;, &quot;contiene&quot;, &quot;an&quot;).orden(&quot;nombre&quot;).limite(10).todos()
+clientes.donde(&quot;activo&quot;, falso).borrar()</p>
+<p>Cada columna se describe con su tipo: text, int, float, bool, decimal (dinero exacto),
+fecha (AAAA-MM-DD) o json (listas y mapas). Después puede llevar:
+?          puede quedar en nulo
+unico      no se puede repetir
+indice     se busca más rápido por ella
+= valor    lo que vale si no se indica: &quot;int = 0&quot;, &quot;bool = falso&quot;, &quot;text = pendiente&quot;
+Todas las tablas tienen además &#39;id&#39;, un número que se asigna solo.</p>
+<p>La tabla se crea si no existe. Si más adelante la descripción tiene columnas nuevas, se
+agregan solas y los datos se conservan. Para cambios más profundos está bd.migrar().</p>
+<p>Los valores siempre viajan aparte de la consulta: lo que escriba una persona nunca se
+interpreta como SQL.</p>
+<dl>
+<dt><code>estructura Base { ruta: text }
+    .tabla(nombre: text, columnas: map, forma: any = …) -&gt; Tabla
+    .transaccion(tarea: any)
+    .consultar(sql: text, valores_sql: [any] = …) -&gt; [any]
+    .ejecutar(sql: text, valores_sql: [any] = …) -&gt; int
+    .tablas() -&gt; [text]
+    .respaldar(destino: text)
+    .migrar(pasos: [any]) -&gt; [text]</code></dt>
+<dt><code>base_datos(ruta: text) -&gt; Base</code></dt><dd>Abre un archivo de SQLite, o lo crea al guardar algo. Usa la copia de SQLite que incluye el sistema operativo.</dd>
+<dt><code>estructura Tabla { base: Base, nombre: text, columnas: map, forma: any }
+    .crear(datos: any)
+    .crear_varios(lista: [any]) -&gt; [any]
+    .guardar(registro: any)
+    .guardar_por(columna: text, datos: any)
+    .buscar(id: int)
+    .actualizar(id: int, cambios: map) -&gt; int
+    .borrar(id: int) -&gt; bool
+    .todos() -&gt; [any]
+    .contar() -&gt; int
+    .consulta() -&gt; Consulta
+    .donde(columna: any, comparacion: any = …, valor: any = …) -&gt; Consulta
+    .donde_alguno(condiciones: [any]) -&gt; Consulta
+    .orden(columna: text, descendente: bool = …) -&gt; Consulta
+    .pagina(numero: int, por_pagina: int = …) -&gt; Consulta
+    .sumar(columna: text)
+    .valores_de(columna: text) -&gt; [any]
+    .contar_por(columna: text) -&gt; [any]</code></dt>
+<dt><code>estructura Consulta { _tabla: Tabla, _filtros: [any], _orden: [text], _limite: int, _saltar: int }
+    .donde(columna: any, comparacion: any = …, valor: any = …) -&gt; Consulta
+    .donde_alguno(condiciones: [any]) -&gt; Consulta
+    .orden(columna: text, descendente: bool = …) -&gt; Consulta
+    .limite(cantidad: int) -&gt; Consulta
+    .saltar(cantidad: int) -&gt; Consulta
+    .pagina(numero: int, por_pagina: int = …) -&gt; Consulta
+    .todos() -&gt; [any]
+    .primero()
+    .existe() -&gt; bool
+    .contar() -&gt; int
+    .sumar(columna: text)
+    .valores_de(columna: text) -&gt; [any]
+    .contar_por(columna: text) -&gt; [any]
+    .actualizar(cambios: map) -&gt; int
+    .borrar() -&gt; int</code></dt><dd>Cada acción da una consulta nueva, así que se puede partir de una para hacer otras.</dd>
+<dt><code>estructura Cambios { base: Base }
+    .existe(tabla: text) -&gt; bool
+    .consultar(sql: text, valores_sql: [any] = …) -&gt; [any]
+    .ejecutar(sql: text, valores_sql: [any] = …) -&gt; int
+    .renombrar_tabla(antes: text, despues: text)
+    .quitar_tabla(tabla: text)
+    .renombrar_columna(tabla: text, antes: text, despues: text)
+    .agregar_columna(tabla: text, columna: text, descripcion: any)
+    .quitar_columna(tabla: text, columna: text)
+    .cambiar_columna(tabla: text, columna: text, descripcion: any, convertir: any = …)</code></dt><dd>Lo que puede hacer un paso de bd.migrar(). Todos los cambios conservan los datos, menos los de lo que se pide quitar.</dd>
+</dl>
+</section>
+<section id="template">
+<h2>template</h2>
+<pre class="usar"><code>usar "std/template"</code></pre>
+<p>Motor de Plantillas {{variable}} (estilo Jinja2) escrito 100% en .urx</p>
+<p>Las plantillas se escriben entre comillas simples triples, o se leen de un archivo:
+plantilla_html(&#39;&#39;&#39;&lt;p&gt;Hola {{nombre}}&lt;/p&gt;&#39;&#39;&#39;, { nombre: &quot;Ana&quot; })</p>
+<dl>
+<dt><code>plantilla_render(plantilla: text, claves: any, valores: any) -&gt; text</code></dt><dd>Cambia cada {{clave}} por su valor, tal cual. Para una página usa plantilla_html().</dd>
+<dt><code>plantilla_datos(plantilla: text, datos: map) -&gt; text</code></dt><dd>Lo mismo desde un mapa: plantilla_datos(&quot;Hola {{nombre}}&quot;, { nombre: &quot;Ana&quot; })</dd>
+<dt><code>plantilla_html(plantilla: text, datos: map) -&gt; text</code></dt><dd>Para HTML: los valores se escapan, así lo que escribió una persona se ve como texto. {{{clave}}} inserta un valor que ya es HTML.</dd>
+</dl>
+</section>
+<section id="tensor">
+<h2>tensor</h2>
+<pre class="usar"><code>usar "std/tensor"</code></pre>
+<p>Álgebra Lineal y Machine Learning puro en Umbrix (.urx)
+Vectores, producto punto, funciones de activación (ReLU, Sigmoid) y descenso de gradiente.</p>
+<dl>
+<dt><code>vec_suma(a: any, b: any) -&gt; [float]</code></dt>
+<dt><code>vec_escala(v: any, k: float) -&gt; [float]</code></dt>
+<dt><code>dot(a: any, b: any) -&gt; float</code></dt>
+<dt><code>relu(x: float) -&gt; float</code></dt>
+<dt><code>sigmoid(x: float) -&gt; float</code></dt>
+<dt><code>mse(predicciones: any, reales: any) -&gt; float</code></dt><dd>Error cuadrático medio: qué tan lejos quedaron las predicciones.</dd>
+<dt><code>entrenar_lineal(xs: any, ys: any, lr: float, epocas: int) -&gt; map</code></dt><dd>Entrena una neurona lineal y = w*x + b usando descenso de gradiente puro en .urx!</dd>
+<dt><code>predecir_lineal(modelo_ml: any, x: float) -&gt; float</code></dt>
+</dl>
+</section>
+<section id="test">
+<h2>test</h2>
+<pre class="usar"><code>usar "std/test"</code></pre>
+<p>Framework oficial de pruebas unitarias escrito 100% en Umbrix (.urx)</p>
+<dl>
+<dt><code>test_igual(nombre: text, actual: any, esperado: any)</code></dt>
+<dt><code>test_verdad(nombre: text, condicion: bool)</code></dt>
+<dt><code>test_contiene(nombre: text, texto: text, sub: text)</code></dt>
+<dt><code>test_falla(nombre: text, accion_mala: any, mensaje: text = …)</code></dt><dd>La acción debe fallar, con un mensaje que contenga ese texto: test_falla(&quot;sin fondos&quot;, \() =&gt; retirar(10, 50), &quot;Saldo insuficiente&quot;)</dd>
+<dt><code>test_resumen()</code></dt><dd>Muestra el resumen. Si algo falló termina el programa con código 1, para que la integración continua también lo dé por fallido. Llámala al final del archivo.</dd>
+</dl>
+</section>
+<section id="text">
+<h2>text</h2>
+<pre class="usar"><code>usar "std/text"</code></pre>
+<p>Utilidades de texto: limpiar, comparar, dar forma y buscar parecidos</p>
+<p>capitalizar_palabras(&quot;MARÍA DE LA PEÑA&quot;)      # María de la Peña
+slugify(&quot;¿Qué es Umbrix?&quot;)                    # que-es-umbrix
+mas_parecido(&quot;Tlca&quot;, [&quot;Talca&quot;, &quot;Curicó&quot;])     # Talca</p>
+<dl>
+<dt><code>es_vacio(s: text) -&gt; bool</code></dt>
+<dt><code>palabras(s: text) -&gt; [text]</code></dt><dd>Separa por espacios, tabulaciones y saltos de línea, sin palabras vacías.</dd>
+<dt><code>lineas(s: text) -&gt; [text]</code></dt><dd>Entiende también los saltos de línea de Windows.</dd>
+<dt><code>repetir(s: text, veces: int) -&gt; text</code></dt>
+<dt><code>envolver(s: text, izq: text, der: text) -&gt; text</code></dt>
+<dt><code>capitalizar(s: text) -&gt; text</code></dt><dd>La primera letra en mayúscula; el resto queda igual.</dd>
+<dt><code>capitalizar_palabras(s: text) -&gt; text</code></dt><dd>Para nombres y títulos: deja en minúscula las palabras cortas como &quot;de&quot;, &quot;la&quot; o &quot;y&quot;.</dd>
+<dt><code>quitar_tildes(s: text) -&gt; text</code></dt><dd>&quot;Camión&quot; -&gt; &quot;Camion&quot;. La ñ es otra letra, no una n con tilde, así que se conserva.</dd>
+<dt><code>slugify(titulo: text) -&gt; text</code></dt><dd>Un texto para direcciones web y nombres de archivo: solo letras sin tilde, números y guiones.</dd>
+<dt><code>ajustar_lineas(s: text, ancho: int = …) -&gt; text</code></dt><dd>Parte los párrafos en líneas de hasta &#39;ancho&#39; letras, sin cortar palabras. Una palabra más larga que la línea sí se corta.</dd>
+<dt><code>recortar_texto(s: text, largo: int, final: text = …) -&gt; text</code></dt><dd>Acorta un texto largo y lo avisa: recortar_texto(&quot;Buenos días a todos&quot;, 12) da &quot;Buenos días…&quot;</dd>
+<dt><code>sangrar(s: text, espacios: int = …) -&gt; text</code></dt><dd>Agrega espacios al inicio de cada línea que no esté vacía.</dd>
+<dt><code>contar_texto(s: text, buscado: text) -&gt; int</code></dt>
+<dt><code>partir_texto(s: text, separador: text) -&gt; [text]</code></dt><dd>Lo que hay antes y después de la primera aparición: partir_texto(&quot;a=b=c&quot;, &quot;=&quot;) da [a, b=c]. Si no aparece, el segundo queda vacío.</dd>
+<dt><code>quitar_prefijo(s: text, prefijo: text) -&gt; text</code></dt>
+<dt><code>quitar_sufijo(s: text, sufijo: text) -&gt; text</code></dt>
+<dt><code>distancia_texto(a: text, b: text) -&gt; int</code></dt><dd>Cuántas letras hay que agregar, quitar o cambiar para pasar de un texto al otro (distancia de Levenshtein).</dd>
+<dt><code>parecido(a: text, b: text) -&gt; float</code></dt><dd>De 0 (nada que ver) a 1 (iguales), sin contar mayúsculas ni tildes.</dd>
+<dt><code>mas_parecido(s: text, opciones_validas: [text], minimo: float = …) -&gt; text?</code></dt><dd>La opción más parecida a lo escrito, o nulo si ninguna alcanza el mínimo.</dd>
+</dl>
+</section>
+<section id="ui">
+<h2>ui</h2>
+<pre class="usar"><code>usar "std/ui"</code></pre>
+<p>Sistema de Diseño Moderno v2 (Sidebar, Temas Oscuro/Claro, Glassmorphism, Tabs)
+Escrito 100% en Umbrix (.urx)</p>
+<dl>
+<dt><code>ui_badge(texto: text) -&gt; text</code></dt>
+<dt><code>ui_btn(etiqueta: text, onclick_js: text) -&gt; text</code></dt>
+<dt><code>ui_btn_ghost(etiqueta: text, onclick_js: text) -&gt; text</code></dt>
+<dt><code>ui_navbar(marca: text, subtitulo: text, derecha: text) -&gt; text</code></dt>
+<dt><code>ui_hero(etiqueta: text, titulo: text, descripcion: text, acciones: text) -&gt; text</code></dt>
+<dt><code>ui_stat(valor: text, etiqueta: text) -&gt; text</code></dt>
+<dt><code>ui_card(titulo: text, cuerpo: text) -&gt; text</code></dt>
+<dt><code>ui_grid(cols: int, contenido: text) -&gt; text</code></dt>
+<dt><code>ui_nav_item(id: text, icono: text, texto: text, activo: bool) -&gt; text</code></dt>
+<dt><code>ui_css_moderno() -&gt; text</code></dt>
+<dt><code>ui_pagina(titulo: text, contenido: text, script_js: text) -&gt; text</code></dt>
+<dt><code>ui_app_layout(titulo: text, sidebar: text, main_html: text, script_js: text) -&gt; text</code></dt>
+</dl>
+</section>
+<section id="upload">
+<h2>upload</h2>
+<pre class="usar"><code>usar "std/upload"</code></pre>
+<p>Validación y Guardado Seguro de Archivos Web en puro Umbrix (.urx)</p>
+<p>Cada archivo se guarda con un nombre al azar: el que traía puede chocar con otro o apuntar a
+otra carpeta. No permitas &quot;html&quot; ni &quot;svg&quot; si después vas a mostrarlos en tu sitio, porque
+pueden llevar código.</p>
+<dl>
+<dt><code>upload_validar(nombre_archivo: text, extensiones_permitidas: any) -&gt; bool</code></dt>
+<dt><code>upload_guardar(carpeta: text, nombre_original: text, contenido: any, extensiones_permitidas: any, maximo_bytes: int = …) -&gt; map</code></dt><dd>El contenido es un texto, o una lista de bytes para imágenes y otros binarios. Da { ok: verdadero, ruta, nombre } o { ok: falso, error }.</dd>
+</dl>
+</section>
+<section id="validate">
+<h2>validate</h2>
+<pre class="usar"><code>usar "std/validate"</code></pre>
+<p>Comprobaciones sueltas de datos. Para revisar un formulario completo y
+obtener los valores ya convertidos usa std/formulario.</p>
+<dl>
+<dt><code>es_email(s: text) -&gt; bool</code></dt><dd>Un correo bien escrito: nombre@dominio.algo. Que exista solo se sabe enviando un mensaje.</dd>
+<dt><code>es_url(s: text) -&gt; bool</code></dt><dd>Una dirección http o https con un servidor escrito correctamente.</dd>
+<dt><code>tiene_minimo(s: text, minimo: int) -&gt; bool</code></dt>
+<dt><code>en_rango(valor: float, min: float, max: float) -&gt; bool</code></dt>
+<dt><code>validar_requeridos(datos: any, campos: any) -&gt; map</code></dt><dd>{ ok, errores }: qué campos faltan o están vacíos.</dd>
+</dl>
+</section>
+<section id="web">
+<h2>web</h2>
+<pre class="usar"><code>usar "std/web"</code></pre>
+<p>Respuestas para un servidor web: JSON, páginas, cookies y archivos</p>
+<p>web.serve(8080, {
+&quot;GET /&quot;: \_req =&gt; pagina_html(&quot;Inicio&quot;, &quot;&lt;h1&gt;Hola&lt;/h1&gt;&quot;),
+&quot;GET /api/datos&quot;: \_req =&gt; ok_json([1, 2, 3]),
+&quot;GET /publico/*&quot;: carpeta_publica(&quot;publico&quot;)
+})</p>
+<dl>
+<dt><code>ok_json(datos: any)</code></dt>
+<dt><code>error_json(mensaje: text)</code></dt>
+<dt><code>pagina_html(titulo: text, contenido: text)</code></dt><dd>El título se escapa; el contenido es HTML. Los datos de personas van con web.escape().</dd>
+<dt><code>con_cabecera(respuesta: any, nombre: text, valor: text)</code></dt><dd>Agrega una cabecera a una respuesta: con_cabecera(web.json(datos), &quot;Cache-Control&quot;, &quot;no-store&quot;)</dd>
+<dt><code>con_codigo(respuesta: any, codigo: int)</code></dt><dd>Cambia el código de una respuesta: con_codigo(error_json(&quot;No existe&quot;), 404)</dd>
+<dt><code>con_cookie(respuesta: any, nombre: text, valor: text, dias: int? = …, segura: bool = …)</code></dt><dd>Agrega una cookie que el JavaScript de la página no puede leer. Se puede llamar varias veces. El valor llega en las siguientes peticiones como req.cookies[nombre]. dias:   cuánto dura; sin ellos, hasta que se cierre el navegador segura: solo viaja por https. Úsala siempre que el sitio esté en internet.</dd>
+<dt><code>sin_cookie(respuesta: any, nombre: text)</code></dt><dd>Hace que el navegador olvide una cookie.</dd>
+<dt><code>redirigir(destino: text)</code></dt><dd>Manda al navegador a otra dirección. Si el destino viene de la petición, pásalo antes por destino_local(): si no, un enlace tuyo podría llevar a un sitio ajeno.</dd>
+<dt><code>destino_local(destino: text, respaldo: text = …) -&gt; text</code></dt><dd>El destino si es una página de este mismo sitio, o el respaldo si no lo es.</dd>
+<dt><code>ruta_segura(carpeta: text, ruta: text) -&gt; text?</code></dt><dd>Une una carpeta con una ruta que escribió otra persona, o da nulo si esa ruta intenta salir de la carpeta (&quot;../clave.txt&quot;, &quot;/etc/passwd&quot;) o apunta a algo oculto (&quot;.env&quot;).</dd>
+<dt><code>carpeta_publica(carpeta: text)</code></dt><dd>La acción para una ruta terminada en /*, que entrega los archivos de una carpeta y nada de afuera: router_get(rutas, &quot;/publico/*&quot;, carpeta_publica(&quot;publico&quot;))</dd>
+</dl>
+</section>
+<section id="ws">
+<h2>ws</h2>
+<pre class="usar"><code>usar "std/ws"</code></pre>
+<p>WebSockets: el servidor y las páginas abiertas se escriben cuando quieran</p>
+<p>Una ruta &quot;WS /...&quot; de web.serve() o router_ws() recibe conexiones en vez de peticiones:</p>
+<p>usar &quot;std/ws&quot;
+dato sala = Sala {}
+web.serve(8080, {
+&quot;GET /&quot;: \_req =&gt; web.file(&quot;chat.html&quot;),
+&quot;WS /chat&quot;: {
+abrir: \c { sala.entrar(c) },
+mensaje: \c, texto { sala.difundir(texto) },
+cerrar: \c { sala.salir(c) }
+}
+})</p>
+<p>y la página se conecta con: new WebSocket(&quot;ws://&quot; + location.host + &quot;/chat&quot;)</p>
+<p>- &#39;c&#39; es la conexión: trae id, ip, path, params, query, headers y cookies como cualquier
+petición, y c.datos, un mapa vacío para guardar lo que haga falta (el nombre, por ejemplo).
+- Si &#39;abrir&#39; da falso o una respuesta como web.status(401), la conexión se rechaza. Es el
+lugar para comprobar la sesión: session_leer(DB, c.cookies[&quot;sesion&quot;] ?? &quot;&quot;).
+- Los mensajes son textos de hasta 1 MB. Los binarios llegan como una lista de bytes.
+- Otras páginas web no pueden conectarse salvo que web.serve() lo permita con &#39;cors&#39;.
+- Las acciones se ejecutan de una en una, junto con las demás peticiones.</p>
+<dl>
+<dt><code>ws_enviar(conexion: any, mensaje: any) -&gt; bool</code></dt><dd>Envía un texto, o cualquier otro valor convertido a JSON. No espera a que llegue; da falso si la conexión ya está cerrada.</dd>
+<dt><code>ws_cerrar(conexion: any, motivo: text = …, codigo: int = …)</code></dt><dd>Se despide después de enviar lo pendiente. Los códigos propios van de 3000 a 4999.</dd>
+<dt><code>estructura Sala { conexiones: map }
+    .entrar(conexion: any)
+    .salir(conexion: any)
+    .difundir(mensaje: any, excepto: any = …) -&gt; int
+    .lista()
+    .cuantas() -&gt; int</code></dt><dd>Un grupo de conexiones que reciben lo mismo.</dd>
+</dl>
+</section>
+<section id="zip">
+<h2>zip</h2>
+<pre class="usar"><code>usar "std/zip"</code></pre>
+<p>Compresión y lectura real de archivos .zip desde Umbrix (.urx)</p>
+<dl>
+<dt><code>zip_listar(ruta_zip: text)</code></dt>
+<dt><code>zip_crear(archivos: any, salida_zip: text) -&gt; text</code></dt>
+<dt><code>zip_extraer(ruta_zip: text, destino: text) -&gt; text</code></dt>
+</dl>
+</section>
+</main>
+<script>
+const buscar = document.getElementById("buscar");
+const limpio = (s) => s.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+const modulos = [...document.querySelectorAll("section")].map((s) => ({
+  s, enlace: document.querySelector(`nav a[href="#${s.id}"]`), texto: limpio(s.textContent),
+}));
+buscar.addEventListener("input", () => {
+  const palabras = limpio(buscar.value).split(/\s+/).filter(Boolean);
+  let vistos = 0;
+  for (const m of modulos) {
+    const si = palabras.every((p) => m.texto.includes(p));
+    m.s.hidden = m.enlace.parentElement.hidden = !si;
+    vistos += si;
+  }
+  document.getElementById("nada").hidden = vistos > 0;
+});
+</script>
 </body>
 </html>

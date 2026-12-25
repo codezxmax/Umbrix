@@ -1,0 +1,347 @@
+###
+  std/config.urx — Lee archivos de configuración: TOML, INI, .env y JSON
+
+    usar "std/config"
+    fijo config = config_abrir("app.toml", { puerto: 8080, base: { ruta: "datos.sqlite" } })
+    decir config.base.ruta
+
+  Lo que falta en el archivo se toma de los valores por defecto, también dentro de las
+  secciones. Si el archivo no existe se usan todos; si está mal escrito, el error dice en
+  qué línea.
+###
+
+usar "std/text"
+
+# El formato lo decide la extensión: .toml, .ini, .cfg, .env o .json.
+accion config_abrir(ruta: text, defecto: map = {}) -> map {
+    si !fs.exists(ruta) => dar config_combinar({}, defecto)
+    fijo contenido = fs.read(ruta)
+    fijo tipo = si path.ext(ruta) == "" { quitar_prefijo(path.name(ruta), ".") } sino { lower(path.ext(ruta)) }
+    fijo intento = intentar(\() => segun tipo {
+        "toml" => toml_leer(contenido)
+        "ini" | "cfg" | "conf" => ini_leer(contenido)
+        "env" => env_leer(contenido)
+        "json" => json.parse(contenido)
+        _ => fallar("No se reconoce el formato: usa .toml, .ini, .env o .json")
+    })
+    si !intento.ok => fallar("{ruta}: {intento.error}")
+    si type_of(intento.valor) != "map" => fallar("{ruta}: se esperaba un mapa de opciones")
+    dar config_combinar(defecto, intento.valor)
+}
+
+# Un mapa nuevo con todo lo de 'base', cambiado por lo que diga 'encima'.
+accion config_combinar(base: map, encima: map) -> map {
+    fijo todo = { ...base }
+    bucle clave, valor en encima {
+        fijo ambos = type_of(valor) == "map" && contains(base, clave) && type_of(base[clave]) == "map"
+        todo[clave] = si ambos { config_combinar(base[clave], valor) } sino { valor }
+    }
+    dar todo
+}
+
+# ---------- INI y .env ----------
+
+# Las secciones son mapas y todos los valores quedan como texto. Lo que va antes de la
+# primera sección queda en el primer nivel.
+accion ini_leer(contenido: text) -> map {
+    fijo todo = {}
+    dato seccion = todo
+    bucle i, escrita en lineas(contenido) {
+        fijo linea = trim(escrita)
+        si linea == "" || starts_with(linea, "#") || starts_with(linea, ";") => seguir
+        si starts_with(linea, "[") {
+            si !ends_with(linea, "]") => fallar("línea {i + 1}: falta ']'")
+            fijo nombre = trim(cortar(linea, 1, -1))
+            si !contains(todo, nombre) || type_of(todo[nombre]) != "map" { todo[nombre] = {} }
+            seccion = todo[nombre]
+            seguir
+        }
+        # Gana el separador que aparece primero: "hora: 10=20" y "url = http://x".
+        fijo igual = posicion(linea, "=")
+        fijo puntos = posicion(linea, ":")
+        fijo corte = si igual < 0 || (puntos >= 0 && puntos < igual) { puntos } sino { igual }
+        si corte < 1 => fallar("línea {i + 1}: se esperaba 'nombre = valor'")
+        seccion[trim(cortar(linea, 0, corte))] = _sin_comillas(trim(cortar(linea, corte + 1)))
+    }
+    dar todo
+}
+
+# NOMBRE=valor en cada línea, con 'export' opcional.
+accion env_leer(contenido: text) -> map {
+    fijo todo = {}
+    bucle i, escrita en lineas(contenido) {
+        fijo linea = quitar_prefijo(trim(escrita), "export ")
+        si linea == "" || starts_with(linea, "#") => seguir
+        fijo [nombre, escrito] = partir_texto(linea, "=")
+        si trim(nombre) == "" || !contains(linea, "=") => fallar("línea {i + 1}: se esperaba NOMBRE=valor")
+        fijo valor = trim(escrito)
+        # Sin comillas, un # precedido de espacio empieza un comentario.
+        fijo entre_comillas = starts_with(valor, "\"") || starts_with(valor, "'")
+        todo[trim(nombre)] = _sin_comillas(si entre_comillas { valor } sino { trim(partir_texto(valor, " #")[0]) })
+    }
+    dar todo
+}
+
+accion _sin_comillas(valor: text) -> text {
+    bucle c en ["\"", "'"] {
+        si len(valor) >= 2 && starts_with(valor, c) && ends_with(valor, c) => dar cortar(valor, 1, -1)
+    }
+    dar valor
+}
+
+# ---------- TOML ----------
+
+# Todo TOML 1.0. Las fechas y horas quedan como texto, listas para time.parse().
+accion toml_leer(contenido: text) -> map {
+    fijo l = _Lector { letras: split(replace(contenido, "\r\n", "\n"), "") }
+    fijo raiz = {}
+    dato tabla_actual = raiz
+    # Las tablas ya escritas con [nombre], que no se pueden repetir.
+    fijo escritas = {}
+    bucle mientras l.saltar_vacio() {
+        si l.toma("[") {
+            fijo de_lista = l.toma("[")
+            fijo ruta = l.clave()
+            l.exigir("]")
+            si de_lista { l.exigir("]") }
+            fijo nombre = join(ruta, "\n")
+            si !de_lista && contains(escritas, nombre) => l.error("la tabla [{join(ruta, ".")}] está repetida")
+            # Los elementos de una lista de tablas empiezan de nuevo.
+            si de_lista {
+                bucle otra en claves(escritas) {
+                    si starts_with(otra, nombre + "\n") { quitar(escritas, otra) }
+                }
+            } sino {
+                escritas[nombre] = verdadero
+            }
+            tabla_actual = l.abrir_tabla(raiz, ruta, de_lista)
+        } sino {
+            l.par(tabla_actual)
+        }
+        l.fin_de_linea()
+    }
+    dar raiz
+}
+
+estructura _Lector {
+    letras: [text]
+    i: int = 0
+
+    accion ver(self, salto: int = 0) -> text => self.letras[self.i + salto] ?? ""
+
+    accion error(self, motivo: text) => fallar("línea {self.linea()}: {motivo}")
+
+    accion linea(self) -> int => len(filter(cortar(self.letras, 0, self.i), \c => c == "\n")) + 1
+
+    # Avanza si lo que sigue es eso.
+    accion toma(self, buscado: text) -> bool {
+        bucle j, c en buscado {
+            si self.ver(j) != c => dar falso
+        }
+        self.i += len(buscado)
+        dar verdadero
+    }
+
+    accion exigir(self, esperado: text) {
+        self.espacios()
+        si !self.toma(esperado) => self.error("se esperaba '{esperado}'")
+    }
+
+    accion espacios(self) {
+        bucle mientras self.ver() == " " || self.ver() == "\t" { self.i += 1 }
+    }
+
+    accion comentario(self) {
+        si self.ver() == "#" {
+            bucle mientras self.ver() != "" && self.ver() != "\n" { self.i += 1 }
+        }
+    }
+
+    # Pasa espacios, líneas vacías y comentarios. Da si queda algo por leer.
+    accion saltar_vacio(self) -> bool {
+        bucle mientras contains([" ", "\t", "\n", "#"], self.ver()) {
+            si self.ver() == "#" { self.comentario() } sino { self.i += 1 }
+        }
+        dar self.i < len(self.letras)
+    }
+
+    accion fin_de_linea(self) {
+        self.espacios()
+        self.comentario()
+        si self.ver() != "" && self.ver() != "\n" => self.error("sobra '{self.ver()}'")
+    }
+
+    # Los nombres de una clave: a.b."c d" son tres.
+    accion clave(self) -> [text] {
+        fijo nombres = []
+        bucle mientras verdadero {
+            self.espacios()
+            si self.ver() == "\"" || self.ver() == "'" {
+                push(nombres, self.texto())
+            } sino {
+                dato nombre = ""
+                bucle mientras _es_de_clave(self.ver()) {
+                    nombre = nombre + self.ver()
+                    self.i += 1
+                }
+                si nombre == "" => self.error("se esperaba un nombre")
+                push(nombres, nombre)
+            }
+            self.espacios()
+            si !self.toma(".") => parar
+        }
+        dar nombres
+    }
+
+    # Baja por los nombres, creando las tablas que falten.
+    accion bajar(self, desde: map, ruta: [text]) -> map {
+        dato lugar = desde
+        bucle nombre en ruta {
+            si !contains(lugar, nombre) { lugar[nombre] = {} }
+            fijo sigue = lugar[nombre]
+            # Dentro de una lista de tablas se trabaja con la última.
+            lugar = si type_of(sigue) == "list" && len(sigue) > 0 { sigue[len(sigue) - 1] } sino { sigue }
+            si type_of(lugar) != "map" => self.error("'{nombre}' ya tiene un valor y no es una tabla")
+        }
+        dar lugar
+    }
+
+    accion abrir_tabla(self, raiz: map, ruta: [text], de_lista: bool) -> map {
+        si !de_lista => dar self.bajar(raiz, ruta)
+        fijo lugar = self.bajar(raiz, cortar(ruta, 0, -1))
+        fijo nombre = ruta[len(ruta) - 1]
+        si !contains(lugar, nombre) { lugar[nombre] = [] }
+        si type_of(lugar[nombre]) != "list" => self.error("'{nombre}' ya existe y no es una lista de tablas")
+        fijo nueva = {}
+        push(lugar[nombre], nueva)
+        dar nueva
+    }
+
+    # nombre = valor
+    accion par(self, destino: map) {
+        fijo ruta = self.clave()
+        self.exigir("=")
+        self.espacios()
+        fijo lugar = self.bajar(destino, cortar(ruta, 0, -1))
+        fijo nombre = ruta[len(ruta) - 1]
+        si contains(lugar, nombre) => self.error("'{nombre}' está repetido")
+        lugar[nombre] = self.valor()
+    }
+
+    accion valor(self) => segun self.ver() {
+        "\"" | "'" => self.texto()
+        "[" => self.lista()
+        "\{" => self.tabla_en_linea()
+        _ => self.suelto()
+    }
+
+    accion lista(self) -> [any] {
+        self.exigir("[")
+        fijo todos = []
+        bucle mientras verdadero {
+            si !self.saltar_vacio() => self.error("falta ']' para cerrar la lista")
+            si self.toma("]") => parar
+            push(todos, self.valor())
+            self.saltar_vacio()
+            si !self.toma(",") {
+                self.exigir("]")
+                parar
+            }
+        }
+        dar todos
+    }
+
+    accion tabla_en_linea(self) -> map {
+        self.exigir("\{")
+        fijo dentro = {}
+        self.espacios()
+        si self.toma("\}") => dar dentro
+        bucle mientras verdadero {
+            self.par(dentro)
+            self.espacios()
+            si !self.toma(",") {
+                self.exigir("\}")
+                parar
+            }
+        }
+        dar dentro
+    }
+
+    accion texto(self) -> text {
+        fijo comilla = self.ver()
+        fijo largo = self.toma(repetir(comilla, 3))
+        si largo { self.toma("\n") } sino { self.i += 1 }
+        fijo cierre = si largo { repetir(comilla, 3) } sino { comilla }
+        fijo partes = []
+        bucle mientras !self.toma(cierre) {
+            fijo c = self.ver()
+            si c == "" || (c == "\n" && !largo) => self.error("falta cerrar las comillas")
+            self.i += 1
+            push(partes, si c == "\\" && comilla == "\"" { self.escape(largo) } sino { c })
+        }
+        # """hola"""" termina con una comilla que es parte del texto.
+        bucle mientras largo && self.toma(comilla) { push(partes, comilla) }
+        dar join(partes, "")
+    }
+
+    accion escape(self, largo: bool) -> text {
+        fijo c = self.ver()
+        self.i += 1
+        si c == "u" || c == "U" {
+            fijo cifras = join(cortar(self.letras, self.i, self.i + si c == "u" { 4 } sino { 8 }), "")
+            self.i += len(cifras)
+            fijo codigo_letra = _hexadecimal(cifras) ?? self.error("código '\\{c}{cifras}' inválido")
+            dar caracter(codigo_letra) ?? self.error("código '\\{c}{cifras}' inválido")
+        }
+        fijo comunes = { n: "\n", t: "\t", r: "\r", b: caracter(8), f: caracter(12), "\"": "\"", "\\": "\\" }
+        si contains(comunes, c) => dar comunes[c]
+        # Una barra al final de la línea une con lo que siga, sin los espacios.
+        si largo && contains([" ", "\t", "\n"], c) {
+            bucle mientras contains([" ", "\t", "\n"], self.ver()) && self.ver() != "" { self.i += 1 }
+            dar ""
+        }
+        dar self.error("escape '\\{c}' desconocido")
+    }
+
+    # Números, verdadero o falso, y fechas.
+    accion suelto(self) {
+        dato s = ""
+        bucle mientras !contains(["", " ", "\t", "\n", ",", "]", "\}", "#"], self.ver()) {
+            s = s + self.ver()
+            self.i += 1
+        }
+        # Una fecha puede separar la hora con un espacio: 2026-12-25 10:00:00
+        si self.ver() == " " && regex.is_match("^\\d\\d\\d\\d-\\d\\d-\\d\\d$", s) && regex.is_match("^\\d\\d:$", join(cortar(self.letras, self.i + 1, self.i + 4), "")) {
+            self.i += 1
+            dar s + " " + self.suelto()
+        }
+        si s == "true" || s == "false" => dar s == "true"
+        si regex.is_match("^\\d\\d\\d\\d-\\d\\d-\\d\\d", s) || regex.is_match("^\\d\\d:\\d\\d", s) => dar s
+        fijo limpio = replace(s, "_", "")
+        bucle marca, base en { "0x": 16, "0o": 8, "0b": 2 } {
+            si starts_with(limpio, marca) => dar _en_base(cortar(limpio, 2), base) ?? self.error("número '{s}' inválido")
+        }
+        fijo es_numero = regex.is_match("^[+-]?[0-9]+$", limpio)
+        si es_numero => dar int(limpio) ?? self.error("el número {s} es demasiado grande")
+        si regex.is_match("^[+-]?[0-9]+[.eE][0-9.eE+-]*$", limpio) || regex.is_match("^[+-]?inf$", limpio) || regex.is_match("^[+-]?nan$", limpio) {
+            dar float(limpio) ?? self.error("número '{s}' inválido")
+        }
+        dar self.error(si s == "" { "falta un valor" } sino { "no se entiende '{s}'. ¿Faltan comillas?" })
+    }
+}
+
+accion _es_de_clave(c: text) -> bool =>
+    (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c == "_" || c == "-"
+
+accion _hexadecimal(cifras: text) -> int => _en_base(cifras, 16)
+
+accion _en_base(cifras: text, base: int) -> int {
+    si cifras == "" => fallar("sin cifras")
+    dato total = 0
+    bucle c en lower(cifras) {
+        fijo valor = posicion("0123456789abcdef", c)
+        si valor < 0 || valor >= base => fallar("cifra inválida")
+        total = total * base + valor
+    }
+    dar total
+}

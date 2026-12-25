@@ -1,47 +1,85 @@
 ###
   std/auth.urx — Registro e inicio de sesión de usuarios en Umbrix (.urx)
   Las claves se guardan con PBKDF2-SHA256 y sal aleatoria: del archivo no se pueden recuperar.
+  Tras varios intentos fallidos seguidos, auth_login() deja de comprobar claves por un rato.
 ###
 
-use "std/db"
+usar "std/db"
+usar "std/limite"
 
 # Hash con sal para guardar una clave. Compruébalo con auth_verificar.
-act auth_hash(clave: text) -> text => crypto.hash_password(clave)
+accion auth_hash(clave: text) -> text => crypto.hash_password(clave)
 
 # Formato de Umbrix 1.1.0 y anteriores, que era reversible. Solo sirve para reconocer
 # cuentas antiguas y convertirlas al formato seguro.
-act __auth_hash_antiguo(clave: text) -> text => "ux$" + text(len(clave)) + "$" + reverse(clave)
+accion _hash_antiguo(clave: text) -> text => "ux$" + text(len(clave)) + "$" + reverse(clave)
 
-act auth_verificar(clave: text, hash: text) -> bool {
-    when starts_with(hash, "ux$") => give hash == __auth_hash_antiguo(clave)
-    give crypto.verify_password(clave, hash)
+accion auth_verificar(clave: text, hash: text) -> bool {
+    si starts_with(hash, "ux$") => dar crypto.sha256(hash) == crypto.sha256(_hash_antiguo(clave))
+    dar crypto.verify_password(clave, hash)
 }
 
-act auth_registrar(ruta_db: text, usuario: text, clave: text) {
-    def db = db_abrir(ruta_db)
-    def existentes = filter(db.registros, \u => u.usuario == usuario)
-    when len(existentes) > 0 => give { ok: false, error: "El usuario ya existe" }
-    db_insertar(db, {
-        usuario: usuario,
-        hash: auth_hash(clave),
-        creado: time.now()
+# Da { ok: verdadero, usuario } o { ok: falso, error }.
+accion auth_registrar(ruta_db: text, usuario: text, clave: text) -> map {
+    si trim(usuario) == "" => dar { ok: falso, error: "Escribe un nombre de usuario" }
+    si clave == "" => dar { ok: falso, error: "Escribe una clave" }
+    # Antes de abrir la base: tarda, y mientras tanto nadie más podría cambiarla.
+    fijo cuenta = { usuario: usuario, hash: auth_hash(clave), creado: time.now() }
+    dar db_cambiar(ruta_db, \db {
+        si len(filter(db.registros, \u => u.usuario == usuario)) > 0 => dar { ok: falso, error: "El usuario ya existe" }
+        push(db.registros, cuenta)
+        dar { ok: verdadero, usuario: usuario }
     })
-    give { ok: true, usuario: usuario }
 }
 
-act auth_login(ruta_db: text, usuario: text, clave: text) {
-    def db = db_abrir(ruta_db)
-    def encontrados = filter(db.registros, \u => u.usuario == usuario)
-    when len(encontrados) == 0 {
-        # Mismo trabajo que con un usuario real, para no revelar cuáles existen.
-        auth_hash(clave)
-        give { ok: false, error: "Credenciales inválidas" }
+fijo _INTENTOS = 5
+fijo _CASTIGO_MS = 15 * 60000
+
+# Claves equivocadas por cuenta y dirección. Sin la dirección, cualquiera podría dejar
+# afuera a otra persona fallando a propósito con su usuario.
+fijo _fallos = limite(_INTENTOS, _CASTIGO_MS)
+# Y por dirección, para quien prueba una clave común con muchas cuentas.
+fijo _fallos_ip = limite(_INTENTOS * 10, _CASTIGO_MS)
+
+# Si la dirección distingue a una persona de otra. La de este mismo equipo es también la de
+# todos los que llegan por un proxy: contarla dejaría afuera a todos por culpa de uno.
+accion _es_de_alguien(ip: text) -> bool => ip != "" && ip != "::1" && !starts_with(ip, "127.")
+
+# Comprueba la clave. En un servidor pasa la dirección de quien pregunta, y si hay un proxy
+# delante inicia el servidor con { proxy: verdadero } para que sea la de esa persona:
+#   auth_login(DB, usuario, clave, req.ip)
+# Tras 5 fallos en 15 minutos da también 'espera_ms', lo que falta para volver a intentar.
+accion auth_login(ruta_db: text, usuario: text, clave: text, ip: text = "") -> map {
+    # Una huella ocupa siempre lo mismo, aunque el usuario mida varios megas.
+    fijo cuenta_ip = crypto.sha256("{ip}\n{usuario}\n{ruta_db}")
+    fijo espera = int(math.max(_fallos.espera(cuenta_ip), si _es_de_alguien(ip) { _fallos_ip.espera(ip) } sino { 0 }))
+    si espera > 0 {
+        dar { ok: falso, error: "Demasiados intentos. Espera {limite_texto(espera)}.", espera_ms: espera }
     }
-    def cuenta = encontrados[0]
-    when !auth_verificar(clave, cuenta.hash) => give { ok: false, error: "Credenciales inválidas" }
-    when starts_with(cuenta.hash, "ux$") {
-        cuenta.hash = auth_hash(clave)
-        db_guardar(db)
+
+    fijo cuenta = _cuenta(db_abrir(ruta_db), usuario)
+    # Mismo trabajo que con un usuario real, para no revelar cuáles existen.
+    fijo valida = si cuenta == nulo { auth_hash(clave) == "" } sino { auth_verificar(clave, cuenta.hash) }
+    si !valida {
+        _fallos.anotar(cuenta_ip)
+        si _es_de_alguien(ip) { _fallos_ip.anotar(ip) }
+        dar { ok: falso, error: "Credenciales inválidas" }
     }
-    give { ok: true, usuario: usuario, token: "ux_tok_" + crypto.random_hex(32) }
+    _fallos.olvidar(cuenta_ip)
+    si starts_with(cuenta.hash, "ux$") { auth_cambiar_clave(ruta_db, usuario, clave) }
+    dar { ok: verdadero, usuario: usuario, token: "ux_tok_" + crypto.random_hex(32) }
 }
+
+# Reemplaza la clave de una cuenta. Pide antes la actual, o usa un enlace de un solo uso.
+accion auth_cambiar_clave(ruta_db: text, usuario: text, clave_nueva: text) -> map {
+    si clave_nueva == "" => dar { ok: falso, error: "Escribe una clave" }
+    fijo hash = auth_hash(clave_nueva)
+    dar db_cambiar(ruta_db, \db {
+        fijo cuenta = _cuenta(db, usuario)
+        si cuenta == nulo => dar { ok: falso, error: "El usuario no existe" }
+        cuenta.hash = hash
+        dar { ok: verdadero, usuario: usuario }
+    })
+}
+
+accion _cuenta(db: any, usuario: text) => filter(db.registros, \u => u.usuario == usuario)[0] ?? nulo

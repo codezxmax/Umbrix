@@ -7,12 +7,12 @@ usar "std/interop"
 accion img_info(ruta: text) -> text {
     fijo p = py_valor(ruta)
     fijo script = "from PIL import Image; import json; im = Image.open(" + p + "); print(str(im.width) + 'x' + str(im.height) + ' ' + str(im.format))"
-    dar py_run(script)
+    dar py_aislado(script)
 }
 
 accion img_redimensionar(entrada: text, salida: text, ancho: int, alto: int) -> text {
     fijo e = py_valor(entrada)
     fijo s = py_valor(salida)
     fijo script = "from PIL import Image; import json; im = Image.open(" + e + ").resize((" + text(ancho) + "," + text(alto) + ")); im.save(" + s + "); print('OK')"
-    dar py_run(script)
+    dar py_aislado(script)
 }

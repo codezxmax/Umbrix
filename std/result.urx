@@ -2,18 +2,24 @@
   std/result.urx — Manejo de errores explícito estilo Result<T, E> de Rust en puro .urx
 ###
 
-act ok(valor) => { ok: true, valor: valor, error: "" }
-act err(mensaje: text) => { ok: false, valor: 0, error: mensaje }
+accion ok(valor: any) => { ok: verdadero, valor: valor, error: "" }
+accion err(mensaje: text) => { ok: falso, valor: 0, error: mensaje }
 
-act es_ok(res) -> bool => res.ok == true
-act es_err(res) -> bool => res.ok == false
+accion es_ok(res: any) -> bool => res.ok == verdadero
+accion es_err(res: any) -> bool => res.ok == falso
 
-act obtener_o(res, defecto) {
-    when res.ok => give res.valor
-    give defecto
+accion obtener_o(res: any, defecto: any) {
+    si res.ok => dar res.valor
+    dar defecto
 }
 
-act map_ok(res, transformacion) {
-    when res.ok => give ok(transformacion(res.valor))
-    give res
+# El valor, o el error convertido en un fallo que se puede rescatar con ??.
+accion obtener(res: any) {
+    si res.ok => dar res.valor
+    dar fallar(res.error)
+}
+
+accion map_ok(res: any, transformacion: any) {
+    si res.ok => dar ok(transformacion(res.valor))
+    dar res
 }

@@ -1,0 +1,156 @@
+[
+ {
+  "titulo": "Tu primer programa",
+  "texto": [
+   "`decir` muestra algo en pantalla. Los textos van entre comillas dobles.",
+   "Haz que el programa salude a Umbrix con dos signos de exclamación."
+  ],
+  "inicio": "decir \"Hola\"",
+  "solucion": "decir \"Hola, Umbrix!!\"",
+  "espera": "Hola, Umbrix!!",
+  "pista": "Escribe el texto completo dentro de las comillas, tal como debe verse."
+ },
+ {
+  "titulo": "Guardar datos",
+  "texto": [
+   "`fijo` guarda un dato que no cambia y `dato` uno que sí. Dentro de un texto, `{nombre}` muestra su valor.",
+   "Ana cumple años: súmale 1 a su edad antes de mostrarla."
+  ],
+  "inicio": "fijo nombre = \"Ana\"\ndato edad = 29\n\ndecir \"{nombre} tiene {edad} años\"",
+  "solucion": "fijo nombre = \"Ana\"\ndato edad = 29\nedad += 1\ndecir \"{nombre} tiene {edad} años\"",
+  "espera": "Ana tiene 30 años",
+  "pista": "`edad += 1` le suma uno. ¿En qué línea tiene que ir?"
+ },
+ {
+  "titulo": "Hacer cuentas",
+  "texto": [
+   "Se opera con `+`, `-`, `*` y `/`. Al mostrar un número, `{x:miles}` separa los miles.",
+   "Un café cuesta 2990. Calcula cuánto valen 4 y guarda el resultado en `total`."
+  ],
+  "inicio": "fijo precio = 2990\nfijo cantidad = 4\nfijo total = 0\ndecir \"Total: ${total:miles}\"",
+  "solucion": "fijo precio = 2990\nfijo cantidad = 4\nfijo total = precio * cantidad\ndecir \"Total: ${total:miles}\"",
+  "espera": "Total: $11.960",
+  "pista": "Cambia el 0 por una multiplicación entre `precio` y `cantidad`."
+ },
+ {
+  "titulo": "Decidir",
+  "texto": [
+   "`si` ejecuta un bloque solo cuando se cumple la condición, y `sino` en el otro caso.",
+   "Hay que decir `Puede entrar` desde los 18 años. Ahora mismo alguien de 18 se queda fuera."
+  ],
+  "inicio": "fijo edad = 18\nsi edad > 18 {\n    decir \"Puede entrar\"\n} sino {\n    decir \"Aún no puede entrar\"\n}",
+  "solucion": "fijo edad = 18\nsi edad >= 18 {\n    decir \"Puede entrar\"\n} sino {\n    decir \"Aún no puede entrar\"\n}",
+  "espera": "Puede entrar",
+  "pista": "`>` significa mayor que. Existe otro signo para mayor o igual."
+ },
+ {
+  "titulo": "Repetir",
+  "texto": [
+   "`bucle i en 1..=3` repite el bloque con `i` valiendo 1, 2 y 3.",
+   "Muestra la tabla del 7, desde 7 x 1 hasta 7 x 5."
+  ],
+  "inicio": "bucle i en 1..=3 {\n    decir \"7 x {i} = {7 * i}\"\n}",
+  "solucion": "bucle i en 1..=5 {\n    decir \"7 x {i} = {7 * i}\"\n}",
+  "espera": "7 x 1 = 7\n7 x 2 = 14\n7 x 3 = 21\n7 x 4 = 28\n7 x 5 = 35",
+  "pista": "Solo hay que cambiar hasta dónde llega el rango."
+ },
+ {
+  "titulo": "Listas",
+  "texto": [
+   "Una lista guarda varios datos en orden: `[\"pan\", \"café\"]`. `push(lista, x)` agrega uno al final y `len(lista)` cuenta cuántos hay.",
+   "Agrega `azúcar` a la lista, sin tocar las líneas que ya están."
+  ],
+  "inicio": "fijo compras = [\"pan\", \"café\"]\n\nbucle c en compras { decir \"- {c}\" }\ndecir \"Son {len(compras)}\"",
+  "solucion": "fijo compras = [\"pan\", \"café\"]\npush(compras, \"azúcar\")\nbucle c en compras { decir \"- {c}\" }\ndecir \"Son {len(compras)}\"",
+  "espera": "- pan\n- café\n- azúcar\nSon 3",
+  "pista": "La línea vacía es el lugar para `push(compras, ...)`."
+ },
+ {
+  "titulo": "Crear acciones",
+  "texto": [
+   "Una acción es un trozo de programa con nombre. Recibe datos y con `dar` devuelve un resultado.",
+   "Completa `precio_final`: debe dar el precio con el descuento, en porcentaje, ya restado."
+  ],
+  "inicio": "accion precio_final(precio: int, descuento: int) -> int {\n    dar precio\n}\n\ndecir precio_final(1000, 10)\ndecir precio_final(5000, 50)",
+  "solucion": "accion precio_final(precio: int, descuento: int) -> int {\n    dar precio - precio * descuento / 100\n}\n\ndecir precio_final(1000, 10)\ndecir precio_final(5000, 50)",
+  "espera": "900\n2500",
+  "pista": "El descuento es `precio * descuento / 100`. Réstaselo al precio."
+ },
+ {
+  "titulo": "Mapas",
+  "texto": [
+   "Un mapa guarda datos con nombre: `{ pan: 1200 }`. Se leen con `precios[\"pan\"]`, y `??` da un respaldo si la clave no existe.",
+   "Haz que el té, que no está en el mapa, cueste 0 en lugar de detener el programa."
+  ],
+  "inicio": "fijo precios = { pan: 1200, café: 5990 }\n\ndecir \"Pan: {precios[\"pan\"]}\"\ndecir \"Té: {precios[\"té\"]}\"",
+  "solucion": "fijo precios = { pan: 1200, café: 5990 }\n\ndecir \"Pan: {precios[\"pan\"]}\"\ndecir \"Té: {precios[\"té\"] ?? 0}\"",
+  "espera": "Pan: 1200\nTé: 0",
+  "pista": "Escribe `?? 0` justo después de `precios[\"té\"]`, dentro de las llaves."
+ },
+ {
+  "titulo": "Transformar listas",
+  "texto": [
+   "`map` cambia cada elemento y `filter` deja solo algunos. Con `|>` se encadenan pasos: lo de la izquierda pasa a la acción de la derecha.",
+   "Deja solo los precios de más de 1000 y súmales el IVA del 19 %."
+  ],
+  "inicio": "fijo precios = [500, 1200, 3000]\n\nprecios\n    |> map(\\p => p * 119 / 100)\n    |> decir",
+  "solucion": "fijo precios = [500, 1200, 3000]\n\nprecios\n    |> filter(\\p => p > 1000)\n    |> map(\\p => p * 119 / 100)\n    |> decir",
+  "espera": "[1428, 3570]",
+  "pista": "Agrega un paso con `filter` antes de `map`. Se escribe igual, pero su acción da verdadero o falso."
+ },
+ {
+  "titulo": "Estructuras",
+  "texto": [
+   "Una estructura define qué datos lleva algo y qué sabe hacer. Dentro de sus acciones, `self` es ella misma.",
+   "Completa `total` para que multiplique el precio por la cantidad."
+  ],
+  "inicio": "estructura Producto {\n    nombre: text\n    precio: int\n    cantidad: int = 1\n    accion total(self) -> int => self.precio\n}\n\ndecir Producto { nombre: \"Pan\", precio: 1200 }.total()\ndecir Producto { nombre: \"Café\", precio: 5990, cantidad: 2 }.total()",
+  "solucion": "estructura Producto {\n    nombre: text\n    precio: int\n    cantidad: int = 1\n    accion total(self) -> int => self.precio * self.cantidad\n}\n\ndecir Producto { nombre: \"Pan\", precio: 1200 }.total()\ndecir Producto { nombre: \"Café\", precio: 5990, cantidad: 2 }.total()",
+  "espera": "1200\n11980",
+  "pista": "Los otros datos también se leen con `self.` delante."
+ },
+ {
+  "titulo": "Opciones",
+  "texto": [
+   "`opciones` declara los únicos valores posibles, y cada uno puede llevar datos. `segun` elige qué hacer con cada caso.",
+   "A `costo` le falta un caso. Ejecuta para leer el aviso, y haz que el envío a domicilio cueste 500 por kilómetro."
+  ],
+  "inicio": "opciones Envio {\n    Retiro\n    Domicilio(km: int)\n}\n\naccion costo(e: Envio) -> int => segun e {\n    Envio.Retiro => 0\n}\n\ndecir costo(Envio.Retiro)\ndecir costo(Envio.Domicilio(4))",
+  "solucion": "opciones Envio {\n    Retiro\n    Domicilio(km: int)\n}\n\naccion costo(e: Envio) -> int => segun e {\n    Envio.Retiro => 0\n    Envio.Domicilio(km) => km * 500\n}\n\ndecir costo(Envio.Retiro)\ndecir costo(Envio.Domicilio(4))",
+  "espera": "0\n2000",
+  "pista": "El caso se escribe `Envio.Domicilio(km) => ...`. Así `km` recibe el dato."
+ },
+ {
+  "titulo": "Cuando falta un dato",
+  "texto": [
+   "Un tipo con `?` puede ser `nulo`: el dato quizá no está. Umbrix no te deja usarlo sin pensar en ese caso.",
+   "Usa `si` para mostrar la edad de Ana, y `No sé la edad de Leo` cuando no se encuentre."
+  ],
+  "inicio": "accion edad_de(nombre: text) -> int? {\n    si nombre == \"Ana\" { dar 30 }\n    dar nulo\n}\n\nbucle nombre en [\"Ana\", \"Leo\"] {\n    fijo edad = edad_de(nombre)\n    decir \"{nombre} cumplirá {edad + 1}\"\n}",
+  "solucion": "accion edad_de(nombre: text) -> int? {\n    si nombre == \"Ana\" { dar 30 }\n    dar nulo\n}\n\nbucle nombre en [\"Ana\", \"Leo\"] {\n    fijo edad = edad_de(nombre)\n    si edad != nulo {\n        decir \"{nombre} cumplirá {edad + 1}\"\n    } sino {\n        decir \"No sé la edad de {nombre}\"\n    }\n}",
+  "espera": "Ana cumplirá 31\nNo sé la edad de Leo",
+  "pista": "Rodea la línea con `si edad != nulo { ... } sino { ... }`."
+ },
+ {
+  "titulo": "Cuando algo falla",
+  "texto": [
+   "`fallar(\"motivo\")` detiene una acción con un error. Quien la llama puede atenderlo con `intentar { ... } si_falla motivo { ... }`.",
+   "Atiende el error para mostrar `No se pudo: Saldo insuficiente`."
+  ],
+  "inicio": "accion retirar(saldo: int, monto: int) -> int {\n    si monto > saldo { fallar(\"Saldo insuficiente\") }\n    dar saldo - monto\n}\n\ndecir retirar(5000, 2000)\ndecir retirar(5000, 9000)",
+  "solucion": "accion retirar(saldo: int, monto: int) -> int {\n    si monto > saldo { fallar(\"Saldo insuficiente\") }\n    dar saldo - monto\n}\n\nintentar {\n    decir retirar(5000, 2000)\n    decir retirar(5000, 9000)\n} si_falla motivo {\n    decir \"No se pudo: {motivo}\"\n}",
+  "espera": "3000\nNo se pudo: Saldo insuficiente",
+  "pista": "Las dos últimas líneas van dentro de `intentar`. En `si_falla`, `motivo` contiene el texto del error."
+ },
+ {
+  "titulo": "Reto final",
+  "texto": [
+   "Junta lo que sabes. Cuenta cuántas veces aparece cada palabra y muéstralas en el orden en que aparecen.",
+   "`split(frase, \" \")` separa las palabras, y un mapa puede llevar la cuenta."
+  ],
+  "inicio": "fijo frase = \"el gato y el perro y el ratón\"\nfijo veces = {}\n\nbucle palabra en split(frase, \" \") {\n    \n}\n\nbucle palabra, n en veces { decir \"{palabra}: {n}\" }",
+  "solucion": "fijo frase = \"el gato y el perro y el ratón\"\nfijo veces = {}\n\nbucle palabra en split(frase, \" \") {\n    veces[palabra] = (veces[palabra] ?? 0) + 1\n}\n\nbucle palabra, n en veces { decir \"{palabra}: {n}\" }",
+  "espera": "el: 3\ngato: 1\ny: 2\nperro: 1\nratón: 1",
+  "pista": "La primera vez la palabra no está en el mapa: `veces[palabra] ?? 0` da lo que lleva hasta ahora."
+ }
+]

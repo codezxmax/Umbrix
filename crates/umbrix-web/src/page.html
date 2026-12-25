@@ -9,6 +9,9 @@
   .box { max-width: 820px; margin: 0 auto; background: #101626; border: 1px solid #24304d; border-radius: 16px; padding: 24px; }
   pre { margin: 0; font-family: Consolas, monospace; font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
   .error { color: #fda4af; }
+  canvas { display: block; margin: 0 auto 24px; max-width: 100%; border-radius: 8px; touch-action: none; }
+  canvas:focus { outline: none; }
+  canvas ~ .box:has(> #out:empty) { display: none; }
 </style>
 </head>
 <body>

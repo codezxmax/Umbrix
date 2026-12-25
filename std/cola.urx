@@ -1,0 +1,131 @@
+###
+  std/cola.urx — Colas y colas de prioridad
+
+    fijo espera = cola()
+    espera.agregar("Ana")
+    espera.agregar("Leo")
+    decir espera.sacar()                    # Ana: el primero en llegar
+
+    fijo urgencias = cola_prioridad()
+    urgencias.agregar("resfrío", 5)
+    urgencias.agregar("fractura", 1)
+    decir urgencias.sacar()                 # fractura: el número menor va antes
+
+  Sacar del inicio de una lista mueve todos los demás; aquí cuesta siempre lo mismo. Para una
+  pila basta una lista: push(pila, x) y pop(pila).
+###
+
+# Se puede agregar y sacar por los dos lados.
+estructura Cola {
+    _lista: [any] = []
+    # Los lugares anteriores a este ya se sacaron.
+    _inicio: int = 0
+
+    accion agregar(self, x: any) { push(self._lista, x) }
+
+    accion agregar_al_inicio(self, x: any) {
+        si self._inicio == 0 {
+            # Abre espacio de una vez para varios, así no hay que mover todo cada vez.
+            fijo libres = len(self._lista) + 8
+            self._lista = [...map(0..libres, \_i => nulo), ...self._lista]
+            self._inicio = libres
+        }
+        self._inicio -= 1
+        self._lista[self._inicio] = x
+    }
+
+    # El primero. Falla si no queda ninguno: rescátalo con ??.
+    accion sacar(self) {
+        self._exigir()
+        fijo x = self._lista[self._inicio]
+        self._lista[self._inicio] = nulo
+        self._inicio += 1
+        si self._inicio > 32 && self._inicio * 2 > len(self._lista) {
+            self._lista = cortar(self._lista, self._inicio)
+            self._inicio = 0
+        }
+        dar x
+    }
+
+    accion sacar_ultimo(self) {
+        self._exigir()
+        dar pop(self._lista)
+    }
+
+    # El próximo en salir, sin sacarlo.
+    accion mirar(self) {
+        self._exigir()
+        dar self._lista[self._inicio]
+    }
+
+    accion cuantos(self) -> int => len(self._lista) - self._inicio
+    accion esta_vacia(self) -> bool => self.cuantos() == 0
+    accion lista(self) -> [any] => cortar(self._lista, self._inicio)
+    accion a_texto(self) -> text => "Cola" + text(self.lista())
+
+    accion _exigir(self) {
+        si self.esta_vacia() => fallar("La cola está vacía")
+    }
+}
+
+accion cola(lista: [any] = []) -> Cola => Cola { _lista: cortar(lista, 0) }
+
+# Sale primero el de menor prioridad. Entre iguales, el que llegó antes.
+estructura Cola_prioridad {
+    # Un montículo: cada elemento sale antes que los dos que dependen de él, 2i+1 y 2i+2.
+    _monton: [any] = []
+    _llegadas: int = 0
+
+    # La prioridad puede ser un número, un texto o cualquier valor que se pueda comparar.
+    accion agregar(self, x: any, prioridad: any) {
+        self._llegadas += 1
+        push(self._monton, { valor: x, prioridad: prioridad, llegada: self._llegadas })
+        dato i = len(self._monton) - 1
+        bucle mientras i > 0 && self._antes(i, (i - 1) / 2) {
+            self._cambiar(i, (i - 1) / 2)
+            i = (i - 1) / 2
+        }
+    }
+
+    # Falla si no queda ninguno: rescátalo con ??.
+    accion sacar(self) {
+        fijo primero = self._primero()
+        fijo ultimo = pop(self._monton)
+        fijo n = len(self._monton)
+        si n > 0 {
+            self._monton[0] = ultimo
+            dato i = 0
+            bucle mientras 2 * i + 1 < n {
+                dato hijo = 2 * i + 1
+                si hijo + 1 < n && self._antes(hijo + 1, hijo) { hijo += 1 }
+                si !self._antes(hijo, i) => parar
+                self._cambiar(i, hijo)
+                i = hijo
+            }
+        }
+        dar primero.valor
+    }
+
+    # El próximo en salir y su prioridad, sin sacarlo.
+    accion mirar(self) => self._primero().valor
+    accion mirar_prioridad(self) => self._primero().prioridad
+
+    accion cuantos(self) -> int => len(self._monton)
+    accion esta_vacia(self) -> bool => len(self._monton) == 0
+
+    accion _primero(self) => self._monton[0] ?? fallar("La cola está vacía")
+
+    accion _antes(self, i: int, j: int) -> bool {
+        fijo a = self._monton[i]
+        fijo b = self._monton[j]
+        dar si a.prioridad == b.prioridad { a.llegada < b.llegada } sino { a.prioridad < b.prioridad }
+    }
+
+    accion _cambiar(self, i: int, j: int) {
+        fijo x = self._monton[i]
+        self._monton[i] = self._monton[j]
+        self._monton[j] = x
+    }
+}
+
+accion cola_prioridad() -> Cola_prioridad => Cola_prioridad {}

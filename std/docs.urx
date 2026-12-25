@@ -3,16 +3,16 @@
   Inspirado en Paperless-ngx: escanea carpetas, indexa archivos y busca texto al instante.
 ###
 
-use "std/db"
+usar "std/db"
 
-act docs_indexar_carpeta(carpeta: text, ruta_indice: text) {
-    def archivos = fs.walk(carpeta)
-    var indice = { ruta: ruta_indice, registros: [] }
-    loop archivo in archivos {
-        def ext = path.ext(archivo)
-        when ext == "urx" || ext == "md" || ext == "txt" {
-            def contenido = fs.read(archivo) or ""
-            def info = fs.stat(archivo)
+accion docs_indexar_carpeta(carpeta: text, ruta_indice: text) {
+    fijo archivos = fs.walk(carpeta)
+    fijo indice = { ruta: ruta_indice, registros: [] }
+    bucle archivo en archivos {
+        fijo ext = path.ext(archivo)
+        si ext == "urx" || ext == "md" || ext == "txt" {
+            fijo contenido = fs.read(archivo) ?? ""
+            fijo info = fs.stat(archivo)
             push(indice.registros, {
                 nombre: info.name,
                 ruta: archivo,
@@ -22,10 +22,10 @@ act docs_indexar_carpeta(carpeta: text, ruta_indice: text) {
             })
         }
     }
-    give db_guardar(indice)
+    dar db_guardar(indice)
 }
 
-act docs_buscar(indice, consulta: text) {
-    def q = lower(consulta)
-    give filter(indice.registros, \d => contains(lower(d.contenido), q) || contains(lower(d.nombre), q))
+accion docs_buscar(indice: any, consulta: text) {
+    fijo q = lower(consulta)
+    dar filter(indice.registros, \d => contains(lower(d.contenido), q) || contains(lower(d.nombre), q))
 }

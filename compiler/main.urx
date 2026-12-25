@@ -1,28 +1,52 @@
 ###
-  compiler/main.urx — Punto de entrada del Compilador Self-Hosted de Umbrix (100% en .urx!)
-  Ejecuta: umbrix run compiler/main.urx
+  El compilador de Umbrix, escrito en Umbrix. Convierte un programa en JavaScript para Node:
+
+      umbrix run compiler/main.urx programa.urx [-o salida.js]
+
+  También se compila a sí mismo:
+
+      umbrix run compiler/main.urx compiler/main.urx -o umbrixc.js
+      node umbrixc.js programa.urx
+
+  Cada paso está en su archivo: lexico (letras a fichas), sintaxis (fichas a árbol), enlace
+  (los nombres de cada módulo) y generador (árbol a JavaScript).
 ###
 
-usar "std/selfhost"
-usar "std/interop"
+usar "modulos"
+usar "generador"
 
-fijo programa_demo = "# Programa de prueba en Umbrix\nfijo a = 20\nfijo b = 22\nfijo total = a + b\ndecir total"
+accion terminar_con_error(mensaje: text) {
+    decir mensaje
+    os.exit(1)
+}
 
-decir "================================================"
-decir "  UMBRIX SELF-HOSTED COMPILER (compiler/main.urx)"
-decir "================================================"
+accion compilar(archivo: text, salida: text) {
+    si !fs.stat(archivo).is_file { terminar_con_error("No se pudo leer '{archivo}'") }
+    fijo proyecto = cargar(archivo)
+    si len(proyecto.avisos) > 0 {
+        fijo textos = map(proyecto.avisos, \aviso {
+            fijo fuente = proyecto.fuentes[aviso.lugar.archivo]
+            dar nombre_original(mostrar_aviso(aviso, fuente.nombre, fuente.texto))
+        })
+        terminar_con_error(join(textos, "\n"))
+    }
+    fijo faltan = no_disponibles(proyecto.ordenes)
+    si len(faltan) > 0 {
+        decir "Aviso: el programa usa funciones que no existen en Node y fallarán al llamarlas: {join(faltan, ", ")}"
+    }
+    fijo carpeta = path.parent(salida)
+    si carpeta != "" { fs.mkdir(carpeta) }
+    fs.write(salida, generar_js(proyecto.ordenes))
+    decir "Programa para Node generado: '{salida}'"
+}
 
-# 1. Tokenización escrita 100% en .urx
-fijo tokens = selfhost_tokenizar(programa_demo)
-decir "[1] Tokens detectados en .urx: {len(tokens)}"
+accion con_extension_js(archivo: text) -> text {
+    fijo extension = path.ext(archivo)
+    dar (si extension == "" { archivo } sino { cortar(archivo, 0, -len(extension) - 1) }) + ".js"
+}
 
-# 2. Ejecución directa por el intérprete escrito en .urx
-fijo salida_urx = selfhost_ejecutar(programa_demo)
-decir "[2] Salida ejecutada por Umbrix-en-Umbrix: {salida_urx}"
-
-# 3. Transpilación .urx -> JavaScript escrita 100% en .urx + ejecución real en Node.js
-fijo js_generado = selfhost_a_js(programa_demo)
-decir "[3] JavaScript generado por compiler/main.urx:"
-decir js_generado
-fijo salida_js = js_run(js_generado)
-decir "[4] Salida del JS compilado en Node.js: {salida_js}"
+segun os.args() {
+    [archivo] => compilar(archivo, con_extension_js(archivo))
+    [archivo, "-o", salida] => compilar(archivo, salida)
+    _ => terminar_con_error("Uso: umbrix run compiler/main.urx <programa.urx> [-o salida.js]")
+}

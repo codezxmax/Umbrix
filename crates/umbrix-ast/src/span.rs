@@ -52,12 +52,33 @@ impl fmt::Display for DiagnosticKind {
     }
 }
 
+/// An action that was running when an error happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    pub action: String,
+    /// Where it was called from.
+    pub call: Span,
+}
+
+/// Calls remembered in an error; a runaway recursion has millions.
+const MAX_FRAMES: usize = 8;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub kind: DiagnosticKind,
     pub message: String,
     pub span: Span,
     pub hint: Option<String>,
+    /// The actions that were running. Boxed because few errors have it.
+    pub trace: Option<Box<Trace>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Trace {
+    /// Innermost call first.
+    pub frames: Vec<Frame>,
+    /// Calls that did not fit in `frames`.
+    pub more: usize,
 }
 
 impl Diagnostic {
@@ -67,6 +88,20 @@ impl Diagnostic {
             message: message.into(),
             span,
             hint: None,
+            trace: None,
+        }
+    }
+
+    /// Notes that the error is leaving `action`, called at `call`.
+    pub fn leave(&mut self, action: &str, call: Span) {
+        let trace = self.trace.get_or_insert_default();
+        if trace.frames.len() < MAX_FRAMES {
+            trace.frames.push(Frame {
+                action: action.to_string(),
+                call,
+            });
+        } else {
+            trace.more += 1;
         }
     }
 
@@ -98,7 +133,11 @@ impl Diagnostic {
             out.push_str(&format!("  {} | {}\n", line_num, line_str));
 
             let col_offset = self.span.col.saturating_sub(1);
-            let caret_len = self.span.end.saturating_sub(self.span.start).max(1);
+            // Positions count bytes, and a letter such as 'ñ' takes two.
+            let caret_len = source
+                .get(self.span.start..self.span.end)
+                .map_or(1, |marked| marked.chars().count())
+                .max(1);
             let max_len = line_str.chars().count().saturating_sub(col_offset).max(1);
             let carets = "^".repeat(caret_len.min(max_len));
 

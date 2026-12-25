@@ -68,7 +68,7 @@ fn eval(code: &str) -> String {
     }
 
     let mut interp = Interpreter::with_captured_output();
-    match interp.eval_program(&project.main) {
+    match interp.run_project(&project) {
         Ok(val) => {
             let out = interp.take_output();
             if out.is_empty() {

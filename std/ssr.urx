@@ -7,7 +7,7 @@ accion ssr_si(condicion: bool, html_verdad: text, html_falso: text) -> text {
     dar html_falso
 }
 
-accion ssr_repetir(lista, render_item) -> text {
+accion ssr_repetir(lista: any, render_item: any) -> text {
     dato out = ""
     bucle item en lista {
         out = out + text(render_item(item))
@@ -17,7 +17,7 @@ accion ssr_repetir(lista, render_item) -> text {
 
 accion ssr_escapar_html(s: text) -> text => web.escape(s)
 
-accion ssr_tabla(columnas, filas) -> text {
+accion ssr_tabla(columnas: any, filas: any) -> text {
     fijo ths = ssr_repetir(columnas, \c => "<th style=\"text-align:left;padding:10px;border-bottom:1px solid var(--border);\">{web.escape(c)}</th>")
     dato trs = ""
     bucle fila en filas {

@@ -58,12 +58,15 @@ accion crear_cuenta(req) {
 
 accion entrar(req) {
     fijo f = web.form(req.body)
-    si auth_login(USUARIOS, trim(f.usuario), f.clave).ok => dar abrir_sesion(trim(f.usuario))
+    # Con la dirección, quien falla muchas veces espera sin dejar afuera a los demás.
+    fijo entrada = auth_login(USUARIOS, trim(f.usuario), f.clave, req.ip)
+    si entrada.ok => dar abrir_sesion(trim(f.usuario))
+    si contains(entrada, "espera_ms") => dar con_estado(web.html(vista_entrada(true, entrada.error)), 429)
     dar con_estado(web.html(vista_entrada(true, "Usuario o clave incorrectos.")), 401)
 }
 
 accion abrir_sesion(usuario: text) =>
-con_cookie(redirigir("/"), "sesion", session_crear(SESIONES, usuario, "dueño").token)
+    con_cookie(redirigir("/"), "sesion", session_crear(SESIONES, usuario, "dueño").token)
 
 accion salir(req) {
     session_destruir(SESIONES, req.cookies["sesion"] ?? "")
@@ -80,10 +83,10 @@ accion ver_productos(req, usuario: text) {
 accion guardar_producto(req, usuario: text) {
     fijo f = web.form(req.body)
     fijo intento = intentar(\() => crear_producto(
-    trim(f.nombre),
-    int(f.stock) ?? fallar("Las unidades deben ser un número entero."),
-    float(f.precio) ?? fallar("El precio debe ser un número."),
-    usuario
+        trim(f.nombre),
+        int(f.stock) ?? fallar("Las unidades deben ser un número entero."),
+        float(f.precio) ?? fallar("El precio debe ser un número."),
+        usuario
     ))
     si intento.ok => dar redirigir("/")
     dar con_estado(web.html(vista_productos(usuario, productos(), resumen(), "", intento.error)), 422)
@@ -99,10 +102,10 @@ accion mover(req, usuario: text) {
     fijo id = int(req.params.id) ?? 0
     fijo f = web.form(req.body)
     fijo intento = intentar(\() => registrar_movimiento(
-    id,
-    Movimiento[f.tipo],
-    int(f.cantidad) ?? fallar("La cantidad debe ser un número entero."),
-    usuario
+        id,
+        Movimiento[f.tipo],
+        int(f.cantidad) ?? fallar("La cantidad debe ser un número entero."),
+        usuario
     ))
     si intento.ok => dar redirigir("/productos/{id}")
     fijo p = producto(id)
@@ -138,4 +141,5 @@ router_post(rutas, "/productos/:id/borrar", privada(borrar))
 router_get(rutas, "/inventario.csv", privada(exportar))
 
 decir "Los datos se guardan en la carpeta '{CARPETA}'."
+# Para publicarlo detrás de un proxy: router_iniciar(rutas, PUERTO, { proxy: verdadero })
 router_iniciar(rutas, PUERTO)

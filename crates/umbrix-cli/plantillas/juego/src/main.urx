@@ -1,0 +1,39 @@
+# {{nombre}}: adivina la palabra antes de quedarte sin vidas.
+#
+#   umbrix run src/main.urx
+
+usar "juego"
+
+fijo PALABRAS = ["umbral", "relámpago", "murciélago", "pingüino", "biblioteca", "cañón", "guitarra", "montaña"]
+
+accion mostrar(partida: Partida) {
+    decir ""
+    decir "  {partida.a_texto()}"
+    decir "  Vidas: {join(map(0..partida.vidas, \_i => "♥"), " ")}"
+    si len(partida.falladas) > 0 { decir "  No están: {join(partida.falladas, " ")}" }
+}
+
+accion jugar() {
+    fijo partida = Partida { palabra: PALABRAS[math.random_int(0, len(PALABRAS) - 1)] }
+    bucle mientras partida.estado() == Estado.Jugando {
+        mostrar(partida)
+        segun partida.probar(input("Una letra, o la palabra entera: ")) {
+            Jugada.Acierto => decir "¡Bien!"
+            Jugada.Fallo => decir "No está."
+            Jugada.Repetida => decir "Esa ya la probaste."
+            Jugada.Invalida => decir "Escribe una letra."
+        }
+    }
+    mostrar(partida)
+    segun partida.estado() {
+        Estado.Ganada => decir "¡Ganaste con {partida.vidas} vida(s)!"
+        _ => decir "Se acabaron las vidas. Era '{partida.palabra}'."
+    }
+}
+
+decir "=== Adivina la palabra ==="
+jugar()
+bucle mientras starts_with(lower(trim(input("¿Otra partida? (s/n) "))), "s") {
+    jugar()
+}
+decir "¡Hasta pronto!"

@@ -1,15 +1,36 @@
 ###
   std/template.urx — Motor de Plantillas {{variable}} (estilo Jinja2) escrito 100% en .urx
+
+  Las plantillas se escriben entre comillas simples triples, o se leen de un archivo:
+    plantilla_html('''<p>Hola {{nombre}}</p>''', { nombre: "Ana" })
 ###
 
-accion plantilla_render(plantilla: text, claves, valores) -> text {
-    dato out = plantilla
-    dato i = 0
-    bucle while i < len(claves) {
-        fijo marcador = "\{\{" + claves[i] + "\}\}"
-        fijo val = text(valores[i] si_falla "")
-        out = replace(out, marcador, val)
-        i = i + 1
+# Cambia cada {{clave}} por su valor, tal cual. Para una página usa plantilla_html().
+accion plantilla_render(plantilla: text, claves: any, valores: any) -> text {
+    fijo datos = {}
+    bucle i, clave en claves { datos[clave] = valores[i] ?? "" }
+    dar _rellenar(plantilla, datos, \v => text(v))
+}
+
+# Lo mismo desde un mapa: plantilla_datos("Hola {{nombre}}", { nombre: "Ana" })
+accion plantilla_datos(plantilla: text, datos: map) -> text => _rellenar(plantilla, datos, \v => text(v))
+
+# Para HTML: los valores se escapan, así lo que escribió una persona se ve como texto.
+# {{{clave}}} inserta un valor que ya es HTML.
+accion plantilla_html(plantilla: text, datos: map) -> text => _rellenar(plantilla, datos, \v => web.escape(v))
+
+# Recorre la plantilla una sola vez: un valor que contenga {{otra}} no se vuelve a rellenar.
+accion _rellenar(plantilla: text, datos: map, mostrar: any) -> text {
+    fijo partes = []
+    dato desde = 0
+    bucle m en regex.matches("\\\{\\\{(\\\{?)\\s*([^\{\}]+?)\\s*(\\\}?)\\\}\\\}", plantilla) {
+        fijo clave = m.grupos[1]
+        fijo directo = m.grupos[0] != "" && m.grupos[2] != ""
+        push(partes, cortar(plantilla, desde, m.inicio))
+        # Una marca que no está en los datos se deja, para que se note.
+        push(partes, si !contains(datos, clave) { m.texto } sino si directo { text(datos[clave]) } sino { mostrar(datos[clave]) })
+        desde = m.fin
     }
-    dar out
+    push(partes, cortar(plantilla, desde))
+    dar join(partes, "")
 }

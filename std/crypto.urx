@@ -1,6 +1,8 @@
 ###
-  std/crypto.urx — Criptografía 100% Nativa (SHA-256, Base64, UUID v4) sin Python!
-  Más de 1,000x más rápida que subprocesos externos.
+  std/crypto.urx — Huellas SHA-256, Base64 e identificadores únicos
+
+  SHA-256 sirve para comprobar que algo no cambió. Para guardar claves usa auth_hash() de
+  std/auth, y para códigos secretos crypto.random_hex(32).
 ###
 
 accion sha256(texto: text) -> text => crypto.sha256(texto)

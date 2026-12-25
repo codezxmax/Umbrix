@@ -1,0 +1,243 @@
+###
+  std/argumentos.urx — Opciones de un programa de terminal, con su ayuda
+
+    usar "std/argumentos"
+    fijo pedido = argumentos("copiar", "Copia una carpeta con todo lo que tiene.")
+        .posicional("origen", "Carpeta que se copia")
+        .posicional("destino", "Dónde queda", defecto: ".")
+        .opcion("veces", "Cuántas copias hacer", corta: "n", defecto: 1)
+        .opcion("excluir", "Archivos que no se copian; se puede repetir", tipo: "lista")
+        .bandera("forzar", "Reemplaza lo que ya existe", corta: "f")
+        .leer()
+    decir "{pedido.origen} -> {pedido.destino} x{pedido.veces} {pedido.forzar}"
+
+  Se usa así:  umbrix run copiar.urx fotos respaldo --veces 2 -f --excluir=*.tmp
+
+  leer() muestra la ayuda con --ayuda, -h o --help, y si algo está mal lo explica y termina
+  con código 2. Los guiones de un nombre se leen con guion bajo: --solo-lectura llega como
+  pedido.solo_lectura. Después de -- todo es posicional.
+###
+
+usar "std/text"
+
+estructura Argumentos {
+    programa: text
+    descripcion: text = ""
+    _posicionales: [any] = []
+    _opciones: [any] = []
+
+    # Un dato que va por su lugar. Sin valor por defecto es obligatorio. Con tipo: "lista"
+    # recibe todos los que queden, y debe ser el último.
+    accion posicional(self, nombre: text, ayuda: text = "", defecto: any = nulo, tipo: text = "text") -> Argumentos {
+        push(self._posicionales, _regla(nombre, ayuda, defecto, tipo, ""))
+        dar self
+    }
+
+    # --nombre valor, --nombre=valor o -n valor. El tipo es "text", "int", "float" o "lista";
+    # si no se indica, es el del valor por defecto. Sin él y sin el dato, queda en nulo.
+    accion opcion(self, nombre: text, ayuda: text = "", defecto: any = nulo, tipo: text = "", corta: text = "") -> Argumentos {
+        push(self._opciones, _regla(nombre, ayuda, defecto, tipo, corta))
+        dar self
+    }
+
+    # Algo que se activa con solo nombrarlo: --forzar o -f.
+    accion bandera(self, nombre: text, ayuda: text = "", corta: text = "") -> Argumentos {
+        push(self._opciones, _regla(nombre, ayuda, falso, "bool", corta))
+        dar self
+    }
+
+    # Lee lo que se escribió al ejecutar el programa.
+    accion leer(self) -> map {
+        fijo lista = os.args()
+        si _pide_ayuda(lista) {
+            decir self.ayuda()
+            os.exit(0)
+        }
+        fijo leido = self.analizar(lista)
+        si !leido.ok {
+            decir "{leido.error}\n\n{self.uso()}\nPara ver todas las opciones agrega --ayuda."
+            os.exit(2)
+        }
+        dar leido.valores
+    }
+
+    # Lo mismo con una lista cualquiera, y sin terminar el programa: { ok, valores, error }.
+    accion analizar(self, lista: [text]) -> map {
+        fijo intento = intentar(\() => _analizar(self, lista))
+        dar si intento.ok { { ok: verdadero, valores: intento.valor, error: "" } }
+        sino { { ok: falso, valores: {}, error: intento.error } }
+    }
+
+    # La línea que resume cómo se usa.
+    accion uso(self) -> text {
+        fijo partes = ["Uso: {self.programa}"]
+        si len(self._opciones) > 0 { push(partes, "[opciones]") }
+        bucle p en self._posicionales {
+            fijo nombre = si p.tipo == "lista" { p.nombre + "..." } sino { p.nombre }
+            push(partes, si p.obligatorio { "<{nombre}>" } sino { "[{nombre}]" })
+        }
+        dar join(partes, " ")
+    }
+
+    accion ayuda(self) -> text {
+        dato texto = self.uso()
+        si self.descripcion != "" { texto = texto + "\n\n" + self.descripcion }
+        si len(self._posicionales) > 0 {
+            texto = texto + "\n\nDatos:\n" + _tabla(map(self._posicionales, \p => [p.nombre, _explicar(p)]))
+        }
+        fijo opciones_todas = [...self._opciones, _regla("ayuda", "Muestra esta ayuda", falso, "bool", "h")]
+        dar texto + "\n\nOpciones:\n" + _tabla(map(opciones_todas, \o => [_forma(o), _explicar(o)]))
+    }
+}
+
+accion argumentos(programa: text, descripcion: text = "") -> Argumentos =>
+    Argumentos { programa: programa, descripcion: descripcion }
+
+fijo _TIPOS = ["text", "int", "float", "bool", "lista"]
+
+accion _regla(nombre: text, ayuda: text, defecto: any, tipo: text, corta: text) -> map {
+    dato final = tipo
+    si final == "" {
+        final = segun type_of(defecto) {
+            "void" => "text"
+            "list" => "lista"
+            _ => type_of(defecto)
+        }
+    }
+    si !contains(_TIPOS, final) => fallar("El tipo de '{nombre}' debe ser text, int, float o lista, no '{final}'")
+    si len(corta) > 1 => fallar("La forma corta de '{nombre}' es una sola letra")
+    dar {
+        nombre: nombre, ayuda: ayuda, corta: corta, tipo: final,
+        defecto: si defecto == nulo && final == "lista" { [] } sino { defecto },
+        obligatorio: defecto == nulo && final != "lista"
+    }
+}
+
+accion _campo(regla: any) -> text => replace(regla.nombre, "-", "_")
+
+accion _pide_ayuda(lista: [text]) -> bool {
+    bucle a en lista {
+        si a == "--" => dar falso
+        si contains(["--ayuda", "--help", "-h"], a) => dar verdadero
+    }
+    dar falso
+}
+
+accion _analizar(pedido: Argumentos, lista: [text]) -> map {
+    fijo leidos = {}
+    bucle r en [...pedido._posicionales, ...pedido._opciones] {
+        leidos[_campo(r)] = si r.tipo == "lista" { [...r.defecto] } sino { r.defecto }
+    }
+    dato sueltos = []
+    dato i = 0
+    dato solo_sueltos = falso
+    bucle mientras i < len(lista) {
+        fijo a = lista[i]
+        i += 1
+        si solo_sueltos || a == "-" || !starts_with(a, "-") || _es_numero(a) {
+            push(sueltos, a)
+            seguir
+        }
+        si a == "--" {
+            solo_sueltos = verdadero
+            seguir
+        }
+        # Varias letras juntas: -vf es -v -f, y -n5 es -n 5.
+        si !starts_with(a, "--") {
+            dato letras = cortar(a, 1)
+            bucle mientras letras != "" {
+                fijo regla = _buscar(pedido, letras[0], verdadero)
+                letras = cortar(letras, 1)
+                si regla.tipo == "bool" {
+                    leidos[_campo(regla)] = verdadero
+                    seguir
+                }
+                dato valor = _quitar_igual(letras)
+                si letras == "" {
+                    valor = lista[i] ?? fallar("Falta el valor de -{regla.corta}")
+                    i += 1
+                }
+                _guardar(leidos, regla, "-{regla.corta}", valor)
+                letras = ""
+            }
+            seguir
+        }
+        fijo igual = posicion(a, "=")
+        fijo nombre = si igual > 0 { cortar(a, 2, igual) } sino { cortar(a, 2) }
+        fijo regla = _buscar(pedido, nombre, falso)
+        si regla.tipo == "bool" {
+            si igual > 0 => fallar("--{nombre} no lleva ningún valor")
+            leidos[_campo(regla)] = verdadero
+        } sino si igual > 0 {
+            _guardar(leidos, regla, "--{nombre}", cortar(a, igual + 1))
+        } sino {
+            _guardar(leidos, regla, "--{nombre}", lista[i] ?? fallar("Falta el valor de --{nombre}"))
+            i += 1
+        }
+    }
+    bucle j, r en pedido._posicionales {
+        si r.tipo == "lista" {
+            leidos[_campo(r)] = cortar(sueltos, int(math.min(j, len(sueltos))))
+            sueltos = []
+        } sino si j < len(sueltos) {
+            leidos[_campo(r)] = _convertir(r.tipo, r.nombre, sueltos[j])
+        } sino si r.obligatorio {
+            fallar("Falta <{r.nombre}>")
+        }
+    }
+    si len(sueltos) > len(pedido._posicionales) => fallar("Sobra '{sueltos[len(pedido._posicionales)]}'")
+    dar leidos
+}
+
+accion _quitar_igual(s: text) -> text => si starts_with(s, "=") { cortar(s, 1) } sino { s }
+
+# -5 y -0.5 son números, no opciones.
+accion _es_numero(a: text) -> bool => (float(a) ?? nulo) != nulo && contains("0123456789.", cortar(a, 1, 2))
+
+accion _buscar(pedido: Argumentos, nombre: text, corta: bool) {
+    bucle o en pedido._opciones {
+        si nombre == si corta { o.corta } sino { o.nombre } => dar o
+    }
+    fijo escrito = si corta { "-" + nombre } sino { "--" + nombre }
+    si !corta {
+        # Un comienzo sin terminar o un error de tecleo.
+        fijo nombres = map(pedido._opciones, \o => o.nombre)
+        fijo cercano = filter(nombres, \n => starts_with(n, nombre))[0] ?? mas_parecido(nombre, nombres)
+        si cercano != nulo => fallar("No existe la opción {escrito}. ¿Quisiste decir --{cercano}?")
+    }
+    dar fallar("No existe la opción {escrito}")
+}
+
+accion _guardar(leidos: map, regla: any, escrito: text, valor: text) {
+    si regla.tipo == "lista" {
+        push(leidos[_campo(regla)], valor)
+    } sino {
+        leidos[_campo(regla)] = _convertir(regla.tipo, escrito, valor)
+    }
+}
+
+accion _convertir(tipo: text, nombre: text, valor: text) => segun tipo {
+    "int" => int(valor) ?? fallar("{nombre} debe ser un número entero, no '{valor}'")
+    "float" => float(valor) ?? fallar("{nombre} debe ser un número, no '{valor}'")
+    _ => valor
+}
+
+accion _forma(o: any) -> text {
+    fijo corta = si o.corta == "" { "    " } sino { "-{o.corta}, " }
+    fijo valor = segun o.tipo {
+        "bool" => ""
+        "int" | "float" => " <número>"
+        _ => " <texto>"
+    }
+    dar "{corta}--{o.nombre}{valor}"
+}
+
+accion _explicar(r: any) -> text {
+    si r.tipo == "bool" || r.tipo == "lista" || r.defecto == nulo || r.defecto == "" => dar r.ayuda
+    dar trim("{r.ayuda} (por defecto: {r.defecto})")
+}
+
+accion _tabla(filas: [any]) -> text {
+    fijo ancho = reducir(map(filas, \f => len(f[0])), 0, \a, b => math.max(a, b))
+    dar join(map(filas, \f => si f[1] == "" { "  " + f[0] } sino { "  " + f[0] + repetir(" ", ancho - len(f[0]) + 2) + f[1] }), "\n")
+}

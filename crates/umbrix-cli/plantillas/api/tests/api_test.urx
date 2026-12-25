@@ -1,0 +1,31 @@
+usar "std/test"
+usar "../src/api"
+
+fijo archivo = "prueba_{crypto.uuid()}.json"
+fijo api = rutas(archivo)
+
+accion pedir(ruta: text, cuerpo: text = "", id: text = "") {
+    fijo r = api[ruta]({ body: cuerpo, params: { id } })
+    dar { codigo: r.status, datos: json.parse(r.body) }
+}
+
+test_igual("al comienzo no hay notas", pedir("GET /notas").datos, [])
+
+fijo primera = pedir("POST /notas", json.stringify({ titulo: " Comprar pan ", texto: "integral" }))
+test_igual("crear responde 201", primera.codigo, 201)
+test_igual("con la nota creada", primera.datos, { id: 1, titulo: "Comprar pan", texto: "integral" })
+pedir("POST /notas", json.stringify({ titulo: "Estudiar" }))
+test_igual("cada nota tiene su número", pedir("GET /notas/:id", "", "2").datos.titulo, "Estudiar")
+
+bucle malo en ["", "[]", "\{\}", "\{\"titulo\": 5\}", "\{\"titulo\": \" \"\}"] {
+    test_igual("no se acepta '{malo}'", pedir("POST /notas", malo).codigo, 400)
+}
+test_igual("una nota que no existe da 404", pedir("GET /notas/:id", "", "99").codigo, 404)
+test_igual("ni una que no es un número", pedir("GET /notas/:id", "", "x").codigo, 404)
+
+pedir("DELETE /notas/:id", "", "1")
+test_igual("borrar quita solo esa", map(pedir("GET /notas").datos, \n => n.id), [2])
+test_igual("otra ruta da 404", pedir("*").codigo, 404)
+
+fs.remove(archivo)
+test_resumen()
