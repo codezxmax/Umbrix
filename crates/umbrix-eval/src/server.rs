@@ -2,20 +2,33 @@
 //!
 //! Each connection is read and written on its own thread with time and size limits,
 //! while handlers run one at a time on the interpreter thread. A slow or idle client
-//! therefore never blocks the others.
+//! therefore never blocks the others. WebSockets follow the same rule: their threads only
+//! read and write, and what they receive waits for its turn with the other requests.
 
+use crate::websocket::{self, Message, Socket};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const MAX_CONNECTIONS: usize = 256;
+/// Counted apart: they stay open for hours and must not leave the pages without room.
+const MAX_SOCKETS: usize = 1024;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
+/// Memory for what clients are sending, together. The small things do not count, so a form
+/// always gets through.
+const MAX_INCOMING: usize = 128 * 1024 * 1024;
+const SMALL: usize = 64 * 1024;
+/// Longest silence of a client in the middle of something.
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
+/// For a whole request to arrive, however slowly.
 const REQUEST_DEADLINE: Duration = Duration::from_secs(60);
+/// For a whole answer to leave: a fixed part, plus a second for each of these bytes.
+const RESPONSE_DEADLINE: Duration = Duration::from_secs(30);
+const SLOWEST_READER: u64 = 16 * 1024;
 
 #[derive(Debug)]
 pub struct Request {
@@ -24,6 +37,8 @@ pub struct Request {
     /// Names in lower case, in arrival order.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Address of the client. With `Options::behind_proxy`, the one that the proxy saw.
+    pub ip: String,
 }
 
 impl Request {
@@ -91,9 +106,12 @@ impl Cors {
     /// True for a state-changing request sent by some other web page. Browsers deliver
     /// those even without CORS, so a local app would otherwise obey any open tab.
     fn is_foreign_write(&self, req: &Request) -> bool {
-        if matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS") {
-            return false;
-        }
+        !matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS") && self.is_foreign(req)
+    }
+
+    /// True if some other web page sent the request. A WebSocket needs this check even to
+    /// read, because browsers let any page open one and take the user's cookies with it.
+    fn is_foreign(&self, req: &Request) -> bool {
         let Some(origin) = req.header("origin") else {
             return false;
         };
@@ -107,46 +125,176 @@ impl Cors {
     }
 }
 
-struct Job {
-    request: Request,
-    reply: mpsc::Sender<Response>,
+/// How a server treats the ones that call it.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub cors: Cors,
+    /// Everyone arrives through a proxy, which notes in `X-Forwarded-For` who is asking.
+    pub behind_proxy: bool,
+    /// Only for this computer. A page of the internet can make its own name lead here, but
+    /// the browser still says that name in `Host`.
+    pub local_only: bool,
 }
 
-/// Serves forever. `handle` is called on the current thread.
-pub fn serve(listener: TcpListener, cors: Cors, mut handle: impl FnMut(Request) -> Response) {
+impl Options {
+    fn refuses(&self, req: &Request) -> bool {
+        self.local_only && !req.header("host").is_some_and(is_this_computer)
+    }
+}
+
+fn is_this_computer(host: &str) -> bool {
+    let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
+    name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
+}
+
+/// The address noted by the closest proxy: the ones before it are only what the client says.
+fn forwarded_ip(req: &Request) -> Option<String> {
+    let notes = req.headers.iter().rev().find(|(k, _)| k == "x-forwarded-for")?;
+    let last = notes.1.rsplit(',').next()?.trim();
+    last.parse::<IpAddr>().ok().map(|ip| ip.to_string())
+}
+
+/// A connection that must finish before a moment, no matter how little by little it goes.
+struct Timed<'a> {
+    stream: &'a TcpStream,
+    until: Instant,
+}
+
+impl Timed<'_> {
+    /// How long the next step may take.
+    fn left(&self) -> io::Result<Option<Duration>> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(Some(left.min(IO_TIMEOUT)))
+    }
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(self.left()?)?;
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Timed<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(self.left()?)?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+/// The part of `MAX_INCOMING` that a client is using, given back when it is dropped.
+pub(crate) struct Room<'a> {
+    used: usize,
+    total: &'a AtomicUsize,
+}
+
+impl Room<'static> {
+    pub fn new() -> Self {
+        static TOTAL: AtomicUsize = AtomicUsize::new(0);
+        Self::in_total(&TOTAL)
+    }
+}
+
+impl<'a> Room<'a> {
+    fn in_total(total: &'a AtomicUsize) -> Self {
+        Self { used: 0, total }
+    }
+
+    /// Notes that the client uses `size` bytes now. False when they do not fit.
+    pub fn set(&mut self, size: usize) -> bool {
+        let size = if size > SMALL { size } else { 0 };
+        let before = std::mem::replace(&mut self.used, size);
+        if size <= before {
+            self.total.fetch_sub(before - size, Ordering::Relaxed);
+            return true;
+        }
+        let more = size - before;
+        self.total.fetch_add(more, Ordering::Relaxed) + more <= MAX_INCOMING
+    }
+}
+
+impl Drop for Room<'_> {
+    fn drop(&mut self) {
+        self.set(0);
+    }
+}
+
+enum Job {
+    Request {
+        request: Request,
+        reply: mpsc::Sender<Response>,
+    },
+    Open {
+        request: Request,
+        socket: Arc<Socket>,
+        reply: mpsc::Sender<Option<Response>>,
+    },
+    Message(i64, Message),
+    Closed(i64),
+}
+
+/// What a program does with everything that reaches its server.
+pub trait Handler {
+    fn request(&mut self, request: Request) -> Response;
+
+    /// A client asks for a WebSocket. A response refuses it.
+    fn open(&mut self, _request: Request, _socket: &Socket) -> Option<Response> {
+        Some(Response::text(404, "404 Aquí no hay ningún WebSocket"))
+    }
+
+    fn message(&mut self, _socket: i64, _message: Message) {}
+
+    fn closed(&mut self, _socket: i64) {}
+}
+
+/// Serves forever. `handler` is used on the current thread.
+pub fn serve(listener: TcpListener, options: Options, handler: &mut impl Handler) {
     let (jobs, inbox) = mpsc::sync_channel::<Job>(MAX_CONNECTIONS);
-    let cors = Arc::new(cors);
+    let options = Arc::new(options);
     thread::spawn(move || {
         let active = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
-            let Ok(mut stream) = stream else {
+            let Ok(stream) = stream else {
                 // Typically "too many open files": give connections time to finish.
                 thread::sleep(Duration::from_millis(20));
                 continue;
             };
-            let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
             if active.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
-                let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
-                let _ = write_response(
-                    &mut stream,
-                    &Response::text(503, "503 Servidor ocupado"),
-                    false,
-                );
+                // From this thread, so it cannot wait for anyone.
+                let mut out = Timed {
+                    stream: &stream,
+                    until: Instant::now() + Duration::from_millis(200),
+                };
+                let _ = write_response(&mut out, &busy(), false);
                 continue;
             }
             active.fetch_add(1, Ordering::Relaxed);
             let guard = ActiveGuard(Arc::clone(&active));
-            let (jobs, cors) = (jobs.clone(), Arc::clone(&cors));
+            let (jobs, options) = (jobs.clone(), Arc::clone(&options));
             // If the thread cannot start, the closure is dropped and so is the guard.
             let _ = thread::Builder::new().spawn(move || {
-                let _guard = guard;
-                let _ = serve_connection(stream, &cors, &jobs);
+                let _ = serve_connection(stream, &options, &jobs, guard);
             });
         }
     });
     for job in inbox {
-        let _ = job.reply.send(handle(job.request));
+        match job {
+            Job::Request { request, reply } => {
+                let _ = reply.send(handler.request(request));
+            }
+            Job::Open { request, socket, reply } => {
+                let _ = reply.send(handler.open(request, &socket));
+            }
+            Job::Message(id, message) => handler.message(id, message),
+            Job::Closed(id) => handler.closed(id),
+        }
     }
 }
 
@@ -172,6 +320,39 @@ pub fn match_path(pattern: &str, path: &str) -> Option<Vec<(String, String)>> {
     parts.next().is_none().then_some(params)
 }
 
+/// Undoes the `%20` and the like of an address.
+pub fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn busy() -> Response {
+    Response::text(503, "503 Servidor ocupado")
+}
+
+const NOT_LOCAL: &str = "403 Este programa solo atiende en http://127.0.0.1 o http://localhost";
+
+const FOREIGN: &str = "403 Petición de otro origen rechazada. Autorízalo con \
+    web.serve(puerto, rutas, { cors: \"https://tu-origen\" })";
+
 struct ActiveGuard(Arc<AtomicUsize>);
 
 impl Drop for ActiveGuard {
@@ -182,15 +363,27 @@ impl Drop for ActiveGuard {
 
 fn serve_connection(
     stream: TcpStream,
-    cors: &Cors,
+    options: &Options,
     jobs: &mpsc::SyncSender<Job>,
+    active: ActiveGuard,
 ) -> io::Result<()> {
-    let mut writer = stream.try_clone()?;
-    let request = match read_request(&stream, &mut writer) {
+    // The body is in memory until the program answers.
+    let mut room = Room::new();
+    let (mut request, early) = match read_request(&stream, &mut room) {
         Ok(Some(r)) => r,
         Ok(None) => return Ok(()),
-        Err(refusal) => return write_response(&mut writer, &refusal, false),
+        Err(refusal) => return refuse(&stream, &refusal),
     };
+    if options.refuses(&request) {
+        return refuse(&stream, &Response::text(403, NOT_LOCAL));
+    }
+    if options.behind_proxy {
+        request.ip = forwarded_ip(&request).unwrap_or(request.ip);
+    }
+    let cors = &options.cors;
+    if websocket::is_upgrade(&request) {
+        return serve_socket(stream, request, early, cors, jobs, active);
+    }
 
     let extra = cors.headers_for(&request);
     let head_only = request.method == "HEAD";
@@ -201,14 +394,10 @@ fn serve_connection(
             body: Vec::new(),
         }
     } else if cors.is_foreign_write(&request) {
-        Response::text(
-            403,
-            "403 Petición de otro origen rechazada. Autorízalo con web.serve(puerto, rutas, \
-             { cors: \"https://tu-origen\" })",
-        )
+        Response::text(403, FOREIGN)
     } else {
         let (reply, answer) = mpsc::channel();
-        if jobs.send(Job { request, reply }).is_err() {
+        if jobs.send(Job::Request { request, reply }).is_err() {
             return Ok(());
         }
         match answer.recv() {
@@ -216,18 +405,88 @@ fn serve_connection(
             Err(_) => return Ok(()),
         }
     };
+    drop(room);
     response.headers.extend(extra);
-    write_response(&mut writer, &response, head_only)
+    answer_with(&stream, &response, head_only)
 }
 
-fn read_request(stream: &TcpStream, writer: &mut TcpStream) -> Result<Option<Request>, Response> {
-    let started = Instant::now();
-    let mut reader = BufReader::new(stream);
+/// Sends an answer, giving more time to the long ones.
+fn answer_with(stream: &TcpStream, response: &Response, head_only: bool) -> io::Result<()> {
+    let extra = Duration::from_secs(response.body.len() as u64 / SLOWEST_READER);
+    let mut out = Timed {
+        stream,
+        until: Instant::now() + RESPONSE_DEADLINE + extra,
+    };
+    write_response(&mut out, response, head_only)
+}
+
+/// Answers someone who may not have finished talking.
+fn refuse(stream: &TcpStream, refusal: &Response) -> io::Result<()> {
+    answer_with(stream, refusal, false)?;
+    stream.shutdown(Shutdown::Write)?;
+    // Closing with data unread would make the system drop the answer.
+    let mut rest = Timed {
+        stream,
+        until: Instant::now() + Duration::from_secs(2),
+    };
+    io::copy(&mut rest, &mut io::sink()).map(|_| ())
+}
+
+fn serve_socket(
+    stream: TcpStream,
+    request: Request,
+    early: Vec<u8>,
+    cors: &Cors,
+    jobs: &mpsc::SyncSender<Job>,
+    active: ActiveGuard,
+) -> io::Result<()> {
+    let refusal = if cors.is_foreign(&request) {
+        Err(Response::text(403, FOREIGN))
+    } else if websocket::count() >= MAX_SOCKETS {
+        Err(busy())
+    } else {
+        websocket::accept(&request)
+    };
+    let answer = match refusal {
+        Ok(answer) => answer,
+        Err(refusal) => return refuse(&stream, &refusal),
+    };
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    let (socket, queue) = Socket::open(stream.try_clone()?);
+    let (reply, decision) = mpsc::channel();
+    let ask = Job::Open {
+        request,
+        socket: Arc::clone(&socket),
+        reply,
+    };
+    let refusal = match jobs.send(ask).map(|_| decision.recv()) {
+        Ok(Ok(None)) => None,
+        Ok(Ok(refusal)) => refusal,
+        _ => Some(busy()),
+    };
+    if let Some(refusal) = refusal {
+        socket.forget();
+        return refuse(&stream, &refusal);
+    }
+    drop(active);
+    let result = websocket::serve(&socket, answer, queue, early, |message| {
+        jobs.send(Job::Message(socket.id, message)).is_ok()
+    });
+    socket.forget();
+    let _ = jobs.send(Job::Closed(socket.id));
+    result
+}
+
+/// A request, and whatever the client sent after it.
+type Received = (Request, Vec<u8>);
+
+fn read_request(stream: &TcpStream, room: &mut Room) -> Result<Option<Received>, Response> {
+    let mut reader = BufReader::new(Timed {
+        stream,
+        until: Instant::now() + REQUEST_DEADLINE,
+    });
     let mut budget = MAX_HEADER_BYTES;
-    let mut next_line = |reader: &mut BufReader<&TcpStream>| -> Result<String, Response> {
-        if started.elapsed() > REQUEST_DEADLINE {
-            return Err(Response::text(408, "408 Tiempo de espera agotado"));
-        }
+    let mut next_line = |reader: &mut BufReader<Timed>| -> Result<String, Response> {
         let mut line = Vec::new();
         let read = reader
             .by_ref()
@@ -266,6 +525,7 @@ fn read_request(stream: &TcpStream, writer: &mut TcpStream) -> Result<Option<Req
         target,
         headers,
         body: Vec::new(),
+        ip: stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default(),
     };
 
     if request.header("transfer-encoding").is_some() {
@@ -281,22 +541,23 @@ fn read_request(stream: &TcpStream, writer: &mut TcpStream) -> Result<Option<Req
         return Err(Response::text(413, "413 Cuerpo demasiado grande (máximo 10 MB)"));
     }
     if length > 0 && request.header("expect").is_some() {
-        let _ = writer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+        let _ = reader.get_mut().write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
     }
     // Grow with the data actually received instead of trusting the declared length.
     let mut chunk = [0u8; 16 * 1024];
     while request.body.len() < length {
-        if started.elapsed() > REQUEST_DEADLINE {
-            return Err(Response::text(408, "408 Tiempo de espera agotado"));
-        }
         let want = chunk.len().min(length - request.body.len());
         match reader.read(&mut chunk[..want]) {
             Ok(0) => return Err(Response::text(400, "400 Cuerpo incompleto")),
-            Ok(n) => request.body.extend_from_slice(&chunk[..n]),
+            Ok(n) if room.set(request.body.len() + n) => {
+                request.body.extend_from_slice(&chunk[..n])
+            }
+            Ok(_) => return Err(busy()),
             Err(_) => return Err(Response::text(408, "408 Tiempo de espera agotado")),
         }
     }
-    Ok(Some(request))
+    let early = reader.buffer().to_vec();
+    Ok(Some((request, early)))
 }
 
 fn reason(status: i64) -> &'static str {
@@ -321,6 +582,7 @@ fn reason(status: i64) -> &'static str {
         411 => "Length Required",
         413 => "Content Too Large",
         422 => "Unprocessable Content",
+        426 => "Upgrade Required",
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
@@ -380,6 +642,7 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             body: Vec::new(),
+            ip: String::new(),
         }
     }
 
@@ -396,6 +659,61 @@ mod tests {
         };
         assert!(!open.is_foreign_write(&post(&[host, ("origin", "https://app.example")])));
         assert!(open.is_foreign_write(&post(&[host, ("origin", "https://evil.example")])));
+    }
+
+    #[test]
+    fn only_the_closest_proxy_is_believed() {
+        let ip = |headers: &[(&str, &str)]| forwarded_ip(&post(headers));
+        let name = "x-forwarded-for";
+        assert_eq!(ip(&[(name, "1.1.1.1, 203.0.113.9")]).as_deref(), Some("203.0.113.9"));
+        assert_eq!(ip(&[(name, "1.1.1.1"), (name, "2001:db8::1")]).as_deref(), Some("2001:db8::1"));
+        assert_eq!(ip(&[(name, "1.1.1.1, x")]), None);
+        assert_eq!(ip(&[]), None);
+    }
+
+    #[test]
+    fn a_name_of_the_internet_is_not_this_computer() {
+        let options = Options { local_only: true, ..Options::default() };
+        for host in ["127.0.0.1:8080", "localhost:8080", "LocalHost", "127.0.0.1"] {
+            assert!(!options.refuses(&post(&[("host", host)])), "{host}");
+        }
+        for host in ["malo.example:8080", "127.0.0.1.malo.example", "localhost.malo.example", ""] {
+            assert!(options.refuses(&post(&[("host", host)])), "{host}");
+        }
+        assert!(options.refuses(&post(&[])));
+        assert!(!Options::default().refuses(&post(&[("host", "malo.example")])));
+    }
+
+    #[test]
+    fn what_clients_send_has_a_limit_together() {
+        let total = AtomicUsize::new(0);
+        let mut rooms: Vec<Room> = (0..13).map(|_| Room::in_total(&total)).collect();
+        let fit = rooms.iter_mut().filter_map(|r| r.set(MAX_BODY_BYTES).then_some(())).count();
+        assert_eq!(fit, 12);
+        // The small ones always fit, and what is given back serves for others.
+        assert!(Room::in_total(&total).set(SMALL));
+        rooms.truncate(5);
+        assert!(rooms[0].set(100));
+        assert_eq!(total.load(Ordering::Relaxed), 4 * MAX_BODY_BYTES);
+        drop(rooms);
+        assert_eq!(total.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn going_little_by_little_does_not_give_more_time() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        thread::spawn(move || {
+            while client.write_all(b"a").is_ok() {
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let started = Instant::now();
+        let timed = Timed { stream: &stream, until: started + Duration::from_millis(300) };
+        let error = BufReader::new(timed).read_until(b'\n', &mut Vec::new()).unwrap_err();
+        assert!(matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

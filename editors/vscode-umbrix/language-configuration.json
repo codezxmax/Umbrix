@@ -3,9 +3,13 @@
     "lineComment": "#",
     "blockComment": ["###", "###"]
   },
+  "wordPattern": {
+    "pattern": "(-?\\d[\\d_]*(\\.\\d+)?)|([\\p{L}_][\\p{L}\\p{N}_]*)",
+    "flags": "u"
+  },
   "indentationRules": {
-    "increaseIndentPattern": "^((?!#).)*\\{[^}\"]*$",
-    "decreaseIndentPattern": "^\\s*\\}"
+    "increaseIndentPattern": "^((?!#).)*[\\{\\[\\(][^\\}\\]\\)\"]*$",
+    "decreaseIndentPattern": "^\\s*[\\}\\]\\)]"
   },
   "brackets": [
     ["{", "}"],
@@ -16,12 +20,21 @@
     ["{", "}"],
     ["[", "]"],
     ["(", ")"],
-    ["\"", "\""]
+    { "open": "\"\"\"", "close": "\"\"\"", "notIn": ["comment"] },
+    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] },
+    { "open": "'''", "close": "'''", "notIn": ["string", "comment"] }
   ],
   "surroundingPairs": [
     ["{", "}"],
     ["[", "]"],
     ["(", ")"],
     ["\"", "\""]
+  ],
+  "onEnterRules": [
+    {
+      "beforeText": "^\\s*#(?!##)\\s?\\S.*$",
+      "afterText": "^\\s*\\S",
+      "action": { "indent": "none", "appendText": "# " }
+    }
   ]
 }

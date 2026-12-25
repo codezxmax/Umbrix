@@ -17,7 +17,6 @@ use "std/result"
 use "std/tensor"
 use "std/forms"
 use "std/office"
-use "std/selfhost"
 use "std/validate"
 use "std/charts"
 use "std/log"
@@ -151,13 +150,6 @@ var hoja = hoja_crear("Ventas", ["producto", "total"])
 hoja = hoja_agregar_fila(hoja, { producto: "A", total: 120 })
 hoja = hoja_agregar_fila(hoja, { producto: "B", total: 80 })
 test_igual("office hoja_sumar_columna", hoja_sumar_columna(hoja, "total"), 200.0)
-
-# 15. std/selfhost.urx (Umbrix analizándose a sí mismo en .urx!)
-def propio = fs.read("std/selfhost.urx")
-def stats_self = selfhost_analizar_codigo(propio)
-test_verdad("selfhost detecta keywords", stats_self.keywords > 10)
-test_verdad("selfhost detecta acciones", stats_self.acciones >= 2)
-test_verdad("selfhost es_keyword('accion')", selfhost_es_keyword("accion"))
 
 # 16. std/validate.urx
 test_verdad("validate email ok", es_email("hola@umbrix.dev"))
@@ -321,12 +313,6 @@ def up_res = upload_guardar("tests/.suite_uploads", "nota.txt", "Hola seguro", [
 test_verdad("upload_guardar ok", up_res.ok)
 test_verdad("upload_guardar existe en disco", fs.exists(up_res.ruta))
 fs.remove(up_res.ruta) or false
-
-# 38. Compilador Self-Hosted (Umbrix ejecutando y transpilando Umbrix en puro .urx!)
-def sh_src = "fijo x = 10\nfijo y = 32\nfijo r = x + y\ndecir r"
-test_verdad("selfhost tokenizar", len(selfhost_tokenizar(sh_src)) >= 10)
-test_igual("selfhost ejecutar", selfhost_ejecutar(sh_src)[0], "42")
-test_contiene("selfhost transpilar a JS", selfhost_a_js(sh_src), "console.log(r);")
 
 # 39. Núcleo Industrial v0.5: SHA-256 nativo FIPS 180-4 + tipos genéricos Result<T, E>
 test_igual("crypto sha256 vector FIPS 'abc'", sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")

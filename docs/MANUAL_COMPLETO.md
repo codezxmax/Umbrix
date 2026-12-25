@@ -1,4 +1,4 @@
-# Manual Completo de Umbrix (`.urx`) — v1.3.0
+# Manual Completo de Umbrix (`.urx`) — v1.4.0
 
 Guía oficial y definitiva para aprender, dominar y construir aplicaciones reales con **Umbrix**, un lenguaje de programación moderno, bilingüe (**Español ↔ Inglés corto**), seguro y con motor nativo en Rust (0 dependencias externas).
 
@@ -15,7 +15,7 @@ Guía oficial y definitiva para aprender, dominar y construir aplicaciones reale
 7. [Control de Flujo y Bucles](#7-control-de-flujo-y-bucles)
 8. [Estructuras (`estructura`), Métodos con `self` y Desestructuración](#8-estructuras-estructura-métodos-con-self-y-desestructuración)
 9. [Manejo Seguro de Errores y Rigor Estilo Rust](#9-manejo-seguro-de-errores-y-rigor-estilo-rust)
-10. [Concurrencia, Módulos y Librería Estándar (48 módulos)](#10-concurrencia-módulos-y-librería-estándar-48-módulos)
+10. [Concurrencia, Módulos y Librería Estándar (60 módulos)](#10-concurrencia-módulos-y-librería-estándar-60-módulos)
     - [10.1 Web y APIs](#101-web-y-apis)
     - [10.2 Aplicaciones de Escritorio](#102-aplicaciones-de-escritorio)
     - [10.3 Bases de Datos y Documentos](#103-bases-de-datos-y-documentos)
@@ -32,21 +32,20 @@ Guía oficial y definitiva para aprender, dominar y construir aplicaciones reale
 
 **Umbrix** (`.urx`) nace con cuatro principios claros:
 
-1. **Legibilidad total, incluso sin saber inglés:** Todas las palabras clave del lenguaje existen en **español natural** (`fijo`, `accion`, `si`, `bucle`, `dar`, `decir`) y en su **equivalente corto en inglés** (`def`, `act`, `when`, `loop`, `give`, `say`). Puedes programar en el estilo que prefieras; ambos compilan al mismo AST y bytecode.
-2. **Seguridad y exigencia estilo Rust:** Sin `null` implícito, inmutabilidad por defecto con `fijo`/`def`, rescate explícito de errores (`??`, `or`, `si_falla`), tipo `Result<T, E>` en `std/result.urx`, y auditoría estricta con `umbrix check --strict` y `umbrix lint`.
+1. **Legibilidad total, incluso sin saber inglés:** Todas las palabras clave del lenguaje existen en **español natural** (`fijo`, `accion`, `si`, `bucle`, `dar`, `decir`) y en su **equivalente corto en inglés** (`def`, `act`, `when`, `loop`, `give`, `say`). Puedes programar en el estilo que prefieras; ambos son el mismo lenguaje.
+2. **Seguridad y exigencia estilo Rust:** `nulo` solo donde el tipo lo permite (`text?`), inmutabilidad por defecto con `fijo`/`def`, rescate explícito de errores (`??`, `or`, `si_falla`), tipo `Result<T, E>` en `std/result.urx`, y auditoría estricta con `umbrix check --strict` y `umbrix lint`.
 3. **Un solo lenguaje para todo:** Web (APIs, SSR, HTML/CSS), aplicaciones de escritorio nativas estilo Tauri, bases de datos, ofimática (CSV, Excel, PDF, Markdown), IA/ML (tensores, embeddings, RAG, puente PyTorch/Ollama/OpenAI) e instaladores `.exe`.
 4. **Cero fricción para el usuario final:** Cuando compilas una web (`umbrix build --web`) o empaquetas una app de escritorio/setup (`umbrix bundle`), las personas que la usen **no necesitan tener Umbrix instalado**.
 
-### Arquitectura de ejecución
+### Formas de ejecutar un programa
 
-Umbrix incluye **4 modos de ejecución** dentro del mismo binario:
-
-| Motor | Comando | Uso ideal |
-|---|---|---|
-| Intérprete AST | `umbrix run app.urx` | Desarrollo rápido, scripts, web servers, FFI |
-| Máquina Virtual Bytecode | `umbrix vm app.urx` | Ejecución acelerada por bytecode (inspeccionable con `disasm`) |
-| Compilador Nativo / Web | `umbrix build app.urx` / `--web` | Binario nativo optimizado o bundle HTML+JS autónomo |
-| Empaquetador Standalone | `umbrix bundle app.urx -o MiApp.exe` | Ejecutable único `.exe` con `.urx` + `std/*.urx` + assets embebidos |
+| Comando | Qué hace |
+|---|---|
+| `umbrix run app.urx` | Lo ejecuta. Es la forma normal de trabajar, y admite todo el lenguaje. |
+| `umbrix bundle app.urx -o MiApp.exe` | Lo convierte en un único programa, con sus módulos y archivos, para equipos sin Umbrix. |
+| `umbrix build --web app.urx` | Lo convierte en una página web que funciona sola. |
+| `umbrix build --node app.urx` | Lo convierte en un programa para Node.js. |
+| `umbrix build app.urx` | Lo traduce a código nativo si puede; si no, lo empaqueta como `bundle`. |
 
 ---
 
@@ -54,17 +53,17 @@ Umbrix incluye **4 modos de ejecución** dentro del mismo binario:
 
 ### Opción A: Instalador gráfico `.exe` en Windows (Recomendada)
 
-1. Descarga **`Umbrix-Setup-v1.3.0.exe`** desde [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.3.0).
+1. Descarga **`Umbrix-Setup-v1.4.0.exe`** desde [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.4.0).
 2. Ejecútalo. El instalador copia automáticamente:
    - El binario `umbrix.exe` (con icono oficial azul moderno).
-   - Los 48 módulos de la librería estándar en `%USERPROFILE%\.umbrix\std\`.
+   - Los 60 módulos de la librería estándar en `%USERPROFILE%\.umbrix\std\`.
    - Añade Umbrix al `PATH` del usuario.
    - Instala la extensión oficial de VS Code si detecta `code`.
 3. Abre una nueva terminal y verifica:
 
 ```powershell
 umbrix --version
-# Umbrix 1.3.0
+# Umbrix 1.4.0
 ```
 
 ### Opción B: Linux y macOS
@@ -110,7 +109,7 @@ usar "std/text"
 
 # 2. DATOS — Define constantes y datos inmutables
 fijo lenguaje = "Umbrix"
-fijo version = "1.3.0"
+fijo version = "1.4.0"
 
 # 3. ACCIONES — Declara la lógica reutilizable
 accion saludar(nombre: text) -> text => "Hola, {nombre}. Bienvenido a {lenguaje} v{version}"
@@ -175,6 +174,7 @@ Umbrix te permite escribir 100% en español, 100% en forma corta, o combinarlas 
 | `si_falla` | `or` / `??` | Rescate seguro si una expresión falla |
 | `paralelo` | `spawn` | Ejecutar bloque en hilo paralelo |
 | `puente` | `bridge` | Ejecutar código externo (Python, Node.js, etc.) |
+| `nulo` | `null` | Ningún valor |
 | `verdadero` | `true` | Booleano verdadero |
 | `falso` | `false` | Booleano falso |
 
@@ -194,6 +194,8 @@ Umbrix te permite escribir 100% en español, 100% en forma corta, o combinarlas 
 | `text` | `"Hola Umbrix"` | Cadena UTF-8 (**siempre comillas dobles**) |
 | `[T]` | `[1, 2, 3]`, `["a", "b"]` | Lista ordenada |
 | `map` | `{ nombre: "Ana", edad: 28 }` | Mapa / diccionario clave-valor |
+| `text?` | `"Ana"` o `nulo` | Un valor que puede faltar |
+| `accion(int) -> bool` | `\x => x > 0` | Una acción que se guarda o se entrega a otra |
 | `Result<T, E>` | `ok(10)`, `err("falló")` | Resultado seguro (vía `std/result`) |
 
 ### `fijo` (inmutable) vs `dato` (mutable)
@@ -265,6 +267,20 @@ fijo estilo = '''
 decir estilo
 ```
 
+### Dar formato a los números
+
+Después de dos puntos puedes decir cómo mostrar un valor:
+
+```umbrix
+fijo precio = 1234567.891
+decir "{precio:.2}"              # 1234567.89
+decir "{precio:miles.2}"         # 1.234.567,89
+decir "{0.256:.1%}"              # 25.6%
+decir "{42:06}"                  # 000042
+decir "[{"Ana":<8}] [{7:>4}]"    # alinear a la izquierda y a la derecha
+decir "{255:x} {5:b}"            # ff 101
+```
+
 ### Asignación abreviada
 
 `x += 1` equivale a `x = x + 1`. También existen `-=`, `*=`, `/=` y `%=`, y funcionan con campos y posiciones: `caja.total += 5`, `lista[0] -= 1`.
@@ -302,7 +318,38 @@ decir saludar("Ana")
 decir saludar("Ana", "?")
 ```
 
+### Argumentos por nombre y listas de argumentos
+
+```umbrix
+accion reservar(quien: text, noches: int = 1, desayuno: bool = falso) -> text {
+    dar "{quien}: {noches} noche(s), desayuno {desayuno}"
+}
+decir reservar("Ana", desayuno: verdadero)
+decir reservar(noches: 3, quien: "Leo")
+fijo datos = ["Eva", 2]
+decir reservar(...datos)
+```
+
+`...` también une listas y mapas: `[...a, 4]`, `{ ...config, ancho: 20 }`.
+
+### Tipos genéricos
+
+Cuando una acción sirve para cualquier tipo, nómbralo entre `< >`. Umbrix lo deduce en cada llamada:
+
+```umbrix
+accion primero<T>(lista: [T], respaldo: T) -> T {
+    si len(lista) == 0 { dar respaldo }
+    dar lista[0]
+}
+fijo n: int = primero([7, 8], 0)
+fijo t: text = primero(["a"], "")
+decir "{n} {t}"
+```
+
 ### Lambdas (`\param => expr`)
+
+Si necesitas varias líneas, usa un bloque: `\texto { ... dar resultado }`.
+
 
 ```umbrix
 fijo sumar = \a, b => a + b
@@ -358,6 +405,24 @@ segun rol {
     "editor" => decir "Puede editar contenido"
     _ => decir "Solo lectura"
 }
+```
+
+Un caso puede ser un rango, varias alternativas, una condición, o la forma de una lista o un mapa. Los nombres que aparecen dentro reciben lo que hay en ese lugar:
+
+```umbrix
+accion describir(x) -> text => segun x {
+    nulo => "nada"
+    0 | 1 => "cero o uno"
+    2..10 => "pocos"
+    [solo] => "una lista con {solo}"
+    [primero, ...resto] => "empieza con {primero} y siguen {len(resto)}"
+    { tipo: "perro", nombre } => "un perro que se llama {nombre}"
+    _ si type_of(x) == "text" => "el texto {x}"
+    _ => "otra cosa"
+}
+decir describir(7)
+decir describir([1, 2, 3])
+decir describir({ tipo: "perro", nombre: "Toby" })
 ```
 
 ### `si` y `segun` como valores
@@ -416,6 +481,8 @@ bucle posicion_fruta, fruta en frutas {
 }
 ```
 
+Los rangos pueden incluir el final y avanzar de a varios: `1..=10`, `0..100 paso 5`, `10..0 paso -1`.
+
 ---
 
 ## 8. Estructuras (`estructura`), Métodos con `self` y Desestructuración
@@ -466,7 +533,57 @@ decir Estado["Anulado"]            # desde un texto; rescátalo con ?? si puede 
 bucle nombre_estado, valor en Estado { decir "{nombre_estado}: {color(valor)}" }
 ```
 
-En la forma corta se escribe `enum`. Al convertirlas a JSON o guardarlas en SQLite, las opciones son su nombre como texto.
+Una opción puede llevar datos. Al revisarla con `segun`, les pones nombre:
+
+```umbrix
+opciones Figura {
+    Circulo(radio: float),
+    Rectangulo(ancho: float, alto: float),
+    Punto
+}
+
+accion area(f: Figura) -> float => segun f {
+    Figura.Circulo(r) => math.pi * r * r
+    Figura.Rectangulo(a, b) => a * b
+    Figura.Punto => 0.0
+}
+decir "{area(Figura.Circulo(2.0)):.2}"
+decir area(Figura.Rectangulo(3.0, 4.0))
+```
+
+En la forma corta se escribe `enum`. En JSON, una opción simple es su nombre como texto, y una con datos es `{"tipo": "Circulo", "radio": 2}`.
+
+### Contratos (`contrato`)
+
+Un contrato dice qué acciones debe tener una estructura. Así una acción puede recibir cualquiera que lo cumpla:
+
+```umbrix
+contrato Animal {
+    accion nombre(self) -> text
+    accion saludo(self) -> text => "Hola, soy {self.nombre()}"
+}
+estructura Perro: Animal {
+    apodo: text
+    accion nombre(self) -> text => self.apodo
+}
+accion presentar(a: Animal) => decir a.saludo()
+presentar(Perro { apodo: "Toby" })
+```
+
+Si a `Perro` le falta `nombre`, Umbrix lo avisa antes de ejecutar. `saludo` tiene cuerpo, así que se hereda.
+
+### Operadores en tus estructuras
+
+Declara `mas`, `menos`, `por`, `entre`, `comparar`, `igual` o `a_texto` para que tus estructuras funcionen con `+`, `-`, `*`, `/`, `<`, `==` y `decir`:
+
+```umbrix
+estructura Vector {
+    x: int, y: int
+    accion mas(self, o: Vector) -> Vector => Vector { x: self.x + o.x, y: self.y + o.y }
+    accion a_texto(self) -> text => "({self.x}, {self.y})"
+}
+decir Vector { x: 1, y: 2 } + Vector { x: 3, y: 4 }
+```
 
 ### Desestructuración de mapas y listas
 
@@ -478,13 +595,39 @@ decir "{nombre} vive en {pais}"
 fijo coordenadas = [10, 20, 30]
 fijo [x, y] = coordenadas
 decir "x = {x}, y = {y}"
+
+fijo [primera, ...demas] = coordenadas
+fijo { activo, ...resto } = usuario
+decir "{primera} {demas} {resto}"
 ```
 
 ---
 
 ## 9. Manejo Seguro de Errores y Rigor Estilo Rust
 
-### Cero `null` y rescate en una línea (`or` / `si_falla` / `??`)
+### Valores que pueden faltar: `nulo`
+
+Un tipo con `?` admite `nulo`. Umbrix te obliga a pensar en ese caso antes de usar el valor, así que un dato que falta no rompe el programa más tarde:
+
+```umbrix
+accion buscar_edad(nombre: text) -> int? {
+    si nombre == "Ana" { dar 30 }
+    dar nulo
+}
+
+decir buscar_edad("Leo") ?? 0        # con un respaldo
+fijo edad = buscar_edad("Ana")
+si edad != nulo {
+    decir edad + 1                   # aquí Umbrix sabe que hay un número
+}
+
+fijo cliente = { nombre: "Ana", direccion: nulo }
+decir cliente?.direccion?.calle ?? "sin calle"
+```
+
+Sin el respaldo o la comparación, `umbrix check` responde: `El valor puede ser 'nulo': compáralo antes, o dale un respaldo con '??'`.
+
+### Rescate en una línea (`or` / `si_falla` / `??`)
 
 Cuando una operación puede fallar (parsear un número inválido, dividir por cero, leer un archivo inexistente), resuelve el fallo en la misma línea:
 
@@ -510,6 +653,29 @@ decir retirar(100, 500) ?? 0
 
 fijo r = intentar(\() => retirar(100, 500))
 si r.ok { decir r.valor } sino { decir "No se pudo: {r.error}" }
+```
+
+Si son varios pasos, usa el bloque `intentar`:
+
+```umbrix
+intentar {
+    fijo texto = fs.read("config.json")
+    decir json.parse(texto)
+} si_falla motivo {
+    decir "No se pudo leer la configuración: {motivo}"
+}
+```
+
+Cuando nadie atiende un error, Umbrix muestra dónde ocurrió y qué acciones llevaron hasta ahí:
+
+```text
+Error de ejecución: División por cero
+  --> app.urx:1:44
+    |
+  1 | accion mitad(a: int, b: int) -> int => a / b
+    |                                        ^^^^^
+  en 'mitad', llamada desde app.urx:3
+  en 'calcular', llamada desde app.urx:6
 ```
 
 ### Tipo `Result<T, E>` (`std/result.urx`)
@@ -564,9 +730,11 @@ test_verdad("nunca es impar", doble(3) % 2 == 0)
 test_resumen()
 ```
 
+`umbrix test --cobertura` dice qué líneas no prueba nadie, y `--vigilar` repite las pruebas cada vez que guardas. Los archivos de prueba se ejecutan a la vez: si los tuyos comparten un archivo en disco, usa `--hilos 1`.
+
 ---
 
-## 10. Concurrencia, Módulos y Librería Estándar (48 módulos)
+## 10. Concurrencia, Módulos y Librería Estándar (60 módulos)
 
 ### Concurrencia con `paralelo` / `spawn`
 
@@ -595,19 +763,39 @@ decir esperar(varias)
 
 `mapear_paralelo(lista, accion)` de `std/collections` hace lo mismo en un paso.
 
+Para que las tareas se comuniquen mientras trabajan, usa un canal:
+
+```umbrix
+fijo trabajos = canal.crear()
+fijo obrero = paralelo {
+    dato total = 0
+    bucle n en trabajos { total += n }
+    dar total
+}
+bucle n en 1..=10 { canal.enviar(trabajos, n) }
+canal.cerrar(trabajos)
+decir esperar(obrero)
+```
+
+`canal.recibir(c, milisegundos)` espera un solo valor. Como cada tarea trabaja con copias, no hay forma de que dos se pisen los datos.
+
+Con un archivo sí puede pasar: si dos tareas lo leen, lo cambian y lo guardan a la vez, se pierde lo de una. `canal.turno("nombre", accion)` ejecuta la acción mientras ninguna otra tarea tiene el turno de ese nombre, y `fs.replace(ruta, texto)` guarda el archivo entero de una vez, con los mismos permisos que tenía.
+
 ### Funciones siempre disponibles
 
 No necesitan `usar`. Las que tienen nombre en español también aceptan el corto (`sort`, `keys`, `slice`...).
 
 | Para | Funciones |
 |---|---|
-| Listas | `len`, `push`, `pop`, `map`, `filter`, `sum`, `reverse`, `join`, `contains`, `ordenar`, `ordenar_por(lista, \x => clave)`, `cortar(lista, desde, hasta)`, `posicion(lista, x)`, `quitar(lista, indice)` |
+| Listas | `len`, `push`, `pop`, `map`, `filter`, `sum`, `reverse`, `join`, `contains`, `ordenar`, `ordenar_por(lista, \x => clave)`, `cortar(lista, desde, hasta)`, `posicion(lista, x)`, `quitar(lista, indice)`, `reducir(lista, inicial, \a, x => ...)`, `rango(inicio, fin, paso)` |
 | Mapas | `claves`, `valores`, `contains(mapa, clave)`, `quitar(mapa, clave)` |
-| Textos | `len`, `upper`, `lower`, `trim`, `split`, `replace`, `contains`, `starts_with`, `ends_with`, `cortar(texto, desde, hasta)`, `posicion(texto, parte)` |
+| Textos | `len`, `upper`, `lower`, `trim`, `split`, `replace`, `contains`, `starts_with`, `ends_with`, `cortar(texto, desde, hasta)`, `posicion(texto, parte)`, `formatear(valor, ".2")`, `codigo("ñ")`, `caracter(241)` |
 | Errores y tareas | `fallar`, `intentar`, `esperar` |
 | `math` | `sqrt`, `pow`, `abs`, `floor`, `ceil`, `trunc`, `round(x, decimales)`, `min`, `max`, `sin`, `cos`, `tan`, `log(x, base)`, `log10`, `exp`, `random`, `random_int(min, max)`, `pi`, `e` |
 | `fs` | `read`, `write`, `append`, `exists`, `remove`, `remove_dir(ruta, con_contenido)`, `list`, `walk`, `stat`, `mkdir`, `copy`, `rename` |
-| `os` | `args`, `cwd`, `env`, `name`, `exit`, `notify` |
+| `os` | `args`, `cwd`, `env`, `name`, `exit`, `notify`, `run(programa, argumentos, entrada)` |
+| `canal` | `crear`, `enviar`, `recibir`, `cerrar` |
+| `bits` | `y`, `o`, `xor`, `no`, `izquierda`, `derecha` |
 | `http` | `get`, `post`, `put`, `patch`, `delete`, `request` |
 
 `ordenar` sigue el orden del diccionario: no distingue mayúsculas ni tildes, y pone la ñ después de la n. En `cortar`, las posiciones negativas cuentan desde el final: `cortar("umbrix", -3)` da `"rix"`.
@@ -616,11 +804,22 @@ No necesitan `usar`. Las que tienen nombre en español también aceptan el corto
 
 Cuando escribes `usar "std/math"`, Umbrix busca el módulo automáticamente en:
 
-1. La carpeta actual de trabajo y las superiores al script que estás ejecutando.
+1. La carpeta `std/` de tu proyecto, si la tiene. El proyecto es la carpeta más cercana a tu archivo, hacia arriba, que contiene un `umbrix.toml`.
 2. El propio programa `umbrix`, que lleva dentro la librería estándar completa.
 3. La carpeta `.umbrix/std` de tu usuario, por si quieres agregar módulos propios.
 
+Los demás módulos se buscan junto al archivo que los usa, y los paquetes en `.umbrix_modules`, en esa carpeta o en las que la contienen. La carpeta donde estás parado no cuenta: ejecutar un programa tuyo desde la carpeta de otra persona nunca carga código de ella.
+
 Por eso puedes ejecutar cualquier `.urx` desde cualquier carpeta (o con el botón ▶ de VS Code) sin errores de ruta.
+
+Cada archivo tiene sus propios nombres: puedes llamar `leer` a una acción aunque un módulo tenga otra igual, y cada uno seguirá usando la suya. Si dos módulos que importas comparten un nombre, dale un alias a uno:
+
+```umbrix
+usar "std/csv" como csv
+decir csv.csv_parse("a,b\n1,2")
+```
+
+Los nombres que empiezan con `_` son privados: solo se ven en su archivo.
 
 ### Recetas prácticas de la librería estándar
 
@@ -629,7 +828,7 @@ Por eso puedes ejecutar cualquier `.urx` desde cualquier carpeta (o con el botó
 Servidor rápido en 1 línea (`examples/servidor_web.urx`):
 
 ```umbrix
-http.serve(8080, \req => "Hola desde Umbrix v1.3.0! Método: {req.method}, Ruta: {req.path}")
+http.serve(8080, \req => "Hola desde Umbrix v1.4.0! Método: {req.method}, Ruta: {req.path}")
 ```
 
 API JSON + HTML con `std/web` y `std/ui`:
@@ -642,8 +841,8 @@ accion rutas(req) {
     si req.path == "/api/estado" {
         dar ok_json({ servicio: "Umbrix API", activo: verdadero })
     }
-    fijo hero = ui_hero("UMBRIX WEB", "Hola Mundo", "Servido en puro .urx", ui_badge("v1.3.0"))
-    dar web.html(pagina_html("Inicio", hero))
+    fijo hero = ui_hero("UMBRIX WEB", "Hola Mundo", "Servido en puro .urx", ui_badge("v1.4.0"))
+    dar pagina_html("Inicio", hero)
 }
 
 web.serve(8080, rutas)
@@ -661,7 +860,7 @@ router_delete(rutas, "/usuarios/:id", \req => web.status(200, "Borrado {req.para
 router_iniciar(rutas, 8080)
 ```
 
-Cada petición `req` es un mapa con `method`, `path`, `params`, `query`, `headers` (nombres en minúsculas), `cookies` y `body`. Si viene de un formulario HTML, `web.form(req.body)` devuelve sus campos. Para añadir cabeceras o cookies a la respuesta:
+Cada petición `req` es un mapa con `method`, `path`, `params`, `query`, `headers` (nombres en minúsculas), `cookies`, `ip` y `body`. Si viene de un formulario HTML, `web.form(req.body)` devuelve sus campos. Para añadir cabeceras o cookies a la respuesta:
 
 ```umbrix
 usar "std/web"
@@ -670,7 +869,7 @@ usar "std/session"
 
 accion entrar(req) {
     fijo datos = json.parse(req.body) ?? { usuario: "", clave: "" }
-    si !auth_login("usuarios.json", datos.usuario, datos.clave).ok => dar web.status(401, "Credenciales inválidas")
+    si !auth_login("usuarios.json", datos.usuario, datos.clave, req.ip).ok => dar web.status(401, "Credenciales inválidas")
     fijo s = session_crear("sesiones.json", datos.usuario, "miembro")
     dar con_cookie(web.text("Bienvenido"), "sesion", s.token)
 }
@@ -690,6 +889,9 @@ web.serve(8080, { "POST /entrar": entrar, "GET /perfil": perfil })
 - Los textos de `std/ui`, `std/html`, `std/forms`, `std/csv`, `std/charts` y `std/office` se escapan solos. Los parámetros que aceptan HTML (`cuerpo`, `contenido`, `acciones`...) no: pasa por `web.escape()` los datos de usuarios que pongas ahí.
 - Otras páginas web no pueden leer tu servidor ni enviarle formularios. Si tu frontend está en otro dominio, autorízalo: `web.serve(8080, rutas, { cors: "https://mi-app.com" })`. También acepta una lista, o `"*"` para cualquiera.
 - El cuerpo de una petición admite hasta 10 MB. Los clientes lentos no bloquean al resto, aunque las acciones se ejecutan de una en una.
+- Si una acción falla, quien visita solo ve "500 Error interno": el detalle sale en la consola del servidor.
+
+**Publicarlo en internet:** el servidor solo escucha en `127.0.0.1`, así que delante va un proxy (nginx, Caddy, Cloudflare Tunnel...). Díselo con `web.serve(8080, rutas, { proxy: verdadero })`: así `req.ip` es la dirección de cada persona, que el proxy anota al final de `X-Forwarded-For`, y no la del proxy, igual para todas. No lo actives sin un proxy, porque entonces cualquiera podría inventar su dirección. Si en cambio el programa es solo para tu equipo, `{ solo_local: verdadero }` rechaza a quien llegue con otro nombre; `desktop_app` ya lo hace.
 
 **Consultar otros servicios:** `http.get(url)` y `http.post(url, datos)` devuelven el texto de la respuesta. Si necesitas el código o las cabeceras usa `http.request`:
 
@@ -705,6 +907,43 @@ si r.ok { decir json.parse(r.body) } sino { decir "Respondió {r.status}" }
 
 Hay una aplicación completa, con cuentas, base de datos y exportación, en [`examples/inventario`](../examples/inventario).
 
+**Formularios:** `std/formulario` revisa lo que envió la persona y entrega los datos ya convertidos. Los campos que nadie pidió se descartan.
+
+```umbrix
+usar "std/formulario"
+
+fijo inscripcion = formulario({
+    nombre: campo_texto(2, 60),
+    edad: campo_entero(18, 120),
+    correo: campo_correo(),
+    nacimiento: campo_fecha().opcional()
+})
+fijo r = inscripcion.revisar({ nombre: "Ana", edad: "15", correo: "ana@ejemplo.com" })
+decir r.errores          # { edad: "Debe ser 18 o más" }
+```
+
+En un servidor le pasas `web.form(req.body)` o `json.parse(req.body)`.
+
+**En vivo con WebSockets:** una ruta que empieza con `WS` mantiene la conexión abierta, y el servidor puede escribir a las páginas cuando quiera:
+
+```umbrix
+usar "std/ws"
+
+fijo sala = Sala {}
+web.serve(8080, {
+    "GET /": \_req => web.file("chat.html"),
+    "WS /chat": {
+        abrir: \c { sala.entrar(c) },
+        mensaje: \c, texto { sala.difundir(texto) },
+        cerrar: \c { sala.salir(c) }
+    }
+})
+```
+
+[`examples/chat.urx`](../examples/chat.urx) es un chat completo.
+
+**Proteger tu servidor:** `std/limite` cuenta cuántas veces hace algo una persona, `csrf_campo` y `csrf_valido` de `std/session` protegen los formularios de quien inició sesión, y `carpeta_publica("publico")` de `std/web` entrega los archivos de una carpeta sin dejar salir de ella. `auth_login` recibe `req.ip` como cuarto dato para frenar a quien prueba claves sin dejar afuera a los demás.
+
 También dispones de `std/ssr` (`ssr_si`, `ssr_tabla`, `ssr_escapar_html`), `std/session` (`session_crear`, `csrf_nuevo`), `std/cache`, `std/upload`, `std/template` y `std/forms` (`form_texto`, `form_ventana`).
 
 #### 10.2 Aplicaciones de Escritorio
@@ -718,13 +957,52 @@ usar "std/ui"
 
 accion app_rutas(req) {
     fijo tarjeta = ui_card("Panel Nativo", "Esta ventana corre sin Electron, en puro .urx.")
-    dar web.html(pagina_html("Mi App", tarjeta))
+    dar pagina_html("Mi App", tarjeta)
 }
 
 desktop_app("Mi App Umbrix", 8090, 1024, 680, app_rutas)
 ```
 
+**Dibujos y juegos** con `std/lienzo`. Entregas la acción que dibuja cada cuadro:
+
+```umbrix
+usar "std/lienzo"
+
+dato x = 0.0
+lienzo_abrir(400, 300, "Mi juego")
+lienzo_animar(\segundos {
+    si tecla("derecha") { x += 200.0 * segundos }
+    dibujar_fondo("negro")
+    dibujar_circulo(x, 150, 20, "amarillo")
+})
+```
+
+`umbrix run` lo abre en una ventana del navegador, y `umbrix build --web juego.urx` crea una página que puedes publicar. [`examples/juego.urx`](../examples/juego.urx) es el juego de la serpiente; también puedes [jugarlo en el editor en línea](https://codezxmax.github.io/Umbrix/).
+
 #### 10.3 Bases de Datos y Documentos
+
+**Tablas sin escribir SQL** con `std/tabla`. La tabla se crea sola, y si más adelante agregas columnas a su descripción los datos se conservan:
+
+```umbrix
+usar "std/tabla"
+
+fijo bd = base_datos("tienda.sqlite")
+fijo clientes = bd.tabla("clientes", {
+    nombre: "text",
+    correo: "text unico",
+    edad: "int?",
+    saldo: "decimal = 0"
+})
+
+si clientes.donde("correo", "ana@ejemplo.com").contar() == 0 {
+    fijo ana = clientes.crear({ nombre: "Ana", correo: "ana@ejemplo.com" })
+    ana.edad = 30
+    clientes.guardar(ana)
+}
+decir clientes.donde("edad", ">=", 18).orden("nombre").limite(10).todos()
+```
+
+`bd.transaccion(\ { ... })` guarda todo junto o nada, y `bd.migrar([...])` hace cambios más profundos; llámalo antes de `bd.tabla`.
 
 Base de datos documental JSON nativa (0 dependencias) con `std/db`:
 
@@ -733,13 +1011,14 @@ usar "std/db"
 
 fijo base = db_abrir("datos_demo.json")
 db_insertar(base, { nombre: "Ana", area: "Ingeniería" })
-db_guardar(base)
 
 fijo encontrados = db_buscar(base, "nombre", "Ana")
 decir "Coincidencias: {len(encontrados)}"
 ```
 
 `db_abrir` da error si el archivo existe pero está dañado, para no sobrescribir datos recuperables. Si prefieres continuar, rescátalo: `db_abrir(ruta) ?? { ruta: ruta, registros: [] }`.
+
+Si varias tareas cambian el mismo archivo, usa `db_cambiar("datos_demo.json", \db { push(db.registros, { nombre: "Leo" }) })`: lo lee, lo cambia y lo guarda sin que otra tarea del programa se cruce en el medio.
 
 SQLite mediante `std/sql`, sin instalar nada: Umbrix usa la copia que incluyen Windows 10 y 11, macOS y casi todos los Linux. Cuando la consulta lleve datos, usa siempre las versiones con parámetros (`?`), que evitan la inyección SQL:
 
@@ -752,6 +1031,33 @@ decir sql_query_params("notas.sqlite", "SELECT * FROM notas WHERE texto LIKE ?",
 ```
 
 `sql_exec` devuelve `"OK"` o `"[Error SQL] detalle"`. `sql_query` lanza un error si la consulta está mal escrita: rescátalo con `?? []` si prefieres una lista vacía.
+
+**Dinero** con `std/decimal`: cifras exactas, sin los errores de redondeo de `float`.
+
+```umbrix
+usar "std/decimal"
+
+fijo precio = decimal("19990.50")
+decir "Total: ${precio * 3:miles.2}"
+decir decimal("100.00").repartir(3)
+```
+
+`std/grande` tiene enteros sin límite de tamaño; `std/fraccion`, fracciones exactas; y `std/estadistica`, `media`, `mediana`, `desviacion`, `percentil` y `correlacion`.
+
+**Tareas que se repiten** con `std/cron`:
+
+```umbrix
+usar "std/cron"
+
+accion respaldar() { decir "Respaldando..." }
+
+fijo agenda = Agenda {}
+agenda.agregar("lunes a viernes 08:30", respaldar)
+agenda.agregar("cada 15 minutos", respaldar)
+paralelo { agenda.iniciar() }
+```
+
+**Configuración y opciones de terminal:** `std/config` lee TOML, INI, `.env` y JSON con valores por defecto, y `std/argumentos` interpreta las opciones de tu programa y escribe su ayuda.
 
 Fechas con `std/datetime`, en la hora local del equipo:
 
@@ -768,8 +1074,8 @@ decir fecha_normal("25/12/2026")
 
 Indexado documental con `std/docs`, y ofimática completa:
 - `std/csv`: `csv_parse(texto, separador)`, `csv_stringify`, `csv_tabla_html`. Entiende las celdas entre comillas; Excel en español suele separar con `";"`.
-- `std/office`: `doc_crear`, `doc_agregar_seccion`, `doc_a_markdown`, `doc_a_html`, `hoja_crear`, `hoja_exportar_csv`.
-- `std/excel`: `excel_exportar` (usa `openpyxl` si está instalado, con fallback automático a CSV).
+- `std/office`: `doc_crear`, `doc_agregar_seccion`, `doc_a_markdown`, `doc_a_html`, `hoja_crear`, `hoja_exportar_csv` (con `proteger: verdadero` si otras personas escribieron los datos).
+- `std/excel`: `excel_exportar` (usa `openpyxl` si está instalado, con fallback automático a CSV). Un texto que empieza con `=` queda como texto; para escribir fórmulas pasa `formulas: verdadero`.
 - `std/pdf`: `pdf_info`, `pdf_extraer_texto`, `pdf_unir` (vía `pypdf`).
 
 #### 10.4 IA y Machine Learning
@@ -840,13 +1146,13 @@ decir "Entornos detectados: {entorno}"
 
 También están disponibles `ts_run` y `php_run` dentro de `std/interop.urx`.
 
-Para pasar datos a un script de Python usa `py_valor`, nunca los pegues entre comillas: `py_run("print(len(" + py_valor(lista) + "))")`.
+Para pasar datos a un script de Python usa `py_valor`, nunca los pegues entre comillas: `py_run("print(len(" + py_valor(lista) + "))")`. `py_aislado` hace lo mismo que `py_run` sin importar los archivos `.py` de la carpeta actual.
 
 ### Qué es nativo vs qué requiere runtime externo
 
 | Categoría | Módulos |
 |---|---|
-| **100% Nativos (0 deps externas)** | `sql`, `notify`, `web.serve`, `desktop`, `ui`, `forms`, `charts`, `ssr`, `session`, `cache`, `upload`, `db`, `docs`, `office`, `csv`, `crypto` (SHA-256, Base64, UUID v4), `datetime`, `regex`, `tensor`, `embeddings`, `installer`, `selfhost`, `math`, `collections`, `text`, `result`, `test`, `validate`, `log` |
+| **100% Nativos (0 deps externas)** | `sql`, `notify`, `web.serve`, `desktop`, `ui`, `forms`, `charts`, `ssr`, `session`, `cache`, `upload`, `db`, `docs`, `office`, `csv`, `crypto` (SHA-256, Base64, UUID v4), `datetime`, `regex`, `tensor`, `embeddings`, `installer`, `math`, `collections`, `text`, `result`, `test`, `validate`, `log` |
 | **Con puente externo opcional** | `pdf` (`pypdf`), `ocr` (`rapidocr_onnxruntime`), `pytorch` (`torch`), `image` (`PIL`), `excel` (`openpyxl`, fallback CSV), `email` (`smtplib`), `zip`, `interop` (`py_run`, `js_run`, `ts_run`, `php_run`) |
 
 ### Llamar a Umbrix desde C, Python, C#, Go y Node.js (`umbrix_ffi.dll`)
@@ -868,49 +1174,85 @@ Umbrix exporta una librería C-ABI (`umbrix_ffi.dll` + `crates/umbrix-ffi/includ
 | `umbrix` | Inicia la consola interactiva (REPL) |
 | `umbrix <archivo.urx>` | Ejecuta directamente un archivo Umbrix |
 | `umbrix run <archivo.urx> [argumentos]` | Ejecuta con el intérprete completo. El programa lee los argumentos con `os.args()` |
-| `umbrix test [carpeta o archivo]` | Ejecuta las pruebas del proyecto |
-| `umbrix vm <archivo.urx>` | Ejecuta en la Máquina Virtual de Bytecode |
-| `umbrix disasm <archivo.urx>` | Muestra el bytecode desensamblado |
-| `umbrix build <archivo.urx> [-o out]` | Compila a ejecutable nativo (`.exe`) |
+| `umbrix test [carpeta o archivo]` | Ejecuta las pruebas del proyecto. Admite `--cobertura`, `--vigilar`, `--filtro texto` y `--hilos n` |
+| `umbrix depurar <archivo.urx>` | Ejecuta paso a paso, mostrando las variables |
+| `umbrix perfil <archivo.urx>` | Muestra cuánto tarda cada acción y cuántas veces se llama |
+| `umbrix build <archivo.urx> [-o out]` | Crea un programa independiente, en código nativo si se puede |
 | `umbrix build --web <archivo.urx>` | Compila a bundle web HTML+JS autónomo |
+| `umbrix build --node <archivo.urx> [-o app.js]` | Compila a un programa para Node.js |
 | `umbrix bundle <app.urx> [-o out.exe]` | Empaqueta app o setup en un `.exe` único independiente |
 | `umbrix update [--check]` | Comprueba o instala la última versión desde GitHub Releases |
-| `umbrix add github:usuario/repo` | Descarga un paquete en `.umbrix_modules/` y lo agrega a `umbrix.toml` |
-| `umbrix install` | Descarga los paquetes de `umbrix.toml` que falten |
-| `umbrix new <proyecto>` | Crea un proyecto nuevo con `umbrix.toml` |
-| `umbrix fmt <archivo.urx>` | Formatea un archivo `.urx` |
+| `umbrix add github:usuario/repo[@v1.0]` | Descarga un paquete en `.umbrix_modules/` y lo agrega a `umbrix.toml` |
+| `umbrix install` | Descarga los paquetes del proyecto, en la versión exacta de `umbrix.lock` |
+| `umbrix actualizar [paquete]` | Trae la última versión de los paquetes |
+| `umbrix new <proyecto> [--plantilla p]` | Crea un proyecto con sus pruebas: `consola`, `web`, `api` o `juego` |
+| `umbrix fmt [rutas] [--revisar]` | Ordena los espacios del código. Con `--revisar` solo avisa, para usarlo en CI |
 | `umbrix check <archivo.urx> [--strict]` | Verifica sintaxis y tipos (modo estricto opcional) |
 | `umbrix lint <archivo.urx>` | Auditoría estricta estilo Rust |
-| `umbrix doc [carpeta] [-o api.html]` | Genera documentación HTML a partir de archivos `.urx` |
-| `umbrix bench <archivo.urx>` | Compara rendimiento: Intérprete vs VM vs Nativo `.exe` |
+| `umbrix doc [carpeta] [-o api.html]` | Genera una página con lo que ofrece cada módulo, a partir de su código y comentarios |
+| `umbrix bench <archivo.urx>` | Mide cuánto tarda, también compilado |
 | `umbrix dev <archivo.urx>` | Ejecución con Hot-Reload automático al guardar |
 | `umbrix tokens <archivo.urx>` | Muestra la lista de tokens del lexer |
 | `umbrix ast <archivo.urx>` | Muestra el árbol sintáctico abstracto (AST) |
-| `umbrix repl` | Inicia el REPL interactivo explícitamente |
-| `umbrix --version` | Muestra la versión instalada (`Umbrix 1.3.0`) |
+| `umbrix repl` | Inicia el REPL interactivo explícitamente. `:ayuda` muestra lo que se puede hacer |
+| `umbrix lsp` | Ayuda para editores, con el protocolo LSP |
+| `umbrix --version` | Muestra la versión instalada (`Umbrix 1.4.0`) |
 
-### ¿Cuándo usar `run`, `vm`, `build` o `bundle`?
+### ¿Cuándo usar `run`, `build` o `bundle`?
 
 - **`run`**: Mientras desarrollas, pruebas APIs, apps de escritorio o scripts que usan FFI/HTTP/puentes.
-- **`vm`** (experimental): Cuando quieres ejecutar scripts computacionales en la máquina virtual de bytecode (más rápida que AST para bucles y cálculo).
-- **`build` / `build --web`**: Para generar un binario nativo rápido (`fib_nativo.urx`) o una página HTML+JS que cualquiera abre en un navegador sin instalar Umbrix.
+- **`build`**: Para programas de cálculo. Con los tipos anotados (`fib_nativo.urx`) se traduce a código nativo mediante `rustc`; si usa algo que no se puede traducir, crea un paquete igual que `bundle`.
+- **`build --web`**: Para una página HTML+JS que cualquiera abre en un navegador sin instalar Umbrix.
 - **`bundle`**: Para distribuir tu app de escritorio o tu instalador Setup como un **único archivo `.exe`** con todos tus módulos `.urx`, `std/*.urx` y assets empaquetados dentro.
 
 ---
 
-### Qué admite cada motor
+### Qué admite cada forma
 
-| | `run` / `bundle` | `build --web` | `vm` (experimental) | `build` (experimental) |
-|---|---|---|---|---|
-| Lenguaje | Completo | Completo; las tareas de `paralelo` corren una tras otra | Sin mapas, estructuras, opciones, lambdas, rescates (`??`) ni hilos | Sin métodos, rescates, desestructuración, `bucle clave, valor`, tareas ni puentes; conviene anotar los tipos |
-| Funciones nativas | Todas | Sin `fs`, `sqlite`, `web.serve`, `time.sleep`, la mayor parte de `os` ni puentes | `len`, `text`, `int`, `split`, `join`... | `say`, `text`, `map`, `filter`, `sum` |
-| Módulos `std` | Todos | Los que no usen lo anterior | Los que no usen lo anterior | Los que no usen lo anterior |
+| | `run` / `bundle` | `build --web` | `build --node` |
+|---|---|---|---|
+| Lenguaje | Completo | Completo; las tareas de `paralelo` corren una tras otra | Igual que en la web |
+| Funciones nativas | Todas | Sin `fs`, `sqlite`, `canal`, `web.serve`, `time.sleep`, la mayor parte de `os` ni puentes | Con `fs`, `os`, `path`, `input` y `time.sleep`; sin `http`, `sqlite`, `canal` ni `web.serve` |
 
-Si un programa usa algo que su motor no admite, Umbrix lo indica al compilar. En la web además avisa de las funciones que no existen en el navegador, y puedes rescatarlas con `??`. Ante la duda, `run` durante el desarrollo y `bundle` para distribuir funcionan siempre.
+En la web, Umbrix avisa al compilar de las funciones que no existen en el navegador, y puedes rescatarlas con `??`.
+
+### El compilador escrito en Umbrix
+
+La carpeta [`compiler/`](../compiler) contiene un compilador de Umbrix a JavaScript hecho en Umbrix. Es un buen lugar para ver un programa grande, y se compila a sí mismo:
+
+```bash
+umbrix run compiler/main.urx compiler/main.urx -o umbrixc.js
+node umbrixc.js miprograma.urx -o miprograma.js
+```
+
+Lee el programa, sus módulos y sus errores igual que el comando `umbrix`, salvo la revisión de tipos.
 
 ### Paquetes
 
-`umbrix add github:usuario/repo` descarga el paquete y `usar "repo"` lo importa. El archivo principal es `lib.urx`, `src/lib.urx`, `repo.urx` o el `entry` de su `umbrix.toml`; con `usar "repo/otro"` importas un archivo concreto. Al clonar un proyecto, `umbrix install` descarga sus paquetes.
+`umbrix add github:usuario/repo` descarga el paquete y `usar "repo"` lo importa. El archivo principal es `lib.urx`, `src/lib.urx`, `repo.urx` o el `entry` de su `umbrix.toml`; con `usar "repo/otro"` importas un archivo concreto. Para pedir una versión escribe su etiqueta: `github:usuario/repo@v1.0`.
+
+`umbrix.lock` anota la versión exacta que se descargó. Guárdalo junto al proyecto: así `umbrix install` baja lo mismo en cualquier equipo. `umbrix actualizar` busca versiones nuevas.
+
+En `umbrix.toml`, el nombre de la izquierda es el que usas al importar:
+
+```toml
+[dependencies]
+colores = "github:usuario/umbrix-colores@v1.0"
+```
+
+### Encontrar un error paso a paso
+
+`umbrix depurar programa.urx` se detiene en la primera línea y espera tus órdenes:
+
+| Orden | Qué hace |
+|---|---|
+| Enter o `s` | Ejecuta esta línea y pasa a la siguiente |
+| `e` / `f` | Entra en la acción que se llama / sigue hasta salir de ella |
+| `d 12` / `c` | Pone un punto en la línea 12 / continúa hasta el próximo punto |
+| `v` / `p total + 1` | Muestra las variables / el valor de una expresión |
+| `pila` / `q` | Muestra qué acciones se están ejecutando / termina |
+
+No entra en las tareas de `paralelo`.
 
 ### Archivos dentro de un `bundle`
 
@@ -925,21 +1267,25 @@ decir fs.read(path.join(carpeta, "datos.json")) ?? "sin datos"
 
 ## 13. Uso en VS Code
 
-La extensión oficial **`umbrix-lang-1.1.0.vsix`** está incluida en `editors/` y en [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.3.0).
+La extensión oficial **`umbrix-lang-1.2.0.vsix`** está incluida en `editors/` y en [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.4.0).
 
 Para instalarla manualmente:
 
 ```powershell
-code --install-extension editors/umbrix-lang-1.1.0.vsix
+code --install-extension editors/umbrix-lang-1.2.0.vsix
 ```
 
 Qué incluye:
 
 - **Resaltado de sintaxis bilingüe** (español e inglés corto) con paleta azul moderna.
 - **Botón ▶ Ejecutar** en la barra superior de cualquier archivo `.urx`.
-- **Errores marcados al guardar**, con la sugerencia para corregirlos.
-- **Autocompletado en español**: palabras clave, plantillas (`si sino`, `bucle clave valor`...), funciones nativas y las acciones de los módulos `std` que importas, con sus parámetros.
+- **Errores mientras escribes**, con arreglos de un clic: "¿Quisiste decir...?", importar el módulo que falta o permitir cambios en una variable.
+- **Autocompletado en español** de lo que hay en tu programa: variables, acciones con sus parámetros, campos después de un punto, plantillas y módulos `std`, cuyo `usar` se agrega solo.
+- **Ir a la definición, buscar usos y cambiar un nombre** en todo el proyecto. El cambio se comprueba antes de hacerlo.
+- **Explicaciones al pasar el ratón**, ayuda con los parámetros, esquema del archivo y formato.
 - **Icono oficial de Umbrix** para archivos `.urx`.
+
+La extensión usa el programa `umbrix` que tengas instalado; si no está en el PATH, indica su ruta en la opción `umbrix.ruta` de tu equipo. Otros editores compatibles con LSP (Neovim, Helix, Zed, Sublime Text...) obtienen lo mismo si configuras `umbrix lsp` como servidor para los archivos `.urx`.
 
 ---
 
@@ -950,9 +1296,12 @@ Qué incluye:
 | Error léxico en comillas simples `'hola'` | Umbrix solo usa comillas dobles | Cambia `'hola'` por `"hola"` |
 | Error de interpolación en CSS, JSON o PowerShell | Llaves `{ }` sin escapar dentro de `"..."` | Usa tres comillas simples (`'''...'''`), o escribe `\{` y `\}` |
 | `Faltan campos en 'X'` | La estructura se creó sin algún dato | Agrégalo, o dale un valor por defecto en la declaración |
-| `A 'match' le faltan casos` | `segun` no cubre todas las opciones | Agrega los que indica el mensaje, o un caso `_` |
-| `no se puede reasignar variable fija` | Intentaste modificar un `fijo`/`def` | Declárala con `dato`/`var` si necesita mutar |
-| No encuentra `std/...` al ejecutar desde otra carpeta | Versión antigua sin stdlib global | Ejecuta `umbrix update` o instala con `Umbrix-Setup-v1.3.0.exe` |
+| `A 'segun' le faltan casos` | `segun` no cubre todas las opciones | Agrega los que indica el mensaje, o un caso `_` |
+| `El valor puede ser 'nulo'` | El dato puede faltar y no lo has previsto | Compáralo con `nulo`, usa `?.`, o dale un respaldo con `??` |
+| `El resultado de ... no cabe en un 'int'` | El número pasa de 9223372036854775807 | Usa `float`, o `std/decimal` si necesitas todas las cifras |
+| `'x' está en "a" y también en "b"` | Dos módulos importados comparten ese nombre | Importa uno con alias: `usar "b" como b` |
+| `No se puede modificar 'x' porque fue definida con 'fijo'` | Intentaste modificar un `fijo`/`def` | Declárala con `dato`/`var` si necesita mutar |
+| No encuentra `std/...` al ejecutar desde otra carpeta | Versión antigua sin stdlib global | Ejecuta `umbrix update` o instala con `Umbrix-Setup-v1.4.0.exe` |
 | Un módulo puente (`pdf`, `ocr`, `pytorch`) devuelve error | Falta el runtime/paquete externo opcional | Instala Python y el paquete correspondiente (`pypdf`, `rapidocr_onnxruntime`, `torch`) |
 
 ---
@@ -961,7 +1310,7 @@ Qué incluye:
 
 - [Guía rápida de aprendizaje](APRENDER_UMBRIX.md)
 - [Especificación formal del lenguaje](UMBRIX_SPEC.md)
-- [Referencia HTML generada de los 48 módulos](api.html)
+- [Referencia HTML generada de los 60 módulos](api.html)
 - [Ejemplos ejecutables (`examples/`)](../examples)
 - [Licencia MIT](../LICENSE)
 

@@ -1,0 +1,476 @@
+###
+  Generador: escribe el programa en JavaScript para Node. Las órdenes pasan a ser su control de
+  flujo, y los valores y las variables usan las funciones '__...' de js/runtime.js, que siguen
+  las mismas reglas que el intérprete.
+###
+
+usar "std/collections"
+usar "std/text"
+usar "arbol"
+usar "enlace"
+
+accion generar_js(ordenes: [Orden]) -> text {
+    fijo generador = _Generador {}
+    fijo cuerpo = generador.bloque(ordenes, "$0", 1)
+    # 'umbrix.recurso' necesita sus archivos junto al programa.
+    fijo usa_recursos = alguno(_menciones(ordenes), \mencion => mencion.modulo == "umbrix")
+    fijo recursos = si usa_recursos { ", [\n{_js_recursos()}]" } sino { "" }
+    dar """
+        {trim(umbrix.recurso("js/node.js"))}
+
+        {trim(umbrix.recurso("js/runtime.js"))}
+        __run(async function () \{
+        {cuerpo}\}{recursos});
+
+        """
+}
+
+accion _js_recursos() -> text {
+    fijo archivos = map(umbrix.recursos(), \n => "  [{_js_texto(n)}, {_js_texto(umbrix.recurso(n))}],\n")
+    dar join(archivos, "")
+}
+
+# Las funciones que el programa menciona y que en Node fallan al llamarlas.
+accion no_disponibles(ordenes: [Orden]) -> [text] => _menciones(ordenes)
+    |> filter(\mencion => _falta_en_node(mencion.modulo, mencion.nombre))
+    |> map(\mencion => mencion.modulo + (si mencion.modulo == "puente" { " " } sino { "." }) + mencion.nombre)
+
+accion _falta_en_node(modulo: text, nombre: text) -> bool => segun modulo {
+    "puente" | "sqlite" | "http" | "lienzo" => verdadero
+    "canal" => nombre != "turno"
+    "os" => contains(["notify", "launch_window"], nombre)
+    "web" => contains(["serve", "file", "send", "close"], nombre)
+    "crypto" => contains(["hash_password", "verify_password"], nombre)
+    _ => falso
+}
+
+# Cada 'modulo.nombre' del programa, y cada 'puente', sin repetir.
+accion _menciones(ordenes: [Orden]) {
+    fijo menciones = {}
+    accion anotar(modulo: text, nombre: text) { menciones["{modulo}.{nombre}"] = { modulo, nombre } }
+    recorrer(ordenes, \nodo {
+        segun nodo.clase {
+            ClaseExpr.Puente(lenguaje, _) => anotar("puente", lenguaje)
+            ClaseExpr.Campo(objeto, nombre) => segun objeto.clase {
+                ClaseExpr.Nombre(modulo) => anotar(modulo, nombre)
+                _ => {}
+            }
+            _ => {}
+        }
+    })
+    dar valores(menciones)
+}
+
+# ---------- Valores sueltos ----------
+
+# Caracteres que en un texto de JavaScript no pueden ir tal cual. '<' es por '</script>'.
+fijo _ESPECIALES = ["\n", "\r", "<", caracter(0x2028), caracter(0x2029), ...map(0..32, \c => caracter(c))]
+
+accion _js_texto(texto: text) -> text {
+    dato js = texto |> replace("\\", "\\\\") |> replace("\"", "\\\"")
+    bucle especial en _ESPECIALES {
+        si contains(js, especial) { js = replace(js, especial, _escapado(especial)) }
+    }
+    dar "\"{js}\""
+}
+
+accion _escapado(letra: text) -> text => segun letra {
+    "\n" => "\\n"
+    "\r" => "\\r"
+    _ => "\\u{codigo(letra):04x}"
+}
+
+accion _js_textos(textos: [text]) -> text => "[{join(map(textos, _js_texto), ", ")}]"
+
+# Siempre con decimales, para que JavaScript no lo confunda con un entero de Umbrix.
+accion _js_decimal(valor: float) -> text {
+    fijo texto = text(valor)
+    si texto == "inf" { dar "Infinity" }
+    dar si contains(texto, ".") { texto } sino { "{texto}.0" }
+}
+
+accion _js_resto(resto: text?) -> text => si resto == nulo { "null" } sino { _js_texto(resto) }
+
+fijo _OPERACIONES = {
+    "+": "__add(", "-": "__arith(\"-\", ", "*": "__arith(\"*\", ", "/": "__arith(\"/\", ", "%": "__arith(\"%\", ",
+    "<": "__less(", "<=": "__less(", ">": "__more(", ">=": "__more(", "==": "__same("
+}
+
+accion _js_operacion(signo: text, a: text, b: text) -> text => segun signo {
+    "&&" | "||" => "(__bool({a}, \"{signo}\") {signo} __bool({b}, \"{signo}\"))"
+    "!=" => "(!__same({a}, {b}))"
+    ".." => "[...__range({a}, {b})]"
+    "<" | ">" => "{_OPERACIONES[signo]}{a}, {b}, false)"
+    "<=" | ">=" => "{_OPERACIONES[signo]}{a}, {b}, true)"
+    _ => "{_OPERACIONES[signo]}{a}, {b})"
+}
+
+# ---------- Árbol ----------
+
+# 'donde' es siempre la variable de JavaScript que guarda el bloque actual, con sus nombres.
+estructura _Generador {
+    cuenta: int = 0
+
+    accion nueva(self) -> text {
+        self.cuenta += 1
+        dar "${self.cuenta}"
+    }
+
+    accion bloque(self, ordenes: [Orden], donde: text, nivel: int) -> text =>
+        join(map(ordenar_por(ordenes, _turno), \orden => self.orden(orden, donde, nivel)), "")
+
+    # Un bloque entre llaves con sus propios nombres.
+    accion con_llaves(self, ordenes: [Orden], donde: text, nivel: int) -> text {
+        fijo dentro = self.nueva()
+        fijo margen = repetir("  ", nivel)
+        dar """
+            \{
+            {margen}  const {dentro} = __scope({donde});
+            {self.bloque(ordenes, dentro, nivel + 1)}{margen}\}
+            """
+    }
+
+    accion funcion(self, funcion: Funcion, parametros: [Parametro], donde: text) -> text {
+        fijo dentro = self.nueva()
+        fijo nombres = map(parametros, \parametro => parametro.nombre)
+        # Los valores por defecto se calculan en cada llamada, donde ya existen los anteriores.
+        fijo defectos: [text] = []
+        bucle parametro en parametros {
+            fijo defecto = parametro.defecto
+            si defecto != nulo {
+                fijo ambito = self.nueva()
+                push(defectos, "({ambito}) => ({self.expr(defecto, ambito)})")
+            }
+        }
+        fijo nombre = _js_texto(nombre_original(funcion.nombre))
+        dar """
+            __act({nombre}, {_js_textos(nombres)}, {donde}, function ({dentro}) \{
+            {self.bloque(funcion.cuerpo ?? [], dentro, 2)}  \}, [{join(defectos, ", ")}])
+            """
+    }
+
+    # 'nombre: (ambito) => accion', donde el ámbito tiene a 'self'.
+    accion metodo(self, metodo: Funcion) -> text {
+        fijo ambito = self.nueva()
+        fijo parametros = filter(metodo.parametros, \parametro => parametro.nombre != "self")
+        dar "{_js_texto(metodo.nombre)}: ({ambito}) => {self.funcion(metodo, parametros, ambito)}"
+    }
+
+    accion metodos(self, metodos: [Funcion]) -> text =>
+        "\{{join(map(metodos, \metodo => self.metodo(metodo)), ", ")}\}"
+
+    # '[nombre]' o '[nombre, () => valor]' por cada campo.
+    accion campos(self, campos: [Parametro]) -> text {
+        fijo partes = map(campos, \campo {
+            fijo defecto = campo.defecto
+            fijo valor = si defecto == nulo { "" } sino { ", () => ({self.expr(defecto, "$0")})" }
+            dar "[{_js_texto(campo.nombre)}{valor}]"
+        })
+        dar "[{join(partes, ", ")}]"
+    }
+
+    # Una tarea, como función de su propio ámbito.
+    accion tarea(self, cuerpo: [Orden], nivel: int) -> text {
+        fijo dentro = self.nueva()
+        dar """
+            ({dentro}) => \{
+            {self.bloque(cuerpo, dentro, nivel + 1)}{repetir("  ", nivel)}\}
+            """
+    }
+
+    accion orden(self, orden: Orden, donde: text, nivel: int) -> text {
+        fijo margen = repetir("  ", nivel)
+        dar "{margen}{self.js_de_orden(orden.clase, donde, nivel, margen)}\n"
+    }
+
+    accion js_de_orden(self, clase: ClaseOrden, donde: text, nivel: int, margen: text) -> text => segun clase {
+        ClaseOrden.Variable(nombre, cambia, _, valor) =>
+            "__def({donde}, {_js_texto(nombre)}, {self.expr(valor, donde)}, {cambia});"
+        ClaseOrden.AbreMapa(nombres, resto, cambia, valor) =>
+            "__defFields({donde}, {_js_textos(nombres)}, {self.expr(valor, donde)}, {cambia}, {_js_resto(resto)});"
+        ClaseOrden.AbreLista(nombres, resto, cambia, valor) =>
+            "__defItems({donde}, {_js_textos(nombres)}, {self.expr(valor, donde)}, {cambia}, {_js_resto(resto)});"
+        ClaseOrden.Asigna(destino, valor) => self.asignacion(destino, self.expr(valor, donde), donde)
+        ClaseOrden.Accion(funcion) =>
+            "__def({donde}, {_js_texto(funcion.nombre)}, {self.funcion(funcion, funcion.parametros, donde)}, false);"
+        ClaseOrden.Opciones(nombre, variantes) =>
+            "__def({donde}, {_js_texto(nombre)}, __options({_js_texto(nombre)}, {self.variantes(variantes)}), false);"
+        ClaseOrden.Estructura(nombre, _, contratos, campos, metodos) =>
+            self.forma(nombre, contratos, campos, self.metodos(metodos))
+        # Las acciones sin cuerpo son las que el contrato pide a las estructuras.
+        ClaseOrden.Contrato(nombre, metodos) =>
+            "__contracts.set({_js_texto(nombre)}, {self.metodos(filter(metodos, \m => m.cuerpo != nulo))});"
+        ClaseOrden.Intentar(cuerpo, error, respaldo) => self.intento(cuerpo, error, respaldo, donde, nivel)
+        ClaseOrden.Usar => ""
+        ClaseOrden.Paralelo(cuerpo) => "__spawn({donde}, {self.tarea(cuerpo, nivel)}, true);"
+        ClaseOrden.Dar(valor) si valor != nulo => "return {self.expr(valor, donde)};"
+        ClaseOrden.Dar => "return __void;"
+        ClaseOrden.Decir(valor) => "__say({self.expr(valor, donde)});"
+        ClaseOrden.Si(condicion, entonces, si_no) => self.ramas(condicion, entonces, si_no, donde, nivel)
+        ClaseOrden.Segun(sujeto, casos) => self.casos(sujeto, casos, donde, nivel, margen)
+        ClaseOrden.Repite(veces, cuerpo) => self.repeticion(veces, cuerpo, donde, nivel)
+        ClaseOrden.Mientras(condicion, cuerpo) =>
+            "while (__cond({self.expr(condicion, donde)}, \"bucle mientras\")) {self.con_llaves(cuerpo, donde, nivel)}"
+        ClaseOrden.Recorre(clave, valor, origen, cuerpo) si valor != nulo =>
+            self.recorrido_doble(clave, valor, origen, cuerpo, donde, nivel)
+        ClaseOrden.Recorre(nombre, _, origen, cuerpo) => self.recorrido(nombre, origen, cuerpo, donde, nivel)
+        ClaseOrden.Parar => "break;"
+        ClaseOrden.Seguir => "continue;"
+        ClaseOrden.Evalua(valor) => "{self.expr(valor, donde)};"
+    }
+
+    # El valor se calcula antes que el destino, como en el intérprete.
+    accion asignacion(self, destino: Expr, valor: text, donde: text) -> text => segun destino.clase {
+        ClaseExpr.Nombre(nombre) => "__assign({donde}, {_js_texto(nombre)}, {valor});"
+        ClaseExpr.Indice(objeto, indice) =>
+            "__setIndex({valor}, {self.expr(objeto, donde)}, {self.expr(indice, donde)});"
+        ClaseExpr.Campo(objeto, nombre) => "__setField({valor}, {self.expr(objeto, donde)}, {_js_texto(nombre)});"
+        _ => fallar("Destino imposible")
+    }
+
+    accion variantes(self, variantes: [Variante]) -> text {
+        fijo partes = map(variantes, \variante => "[{_js_texto(variante.nombre)}, {self.campos(variante.datos)}]")
+        dar "[{join(partes, ", ")}]"
+    }
+
+    accion forma(self, nombre: text, contratos: [text], campos: [Parametro], metodos: text) -> text =>
+        "__shape({_js_texto(nombre)}, {self.campos(campos)}, {metodos}, {_js_textos(contratos)});"
+
+    accion intento(self, cuerpo: [Orden], error: text?, respaldo: [Orden], donde: text, nivel: int) -> text {
+        fijo margen = repetir("  ", nivel)
+        fijo atrapado = self.nueva()
+        fijo dentro = self.nueva()
+        fijo nombre = si error == nulo { "" } sino {
+            "{margen}  __def({dentro}, {_js_texto(error)}, __message({atrapado}), false);\n"
+        }
+        dar """
+            try {self.con_llaves(cuerpo, donde, nivel)} catch ({atrapado}) \{
+            {margen}  const {dentro} = __scope({donde});
+            {nombre}{self.bloque(respaldo, dentro, nivel + 1)}{margen}\}
+            """
+    }
+
+    accion ramas(self, condicion: Expr, entonces: [Orden], si_no: [Orden]?, donde: text, nivel: int) -> text {
+        fijo primera = "if (__cond({self.expr(condicion, donde)}, \"si\")) {self.con_llaves(entonces, donde, nivel)}"
+        si si_no == nulo { dar primera }
+        fijo clase = si len(si_no) == 1 { si_no[0].clase } sino { nulo }
+        fijo resto = segun clase {
+            # 'sino si' queda en el mismo nivel: puede haber cientos seguidos.
+            ClaseOrden.Si(otra, suyas, final) => self.ramas(otra, suyas, final, donde, nivel)
+            _ => self.con_llaves(si_no, donde, nivel)
+        }
+        dar "{primera} else {resto}"
+    }
+
+    accion casos(self, sujeto: Expr, casos: [Caso], donde: text, nivel: int, margen: text) -> text {
+        fijo valor = self.nueva()
+        fijo salida = self.nueva()
+        fijo partes = ["const {valor} = {self.expr(sujeto, donde)};", "{margen}{salida}: \{"]
+        bucle caso en casos {
+            fijo dentro = self.nueva()
+            fijo prueba = self.prueba(caso.patron, caso.condicion, valor, dentro)
+            push(partes, """
+                {margen}  \{
+                {margen}    const {dentro} = __scope({donde});
+                {margen}    if ({prueba}) \{
+                {self.bloque(caso.cuerpo, dentro, nivel + 3)}{margen}      break {salida};
+                {margen}    \}
+                {margen}  \}
+                """)
+        }
+        push(partes, "{margen}\}")
+        dar join(partes, "\n")
+    }
+
+    accion repeticion(self, veces: Expr, cuerpo: [Orden], donde: text, nivel: int) -> text {
+        fijo i = self.nueva()
+        fijo n = self.nueva()
+        fijo cabeza = "for (let {i} = 0n, {n} = __times({self.expr(veces, donde)}); {i} < {n}; {i}++)"
+        dar "{cabeza} {self.con_llaves(cuerpo, donde, nivel)}"
+    }
+
+    accion recorrido(self, nombre: text, origen: Expr, cuerpo: [Orden], donde: text, nivel: int) -> text {
+        fijo margen = repetir("  ", nivel)
+        fijo elemento = self.nueva()
+        fijo dentro = self.nueva()
+        fijo elementos = self.elementos(_sin_grupo(origen), donde)
+        dar """
+            for (const {elemento} of {elementos}) \{
+            {margen}  const {dentro} = __scope({donde});
+            {margen}  __def({dentro}, {_js_texto(nombre)}, {elemento}, false);
+            {self.bloque(cuerpo, dentro, nivel + 1)}{margen}\}
+            """
+    }
+
+    # Los números de un rango se producen uno por uno, sin armar la lista.
+    accion elementos(self, origen: Expr, donde: text) -> text => segun origen.clase {
+        ClaseExpr.Binaria(desde, "..", hasta) => "__range({self.expr(desde, donde)}, {self.expr(hasta, donde)})"
+        _ => "__iter({self.expr(origen, donde)})"
+    }
+
+    accion recorrido_doble(self, clave: text, valor: text, origen: Expr, cuerpo: [Orden], donde: text, nivel: int) -> text {
+        fijo margen = repetir("  ", nivel)
+        fijo k = self.nueva()
+        fijo v = self.nueva()
+        fijo dentro = self.nueva()
+        dar """
+            for (const [{k}, {v}] of __pairs({self.expr(origen, donde)})) \{
+            {margen}  const {dentro} = __scope({donde});
+            {margen}  __def({dentro}, {_js_texto(clave)}, {k}, false);
+            {margen}  __def({dentro}, {_js_texto(valor)}, {v}, false);
+            {self.bloque(cuerpo, dentro, nivel + 1)}{margen}\}
+            """
+    }
+
+    # ---------- Patrones ----------
+
+    # La condición de un caso. Los nombres que da el patrón quedan en 'donde'.
+    accion prueba(self, patron: Patron, condicion: Expr?, valor: text, donde: text) -> text {
+        fijo prueba = self.patron(patron, valor, donde)
+        si condicion == nulo { dar prueba }
+        dar "{prueba} && __cond({self.expr(condicion, donde)}, \"segun\")"
+    }
+
+    # 'parte' es el código que lee la parte del valor que se está mirando.
+    accion patron(self, patron: Patron, parte: text, donde: text) -> text => segun patron {
+        Patron.Cualquiera => "true"
+        Patron.Atrapa(nombre) => "__bind({donde}, {_js_texto(nombre)}, {parte})"
+        Patron.Igual(valor) => self.igual(valor, parte, donde)
+        Patron.Opcion(camino, datos) => self.y_todos(
+            "__isVariant({parte}, {self.expr(camino, donde)}, {len(datos)})", datos, \i => "{parte}.values[{i}]", donde
+        )
+        Patron.Lista(patrones, _, resto) si resto != nulo => self.patron(Patron.Lista(patrones, verdadero, nulo), parte, donde)
+            + " && __bind({donde}, {_js_texto(resto)}, {parte}.slice({len(patrones)}))"
+        Patron.Lista(patrones, hay_mas, _) => self.y_todos(
+            "__isList({parte}, {len(patrones)}, {hay_mas})", patrones, \i => "{parte}[{i}]", donde
+        )
+        Patron.Mapa(campos) => self.y_todos(
+            "__hasKeys({parte}, {_js_textos(map(campos, \campo => campo.clave))})", map(campos, \campo => campo.patron),
+            \i => "__fields({parte}).get({_js_texto(campos[i].clave)})", donde
+        )
+        Patron.Alguno(patrones) => "({join(map(patrones, \uno => self.patron(uno, parte, donde)), " || ")})"
+    }
+
+    # La primera condición y las de cada patrón, que mira la parte que indica 'parte_de'.
+    accion y_todos(self, primera: text, patrones: [Patron], parte_de: accion(int) -> text, donde: text) -> text {
+        fijo condiciones = [primera]
+        bucle i, patron en patrones { push(condiciones, self.patron(patron, parte_de(i), donde)) }
+        dar join(condiciones, " && ")
+    }
+
+    accion igual(self, valor: Expr, parte: text, donde: text) -> text => segun valor.clase {
+        ClaseExpr.Binaria(desde, ".." | "..=", hasta) =>
+            "__within({parte}, {self.expr(desde, donde)}, {self.expr(hasta, donde)}, {valor.clase.signo == "..="})"
+        _ => "__is({parte}, {self.expr(valor, donde)})"
+    }
+
+    # ---------- Expresiones ----------
+
+    accion expr(self, expr: Expr, donde: text) -> text => segun expr.clase {
+        # Los enteros son BigInt y los decimales Number, que así no se confunden.
+        ClaseExpr.Entero(valor) => "{valor}n"
+        ClaseExpr.Decimal(valor) => _js_decimal(valor)
+        ClaseExpr.Logico(valor) => text(valor)
+        ClaseExpr.Texto(valor) => _js_texto(valor)
+        ClaseExpr.Nulo => "__void"
+        ClaseExpr.Plantilla(partes) => "[{join(map(partes, \parte => self.parte(parte, donde)), ", ")}].join(\"\")"
+        ClaseExpr.Nombre(nombre) => "__get({donde}, {_js_texto(nombre)})"
+        ClaseExpr.Hueco =>
+            "__fail(\"El comodín '_' solo puede usarse dentro de un pipeline '|>' o un 'segun'\")"
+        ClaseExpr.Esparcido | ClaseExpr.ConNombre =>
+            "__fail(\"Esto solo puede usarse entre los argumentos de una llamada\")"
+        ClaseExpr.Lista(elementos) => self.lista(elementos, donde)
+        ClaseExpr.Mapa(entradas) => "new Map({self.entradas(entradas, donde)})"
+        ClaseExpr.Forma(nombre, campos) => "__newShape({_js_texto(nombre)}, new Map({self.entradas(campos, donde)}))"
+        ClaseExpr.Lambda(parametros, cuerpo) => self.lambda(parametros, cuerpo, donde)
+        ClaseExpr.Campo(objeto, nombre) => "__field({self.expr(objeto, donde)}, {_js_texto(nombre)})"
+        ClaseExpr.CampoOpcional(objeto, nombre) => "__optional({self.expr(objeto, donde)}, {_js_texto(nombre)})"
+        ClaseExpr.Indice(objeto, indice) => "__index({self.expr(objeto, donde)}, {self.expr(indice, donde)})"
+        ClaseExpr.Llamada(funcion, argumentos) => self.llamada(self.expr(funcion, donde), argumentos, donde)
+        ClaseExpr.Unaria("-", valor) => "__neg({self.expr(valor, donde)})"
+        ClaseExpr.Unaria(_, valor) => "__not({self.expr(valor, donde)})"
+        ClaseExpr.Binaria(izquierda, signo, derecha) =>
+            _js_operacion(signo, self.expr(izquierda, donde), self.expr(derecha, donde))
+        ClaseExpr.Rescate(valor, respaldo) =>
+            "__rescue(() => ({self.expr(valor, donde)}), () => ({self.expr(respaldo, donde)}))"
+        ClaseExpr.Grupo(valor) => self.expr(valor, donde)
+        ClaseExpr.Puente(lenguaje, _) => "__missing({_js_texto("'puente {lenguaje}'")})"
+        ClaseExpr.Eleccion(condicion, entonces, si_no) =>
+            "(__cond({self.expr(condicion, donde)}, \"si\") ? {self.expr(entonces, donde)} : {self.expr(si_no, donde)})"
+        ClaseExpr.Segun(sujeto, casos) => self.segun_con_valor(self.expr(sujeto, donde), casos, donde)
+        ClaseExpr.Tarea(cuerpo) => "__spawn({donde}, {self.tarea(cuerpo, 2)}, false)"
+    }
+
+    accion parte(self, parte: Parte, donde: text) -> text => segun parte {
+        Parte.Literal(texto) => _js_texto(texto)
+        Parte.Valor(expr) => "__text({self.expr(expr, donde)})"
+    }
+
+    accion lista(self, elementos: [Expr], donde: text) -> text =>
+        "[{join(map(elementos, \elemento => self.elemento(elemento, donde)), ", ")}]"
+
+    accion elemento(self, elemento: Expr, donde: text) -> text => segun elemento.clase {
+        ClaseExpr.Esparcido(valor) => "...__spread({self.expr(valor, donde)})"
+        _ => self.expr(elemento, donde)
+    }
+
+    accion entradas(self, entradas: [Entrada], donde: text) -> text {
+        fijo partes = map(entradas, \entrada => segun entrada.valor.clase {
+            ClaseExpr.Esparcido(valor) => "...__spreadMap({self.expr(valor, donde)})"
+            _ => "[{_js_texto(entrada.clave)}, {self.expr(entrada.valor, donde)}]"
+        })
+        dar "[{join(partes, ", ")}]"
+    }
+
+    accion lambda(self, parametros: [text], cuerpo: [Orden], donde: text) -> text {
+        fijo dentro = self.nueva()
+        fijo codigo = segun cuerpo {
+            [{ clase: ClaseOrden.Dar(valor) }] si valor != nulo => "({self.expr(valor, dentro)})"
+            _ => "\{\n{self.bloque(cuerpo, dentro, 2)}  \}"
+        }
+        dar "__act(\"<lambda>\", {_js_textos(parametros)}, {donde}, ({dentro}) => {codigo})"
+    }
+
+    accion llamada(self, funcion: text, argumentos: [Expr], donde: text) -> text {
+        fijo en_orden = self.lista(filter(argumentos, \argumento => !_tiene_nombre(argumento)), donde)
+        fijo con_nombre = argumentos
+            |> filter(_tiene_nombre)
+            |> map(\argumento => "[{_js_texto(argumento.clase.nombre)}, {self.expr(argumento.clase.valor, donde)}]")
+        dar si len(con_nombre) == 0 {
+            "__call({funcion}, {en_orden})"
+        } sino {
+            "__callNamed({funcion}, {en_orden}, [{join(con_nombre, ", ")}])"
+        }
+    }
+
+    accion segun_con_valor(self, sujeto: text, casos: [CasoValor], donde: text) -> text {
+        fijo valor = self.nueva()
+        dato codigo = "(({valor}) => \{ "
+        bucle caso en casos {
+            fijo dentro = self.nueva()
+            fijo prueba = self.prueba(caso.patron, caso.condicion, valor, dentro)
+            codigo += "\{ const {dentro} = __scope({donde}); if ({prueba}) return {self.expr(caso.valor, dentro)}; \} "
+        }
+        dar "{codigo}return __noCase({valor}); \})({sujeto})"
+    }
+}
+
+accion _tiene_nombre(argumento: Expr) -> bool => segun argumento.clase {
+    ClaseExpr.ConNombre => verdadero
+    _ => falso
+}
+
+accion _sin_grupo(expr: Expr) -> Expr => segun expr.clase {
+    ClaseExpr.Grupo(valor) => _sin_grupo(valor)
+    _ => expr
+}
+
+# Las declaraciones que no ejecutan nada van primero: así una acción se puede usar antes de la
+# línea donde está escrita.
+accion _turno(orden: Orden) -> int => segun orden.clase {
+    ClaseOrden.Contrato => 0
+    ClaseOrden.Estructura => 1
+    ClaseOrden.Opciones => 2
+    ClaseOrden.Accion => 3
+    _ => 4
+}

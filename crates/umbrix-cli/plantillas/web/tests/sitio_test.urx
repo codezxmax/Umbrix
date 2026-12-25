@@ -1,0 +1,24 @@
+usar "std/test"
+usar "../src/sitio"
+
+fijo archivo = "prueba_{crypto.uuid()}.json"
+fijo sitio = rutas(archivo)
+fijo visitar = sitio["GET /"]
+fijo firma = sitio["POST /visitas"]
+
+test_contiene("la página tiene el formulario", visitar({}).body, "<form")
+
+fijo respuesta = firma({ body: "nombre=Ana&mensaje=Hola+a+todos" })
+test_contiene("la firma aparece", respuesta.body, "<strong>Ana</strong>: Hola a todos")
+test_contiene("y sigue ahí después", visitar({}).body, "Hola a todos")
+
+fijo vacia = firma({ body: "nombre=&mensaje=x" })
+test_contiene("sin nombre no se guarda", vacia.body, "Escribe tu nombre")
+test_igual("solo hay una firma", len(leer_visitas(archivo)), 1)
+
+firma({ body: "nombre=%3Cscript%3E&mensaje=x" })
+test_verdad("nadie puede meter código", !contains(visitar({}).body, "<script>"))
+test_igual("lo demás no existe", sitio["*"]({}).status, 404)
+
+fs.remove(archivo)
+test_resumen()

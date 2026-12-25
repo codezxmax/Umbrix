@@ -29,7 +29,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      # El de la máquina y no una acción de terceros: este trabajo puede cambiar las descargas.
+      - name: Preparar Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
 
       - name: Compilar instalador
         run: ./scripts/build-installer.ps1
@@ -115,9 +119,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      - name: Preparar Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }} --no-self-update
+          rustup default stable
 
       - name: Compilar paquete
         run: ./scripts/build-package.sh ${{ matrix.target }}

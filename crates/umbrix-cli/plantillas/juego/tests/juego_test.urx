@@ -1,0 +1,23 @@
+usar "std/test"
+usar "../src/juego"
+
+fijo p = Partida { palabra: "Cañón" }
+test_igual("al comienzo no se ve nada", text(p), "_ _ _ _ _")
+test_igual("una letra que está", p.probar("n"), Jugada.Acierto)
+test_igual("las tildes no importan", p.probar("O"), Jugada.Acierto)
+test_igual("se ven las descubiertas", text(p), "_ _ _ ó n")
+test_igual("una letra que no está", p.probar("x"), Jugada.Fallo)
+test_igual("cuesta una vida", p.vidas, VIDAS - 1)
+test_igual("repetir no cuesta nada", [p.probar("x"), p.probar("n"), p.vidas], [Jugada.Repetida, Jugada.Repetida, VIDAS - 1])
+test_igual("solo valen letras", map(["", "7", "ab", " "], \x => p.probar(x)), [Jugada.Invalida, Jugada.Invalida, Jugada.Invalida, Jugada.Invalida])
+test_igual("todavía se juega", p.estado(), Estado.Jugando)
+p.probar("cañon")
+test_igual("se gana con la palabra entera", p.estado(), Estado.Ganada)
+
+fijo otra = Partida { palabra: "sol" }
+bucle letra en split("abcdef", "") { otra.probar(letra) }
+test_igual("se pierde sin vidas", otra.estado(), Estado.Perdida)
+test_igual("y se ve la palabra", text(otra), "s o l")
+test_igual("cada partida es distinta", Partida { palabra: "sol" }.falladas, [])
+
+test_resumen()

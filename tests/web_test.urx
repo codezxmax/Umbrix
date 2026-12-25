@@ -1,0 +1,185 @@
+# std/formulario, std/validate, std/web, std/session, std/auth y lo que genera HTML.
+usar "std/test"
+usar "std/formulario"
+usar "std/validate"
+usar "std/web"
+usar "std/session"
+usar "std/auth"
+usar "std/router"
+usar "std/ui"
+usar "std/components"
+usar "std/forms"
+usar "std/csv"
+usar "std/scrape"
+usar "std/site"
+usar "std/installer"
+usar "std/upload"
+usar "std/embeddings"
+usar "std/charts"
+usar "std/log"
+usar "std/decimal"
+usar "std/office"
+usar "std/email"
+usar "std/regex"
+
+# ---------- Formularios ----------
+opciones Plan { Gratis, Pro }
+fijo inscripcion = formulario({
+    nombre: campo_texto(2, 60),
+    edad: campo_entero(18, 120),
+    correo: campo_correo(),
+    nacimiento: campo_fecha("1900-01-01", "hoy").opcional(),
+    plan: campo_opcion(Plan),
+    color: campo_opcion(["rojo", "azul"]).opcional("rojo"),
+    monto: campo_decimal(1),
+    clave: campo_clave(8),
+    repetir: campo_clave(),
+    avisos: campo_si_no(),
+    acepta: campo_aceptar(),
+    par: campo_entero().regla(\n => n % 2 == 0, "Debe ser par").opcional(2),
+    etiquetas: campo_lista(campo_texto(1, 5), 1, 3)
+}).regla("repetir", \d => d.clave == d.repetir, "Las claves no coinciden")
+fijo BIEN = {
+    nombre: "  Ana ", edad: "30", correo: "Ana@Ejemplo.COM", nacimiento: "25/12/2000", plan: "Pro", monto: "1.234,5",
+    clave: "12345678", repetir: "12345678", acepta: "on", etiquetas: "a, b", admin: "true"
+}
+fijo r = inscripcion.revisar(BIEN)
+test_igual("formulario: datos convertidos", [r.ok, r.errores], [verdadero, {}])
+test_igual("formulario: cada uno en su tipo", [r.datos.nombre, r.datos.edad, r.datos.correo, r.datos.nacimiento, r.datos.plan, r.datos.color, text(r.datos.monto), r.datos.avisos, r.datos.acepta, r.datos.par, r.datos.etiquetas], ["Ana", 30, "Ana@ejemplo.com", "2000-12-25", Plan.Pro, "rojo", "1234.50", falso, verdadero, 2, ["a", "b"]])
+test_igual("formulario: lo que no se pidió no pasa", contains(r.datos, "admin"), falso)
+test_igual("formulario: las claves no vuelven a la página", [contains(r.valores, "clave"), r.valores.nombre], [falso, "  Ana "])
+test_igual("formulario: vacío", inscripcion.revisar({}).errores, {
+    nombre: "Es obligatorio", edad: "Es obligatorio", correo: "Es obligatorio", plan: "Elige una opción", monto: "Es obligatorio",
+    clave: "Es obligatorio", repetir: "Es obligatorio", acepta: "Debes aceptar para continuar", etiquetas: "Es obligatorio"
+})
+bucle campo, caso en {
+    nombre: ["A", "Debe tener al menos 2 letras"], edad: ["17", "Debe ser 18 o más"], correo: ["a@b", "No es un correo válido"],
+    nacimiento: ["31/02/2000", "No es una fecha válida"], plan: ["Otro", "Elige una de estas: Gratis, Pro"], monto: ["0.001", "Puede llevar hasta 2 decimales"],
+    clave: ["corta", "Debe tener al menos 8 letras"], repetir: ["otra", "Las claves no coinciden"], acepta: ["no", "Debes aceptar"], par: ["3", "Debe ser par"],
+    etiquetas: [["bien", "demasiado"], "Elemento 2: Debe tener como máximo 5 letras"], color: ["verde", "Elige una de estas"]
+} {
+    fijo datos = { ...BIEN }
+    datos[campo] = caso[0]
+    fijo errores = inscripcion.revisar(datos).errores
+    test_igual("formulario: error en {campo}", [claves(errores), contains(errores[campo], caso[1])], [[campo], verdadero])
+}
+fijo numeros = formulario({ n: campo_entero(), x: campo_numero(1, 7).opcional() })
+test_igual("formulario: números", map(["1.500", "3.0", "-4", 7], \n => numeros.revisar({ n: n }).datos.n), [1500, 3, -4, 7])
+test_igual("formulario: no son enteros", map(["1.5", "x", 2.5, [1], "99999999999999999999"], \n => numeros.revisar({ n: n }).ok), [falso, falso, falso, falso, falso])
+fijo largo = join(map(0..100000, \_i => "0"), "")
+fijo importes = formulario({ n: campo_entero(), m: campo_decimal(), x: campo_numero() })
+test_igual("formulario: un número enorme no hace esperar", valores(importes.revisar({ n: "1{largo}", m: "1.{largo}", x: "0.{largo}" }).errores), map(1..=3, \_i => "Es un número demasiado largo"))
+test_igual("formulario: datos que no son un mapa", [numeros.revisar(nulo).ok, numeros.revisar([1]).ok], [falso, falso])
+fijo persona = formulario({ casa: campo_grupo(formulario({ calle: campo_texto() })) })
+test_igual("formulario: uno dentro de otro", [persona.revisar({ casa: { calle: "Sol", x: 1 } }).datos, persona.revisar({ casa: {} }).errores.casa], [{ casa: { calle: "Sol" } }, "calle: Es obligatorio"])
+
+test_igual("es_email", map(["a@b.cl", "a.b+c@d-e.com", "ñ@ñandú.cl", "a@@b.cl", "a@b..cl", ".a@b.cl", "a b@c.cl", "a@-b.cl", "a@b", "<x>@a.cl"], es_email), [verdadero, verdadero, verdadero, falso, falso, falso, falso, falso, falso, falso])
+test_igual("es_url", map(["https://a.cl/x?y=1", "http://localhost:8080", "HTTP://[::1]/", "https://", "https://a b.cl", "javascript:alert(1)", "http://banco.cl@malo.cl/", "http://a.cl:x"], es_url), [verdadero, verdadero, verdadero, falso, falso, falso, falso, falso])
+
+# ---------- Respuestas ----------
+fijo galleta = con_cookie(web.text("ok"), "sesion", "abc", dias: 2, segura: verdadero)
+test_igual("con_cookie", galleta.headers["Set-Cookie"], ["sesion=abc; Path=/; HttpOnly; SameSite=Lax; Max-Age=172800; Secure"])
+test_igual("sin_cookie", contains(sin_cookie(web.text(""), "a").headers["Set-Cookie"][0], "Max-Age=0"), verdadero)
+bucle malo en ["a; Domain=malo.cl", "a\nb", "ñ", "a b"] {
+    test_falla("una cookie no admite '{json.stringify(malo)}'", \() => con_cookie(web.text(""), "x", malo), "crypto.b64_encode()")
+}
+test_igual("destino_local", map(["/a?b=1", "//malo.cl", "https://malo.cl", "/\\malo.cl", "", "/\t/malo.cl"], destino_local), ["/a?b=1", "/", "/", "/", "/", "/"])
+test_igual("ruta_segura", map(["a.txt", "b/c.txt", "../x", "a/../../x", "/etc/passwd", ".env", "b//c", "c:\\x", ""], \x => ruta_segura("pub", x) ?? "no"), ["pub/a.txt", "pub/b/c.txt", "no", "no", "no", "no", "no", "no", "no"])
+fijo publica = carpeta_publica("examples")
+test_igual("carpeta_publica", map(["bienvenida.urx", "../Cargo.toml", "no_existe.txt", "inventario", ""], \x => publica({ params: { "*": x } }).status), [200, 404, 404, 404, 404])
+test_igual("router_ws", claves(router_ws(router_nuevo(), "/chat", {})), ["WS /chat"])
+
+# ---------- Sesiones y CSRF ----------
+fijo SESIONES = "tests/.sesiones_test.json"
+fijo ses = session_crear(SESIONES, "ana", "admin")
+test_igual("el archivo no guarda el token", contains(fs.read(SESIONES), ses.token), falso)
+fijo leida = session_leer(SESIONES, ses.token)
+test_igual("session_leer", [leida.ok, leida.sesion.usuario, leida.sesion.token == ses.token, session_leer(SESIONES, "").ok], [verdadero, "ana", verdadero, falso])
+fijo guardado = json.parse(fs.read(SESIONES))[0].token
+test_igual("la huella guardada no sirve de token", session_leer(SESIONES, guardado).ok, falso)
+fijo pedido = \cuerpo, cabeceras => { body: cuerpo, headers: cabeceras }
+fijo codigo_csrf = csrf_token(ses.token)
+test_contiene("csrf_campo", csrf_campo(ses.token), "name=\"_csrf\" value=\"{codigo_csrf}\"")
+test_igual("csrf_valido", [
+    csrf_valido(pedido("a=1&_csrf={codigo_csrf}", {}), ses.token),
+    csrf_valido(pedido("", { "x-csrf-token": codigo_csrf }), ses.token),
+    csrf_valido(pedido(json.stringify({ _csrf: codigo_csrf }), { "content-type": "application/json" }), ses.token),
+    csrf_valido(pedido("a=1", {}), ses.token),
+    csrf_valido(pedido("_csrf={codigo_csrf}", {}), "otra"),
+    csrf_valido(pedido("_csrf={csrf_token("")}", {}), "")
+], [verdadero, verdadero, verdadero, falso, falso, falso])
+session_crear(SESIONES, "ana", "admin")
+session_destruir_todas(SESIONES, "ana")
+test_igual("session_destruir_todas", session_leer(SESIONES, ses.token).ok, falso)
+fs.remove(SESIONES)
+
+# ---------- Cuentas ----------
+fijo CUENTAS = "tests/.cuentas_test.json"
+auth_registrar(CUENTAS, "ana", "secreto123")
+test_igual("auth_registrar exige datos", [auth_registrar(CUENTAS, " ", "x").ok, auth_registrar(CUENTAS, "leo", "").ok], [falso, falso])
+bucle 5 { auth_login(CUENTAS, "ana", "mala", "1.1.1.1") }
+fijo bloqueada = auth_login(CUENTAS, "ana", "secreto123", "1.1.1.1")
+test_igual("tras 5 fallos hay que esperar", [bloqueada.ok, bloqueada.error, bloqueada.espera_ms > 890000], [falso, "Demasiados intentos. Espera 15 minutos.", verdadero])
+test_igual("desde otra dirección se puede", auth_login(CUENTAS, "ana", "secreto123", "2.2.2.2").ok, verdadero)
+auth_cambiar_clave(CUENTAS, "ana", "nueva")
+test_igual("auth_cambiar_clave", [auth_login(CUENTAS, "ana", "secreto123").ok, auth_login(CUENTAS, "ana", "nueva").ok], [falso, verdadero])
+fs.remove(CUENTAS)
+# Con claves del formato antiguo, que se comprueban en un momento.
+fs.write(CUENTAS, json.stringify(map(0..12, \i => { usuario: "u{i}", hash: "ux$1$x", creado: 0 })))
+accion equivocarse(ip: text) {
+    bucle i en 0..11 {
+        bucle 5 { auth_login(CUENTAS, "u{i}", "mala", ip) }
+    }
+}
+equivocarse("127.0.0.1")
+test_igual("los demás entran aunque compartan la dirección de un proxy", auth_login(CUENTAS, "u11", "x", "127.0.0.1").ok, verdadero)
+equivocarse("3.3.3.3")
+test_contiene("quien prueba con muchas cuentas espera", auth_login(CUENTAS, "u11", "x", "3.3.3.3").error, "Demasiados intentos")
+fs.remove(CUENTAS)
+
+# ---------- Lo que escribe una persona nunca es código ----------
+fijo ATAQUE = "x');alert(1)//\"><script>"
+bucle nombre, html en {
+    ui_nav_item: ui_nav_item(ATAQUE, "", "", falso), ui_modal: ui_modal(ATAQUE, "", ""), form_ventana: form_ventana("", "", "", "/x" + ATAQUE),
+    ui_alerta: ui_alerta(ATAQUE, ATAQUE), chart_barras: chart_barras(ATAQUE, [ATAQUE], [1])
+} {
+    test_igual("{nombre} no deja entrar código", [contains(html, ATAQUE), contains(html, "alert(1)//\"")], [falso, falso])
+}
+# Un dato que llega de afuera puede no ser del tipo que dice el parámetro.
+fijo de_afuera = json.parse(json.stringify({ n: ATAQUE })).n
+bucle html en [form_numero("a", "b", de_afuera), form_area("a", "b", de_afuera), ui_grid(de_afuera, "")] {
+    test_igual("ni aunque se espere un número", contains(html, "<script>"), falso)
+}
+fijo hoja = hoja_agregar_fila(hoja_crear("x", ["a"]), { a: "=1+1" })
+test_igual("hoja_exportar_csv protegida", [fs.read(hoja_exportar_csv(hoja, "tests/.hoja.csv", verdadero)), fs.read(hoja_exportar_csv(hoja, "tests/.hoja.csv"))], ["a\n'=1+1", "a\n=1+1"])
+fs.remove("tests/.hoja.csv")
+accion enviar(destino: any) => email_enviar_smtp("127.0.0.1", 1, "u", "c", destino, "x", "y")
+test_contiene("una dirección no puede ser varias", enviar("a@x.cl, b@x.cl"), "usa una lista")
+test_contiene("ni traer otra cabecera", enviar(["a@x.cl", "b@x.cl\nBcc: c@x.cl"]), "una sola línea")
+test_igual("un nombre sí puede llevar una coma", contains(enviar(["\"Pérez, Ana\" <a@x.cl>", "b@x.cl"]), "varias"), falso)
+test_igual("csv protegido para Excel", csv_stringify(["a"], [{ a: "=1+1" }, { a: -5 }, { a: "x" }], ",", verdadero), "a\n'=1+1\n-5\nx")
+test_falla("site_exportar no sale de su carpeta", \() => site_exportar("tests/.sitio", "X", [{ archivo: "../fuera.html", titulo: "", contenido: "" }]), "fuera de la carpeta")
+test_falla("installer_copiar_carpeta tampoco", \() => installer_copiar_carpeta("tests/.sitio", [{ nombre: "a/../../x", contenido: "" }]), "fuera de la carpeta")
+fijo paginas = site_exportar("tests/.sitio", "X", [{ archivo: "blog/uno.html", titulo: "Uno", contenido: "hola" }])
+test_igual("site_exportar crea subcarpetas", fs.exists(paginas[0]), verdadero)
+fijo subido = upload_guardar("tests/.sitio", "foto.PNG", [137, 80], ["png"])
+test_igual("upload_guardar mide en bytes", map(["ab", "ñ", "🚀", "abc"], \t => upload_guardar("tests/.sitio", "a.txt", t, ["txt"], 2).ok), [verdadero, verdadero, falso, falso])
+test_igual("upload_guardar acepta bytes", [fs.read_bytes(subido.ruta), upload_guardar("tests/.sitio", "a.png", [1, 2], ["png"], 1).ok], [[137, 80], falso])
+fs.remove_dir("tests/.sitio", verdadero)
+log_archivo("tests/.log_test.txt", "INFO", "uno\n[ERROR] falso")
+test_igual("un mensaje ocupa una línea", [len(split(fs.read("tests/.log_test.txt"), "\n")), contains(fs.read("tests/.log_test.txt"), "uno\\n[ERROR]")], [2, verdadero])
+fs.remove("tests/.log_test.txt")
+
+# ---------- Patrones de otra persona ----------
+fijo mil = "\{1000\}"
+test_igual("repetir nada no tarda", regex_coincide("(?:(?:(?:(?:(?:){mil}){mil}){mil}){mil}){mil}", "x"), verdadero)
+test_falla("dos repeticiones seguidas", \() => regex_coincide("a**", "a"), "sobra '*'")
+test_falla("releer el texto una y otra vez", \() => regex_buscar_todos("a.*b|a", join(map(0..10000, \_i => "a"), "")), "Hazla más precisa")
+
+# ---------- Leer páginas y comparar textos ----------
+fijo PAGINA = "<title>\n Año &amp;lt; &#241; </title><script>'<a href=\"no\">'</script><!-- <a href='c'> --><A class=x HREF='uno?a=1&amp;b=2'>Hola</A><a\nhref=dos>x</a>"
+test_igual("scrape", [scrape_titulo(PAGINA), scrape_enlaces(PAGINA), scrape_texto_limpio(PAGINA)], ["Año &lt; ñ", ["uno?a=1&b=2", "dos"], "Año &lt; ñ Hola x"])
+fijo hallados = rag_buscar([{ titulo: "poco", texto: "pan y muchas otras cosas" }, { titulo: "mucho", texto: "¡Pan, con palta!" }, { texto: "nada" }], "pan con palta", 0.1)
+test_igual("rag_buscar ordena por parecido", map(hallados, \h => h.titulo), ["mucho", "poco"])
+
+test_resumen()

@@ -7,20 +7,20 @@ usar "std/interop"
 accion zip_listar(ruta_zip: text) {
     fijo p_j = py_valor(ruta_zip)
     fijo script = "import zipfile, json; z = zipfile.ZipFile(" + p_j + "); print(json.dumps(z.namelist())); z.close()"
-    fijo raw = py_run(script)
+    fijo raw = py_aislado(script)
     dar json.parse(raw) si_falla []
 }
 
-accion zip_crear(archivos, salida_zip: text) -> text {
+accion zip_crear(archivos: any, salida_zip: text) -> text {
     fijo a_j = py_valor(archivos)
     fijo s_j = py_valor(salida_zip)
     fijo script = "import zipfile, json, os; z = zipfile.ZipFile(" + s_j + ", 'w', zipfile.ZIP_DEFLATED); [z.write(f, os.path.basename(f)) for f in " + a_j + "]; z.close(); print('OK')"
-    dar py_run(script)
+    dar py_aislado(script)
 }
 
 accion zip_extraer(ruta_zip: text, destino: text) -> text {
     fijo p_j = py_valor(ruta_zip)
     fijo d_j = py_valor(destino)
     fijo script = "import zipfile, json; z = zipfile.ZipFile(" + p_j + "); z.extractall(" + d_j + "); z.close(); print('OK')"
-    dar py_run(script)
+    dar py_aislado(script)
 }

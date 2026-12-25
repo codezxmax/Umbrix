@@ -10,6 +10,15 @@
       "include": "#strings"
     },
     {
+      "include": "#imports"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#ranges"
+    },
+    {
       "include": "#keywords"
     },
     {
@@ -39,6 +48,64 @@
         }
       ]
     },
+    "escape": {
+      "name": "constant.character.escape.umbrix",
+      "match": "\\\\."
+    },
+    "interpolation": {
+      "name": "meta.interpolation.umbrix",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.interpolation.begin.umbrix"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.interpolation.end.umbrix"
+        }
+      },
+      "patterns": [
+        {
+          "name": "string.quoted.double.umbrix",
+          "begin": "\\\\\"",
+          "end": "\\\\\"|$"
+        },
+        {
+          "include": "#format"
+        },
+        {
+          "include": "#braces"
+        },
+        {
+          "include": "$self"
+        }
+      ]
+    },
+    "format": {
+      "match": "(:)\\s*([<>^]?[0-9]*(?:miles)?(?:\\.[0-9]+)?[%xb]?)\\s*(?=\\})",
+      "captures": {
+        "1": {
+          "name": "punctuation.separator.format.umbrix"
+        },
+        "2": {
+          "name": "constant.other.placeholder.umbrix"
+        }
+      }
+    },
+    "braces": {
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [
+        {
+          "include": "#braces"
+        },
+        {
+          "include": "$self"
+        }
+      ]
+    },
     "strings": {
       "patterns": [
         {
@@ -52,28 +119,10 @@
           "end": "\"\"\"",
           "patterns": [
             {
-              "name": "constant.character.escape.umbrix",
-              "match": "\\\\."
+              "include": "#escape"
             },
             {
-              "name": "meta.interpolation.umbrix",
-              "begin": "\\{",
-              "end": "\\}",
-              "beginCaptures": {
-                "0": {
-                  "name": "punctuation.section.interpolation.begin.umbrix"
-                }
-              },
-              "endCaptures": {
-                "0": {
-                  "name": "punctuation.section.interpolation.end.umbrix"
-                }
-              },
-              "patterns": [
-                {
-                  "include": "$self"
-                }
-              ]
+              "include": "#interpolation"
             }
           ]
         },
@@ -83,68 +132,123 @@
           "end": "\"|$",
           "patterns": [
             {
-              "name": "constant.character.escape.umbrix",
-              "match": "\\\\."
+              "include": "#escape"
             },
             {
-              "name": "meta.interpolation.umbrix",
-              "begin": "\\{",
-              "end": "\\}",
-              "beginCaptures": {
-                "0": {
-                  "name": "punctuation.section.interpolation.begin.umbrix"
-                }
-              },
-              "endCaptures": {
-                "0": {
-                  "name": "punctuation.section.interpolation.end.umbrix"
-                }
-              },
-              "patterns": [
-                {
-                  "include": "$self"
-                }
-              ]
+              "include": "#interpolation"
             }
           ]
         }
       ]
     },
+    "imports": {
+      "match": "\\b(usar|use)\\s+(\"[^\"]*\")(?:\\s+(como|as)\\s+([A-Za-zÁÉÍÓÚÑÜáéíóúñü_][A-Za-zÁÉÍÓÚÑÜáéíóúñü0-9_]*))?",
+      "captures": {
+        "1": {
+          "name": "keyword.control.import.umbrix"
+        },
+        "2": {
+          "name": "string.quoted.double.umbrix"
+        },
+        "3": {
+          "name": "keyword.control.import.umbrix"
+        },
+        "4": {
+          "name": "entity.name.namespace.umbrix"
+        }
+      }
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(act|accion|acción)\\s+([A-Za-zÁÉÍÓÚÑÜáéíóúñü_][A-Za-zÁÉÍÓÚÑÜáéíóúñü0-9_]*)(?=\\s*[<(])",
+          "captures": {
+            "1": {
+              "name": "storage.type.function.umbrix"
+            },
+            "2": {
+              "name": "entity.name.function.umbrix"
+            }
+          }
+        },
+        {
+          "match": "\\b(shape|estructura|opciones|enum|contrato|contract)\\s+([A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.umbrix"
+            },
+            "2": {
+              "name": "entity.name.type.umbrix"
+            }
+          }
+        }
+      ]
+    },
+    "ranges": {
+      "match": "(?<!\\.)(\\.\\.=?)(?!\\.)([^{}\"\\n]*?)\\b(paso|step)\\b(?!\\s*:)",
+      "captures": {
+        "1": {
+          "name": "keyword.operator.range.umbrix"
+        },
+        "2": {
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        },
+        "3": {
+          "name": "keyword.control.umbrix"
+        }
+      }
+    },
     "keywords": {
       "patterns": [
         {
+          "name": "variable.other.property.umbrix",
+          "match": "(?<=\\.)(?<!\\.\\.)[A-Za-zÁÉÍÓÚÑÜáéíóúñü_][A-Za-zÁÉÍÓÚÑÜáéíóúñü0-9_]*(?!\\s*\\()"
+        },
+        {
           "name": "keyword.control.umbrix",
-          "match": "\\b(when|si|else|sino|match|segun|loop|bucle|in|en|while|mientras|stop|parar|skip|seguir|give|dar|or|si_falla|bridge|puente|use|usar|spawn|paralelo)\\b"
+          "match": "\\b(when|si|else|sino|match|segun|según|loop|bucle|in|en|while|mientras|stop|parar|skip|seguir|give|dar|or|si_falla|bridge|puente|use|usar|spawn|paralelo)\\b(?!\\s*:)|\\b(intentar|try)(?=\\s*\\{)"
         },
         {
           "name": "storage.type.umbrix",
-          "match": "\\b(def|fijo|var|dato|act|accion|shape|estructura)\\b|\\b(opciones|enum)(?=\\s+[A-ZÁÉÍÓÚÑ])"
+          "match": "\\b(def|fijo|var|dato|act|accion|acción|shape|estructura)\\b"
         },
         {
           "name": "support.function.builtin.umbrix",
-          "match": "\\b(say|decir|print|map|filter|sum|len|text|int|float|type_of|push|pop|upper|lower|reverse|trim|split|join|replace|contains|starts_with|ends_with|input|sort|ordenar|sort_by|ordenar_por|keys|claves|values|valores|remove|quitar|slice|cortar|index_of|posicion|fail|fallar|attempt|intentar|wait|esperar|math|fs|path|json|csv|http|web|time|os|crypto|regex|sqlite)\\b"
+          "match": "\\b(decir|say|print|input|len|type_of|push|pop|filter|sum|upper|lower|reverse|trim|split|join|replace|contains|starts_with|ends_with|ordenar|sort|ordenar_por|sort_by|claves|keys|valores|values|quitar|remove|cortar|slice|posicion|index_of|fallar|fail|intentar|attempt|esperar|wait|rango|range|formatear|format|reducir|reduce|codigo|char_code|caracter|from_code)\\b(?=\\s*[(|)]|\\s*$)|\\b(map|text|int|float)(?=\\s*\\()|\\b(math|fs|path|json|csv|time|crypto|regex|http|web|os|sqlite|canal|umbrix|bits|lienzo)(?=\\.)|\\b(say|decir|print)\\b"
         },
         {
           "name": "constant.language.boolean.umbrix",
           "match": "\\b(true|verdadero|false|falso)\\b"
+        },
+        {
+          "name": "constant.language.null.umbrix",
+          "match": "\\b(null|nulo)\\b"
+        },
+        {
+          "name": "variable.language.self.umbrix",
+          "match": "\\bself\\b"
         }
       ]
     },
     "types": {
       "name": "entity.name.type.umbrix",
-      "match": "\\b(int|float|bool|text|void|any|[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ0-9_]*)\\b"
+      "match": "\\b(int|float|bool|text|void|any|map(?=\\s*[,)=?\\]}]|\\s*$)|[A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü0-9_]*)\\b"
     },
     "numbers": {
       "name": "constant.numeric.umbrix",
-      "match": "\\b[0-9][0-9_]*(\\.[0-9_]+)?\\b"
+      "match": "\\b(0[xX][0-9A-Fa-f_]+|0[bB][01_]+|[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)?)\\b"
     },
     "operators": {
       "name": "keyword.operator.umbrix",
-      "match": "(\\|>|\\|\\||\\?\\?|=>|->|\\.\\.|[+\\-*/%]=|==|!=|<=|>=|&&|[+\\-*/%=<>!\\\\])"
+      "match": "(\\.\\.\\.|\\.\\.=|\\.\\.|\\|>|\\|\\||\\?\\?|\\?\\.|=>|->|[+\\-*/%]=|==|!=|<=|>=|&&|[+\\-*/%=<>!\\\\|?])"
     },
     "functions": {
       "name": "entity.name.function.umbrix",
-      "match": "\\b([a-z_][A-Za-z0-9_]*)(?=\\s*\\()"
+      "match": "\\b([A-Za-zÁÉÍÓÚÑÜáéíóúñü_][A-Za-zÁÉÍÓÚÑÜáéíóúñü0-9_]*)(?=\\s*\\()"
     }
   }
 }

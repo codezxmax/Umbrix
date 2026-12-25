@@ -1,5 +1,128 @@
 # Cambios
 
+## 1.4.0 — 2026-12-25
+
+La versión que convierte a Umbrix en un lenguaje completo: motor nuevo, tipos que detectan los datos que faltan, módulos de verdad y herramientas a la altura.
+
+### Motor
+
+- Un solo motor, entre 6 y 9 veces más rápido que el de la 1.3.0 en las pruebas de cálculo, listas y estructuras. Reemplaza al intérprete anterior y a la máquina virtual, que solo entendía parte del lenguaje.
+- Una operación cuyo resultado no cabe en un `int` es un error. Antes daba un número equivocado sin avisar.
+- Los errores muestran qué acciones llevaron hasta ahí.
+- `umbrix build` siempre crea un programa: en código nativo si puede y, si no, empaquetado con el motor.
+
+### Lenguaje
+
+- `nulo`, tipos que pueden faltar (`text?`) y `cliente?.direccion`. El verificador exige tratar el caso antes de usar el valor.
+- `opciones` con datos: `Circulo(radio: float)`.
+- `segun` entiende listas, mapas, rangos, alternativas (`1 | 2`) y condiciones (`_ si x > 3`).
+- Contratos: `contrato Figura { accion area(self) -> float }`, con acciones que se heredan.
+- Tipos genéricos: `accion primero<T>(lista: [T]) -> T?`.
+- Operadores propios: una estructura con la acción `mas` se puede sumar con `+`. También `menos`, `por`, `entre`, `comparar`, `igual`, `a_texto`...
+- Argumentos por nombre (`reservar(noches: 3)`) y `...` en llamadas, listas, mapas y desestructuración.
+- `intentar { ... } si_falla motivo { ... }`, y lambdas de varias líneas: `\x { ... }`.
+- Rangos `1..=10` y `0..100 paso 5`.
+- Formato de números: `{precio:.2}`, `{total:miles}`, `{x:.1%}`.
+- Estructuras que se recorren con `bucle` si declaran `siguiente`.
+- Números `0xFF`, `0b101` y `1e9`. `según` y `acción` también se pueden escribir con tilde.
+- Una acción se puede usar antes de la línea donde se escribe.
+
+### Módulos
+
+- Los módulos se buscan desde la carpeta del programa, no desde la carpeta donde estás. Antes, ejecutar tu programa dentro de una carpeta ajena podía cargar código de ella.
+- Cada archivo tiene sus propios nombres. Antes, una acción tuya que se llamara como una de la librería la reemplazaba, o al revés.
+- `usar "std/csv" como csv`, nombres privados con `_`, y aviso cuando dos módulos comparten un nombre.
+
+### Funciones nuevas
+
+- Canales para comunicar tareas (`canal.crear`, `enviar`, `recibir`, `cerrar`).
+- `canal.turno(nombre, accion)`, para que dos tareas no hagan algo a la vez, y `fs.replace`, que guarda un archivo entero o no lo toca. `std/db` suma `db_cambiar`.
+- `web.serve` admite `{ proxy: verdadero }` y `{ solo_local: verdadero }`.
+- `os.run` para ejecutar programas, `bits.*`, `reducir`, `rango`, `formatear`, `codigo` y `caracter`.
+
+### Librería estándar
+
+Trece módulos nuevos, todos escritos en Umbrix (60 en total):
+
+- **Datos:** `tabla` (SQLite sin escribir SQL), `config` (TOML, INI, `.env`), `conjunto` y `cola`.
+- **Números exactos:** `decimal` para dinero, `grande`, `fraccion` y `estadistica`.
+- **Web:** `ws` (WebSockets), `formulario` y `limite`. `web` entrega carpetas, y `session` protege contra CSRF.
+- **Programas:** `lienzo` para dibujos y juegos, y `argumentos` para opciones de terminal. `cron` ahora programa tareas de verdad ("lunes a viernes 08:30").
+- Ejemplos nuevos: un [chat en vivo](examples/chat.urx) y el [juego de la serpiente](examples/juego.urx), que también se juega en el editor en línea.
+
+### Seguridad
+
+- Un visitante podía leer archivos del servidor si una acción devolvía, sin convertirlos, los datos que él mismo envió.
+- Una expresión regular escrita por otra persona podía detener el programa.
+- El servidor limita la memoria y el tiempo que puede ocupar cada visitante, y un error interno ya no le muestra el detalle.
+- Con `auth_login(..., req.ip)`, un visitante podía bloquear la entrada de todos cuando había un proxy. Usa `web.serve(puerto, rutas, { proxy: verdadero })` para conocer la dirección real.
+- `form_numero`, `form_area` y `ui_grid` dejaban pasar código en sus números, y `web.sse`, eventos falsos.
+- `std/db` conserva los permisos del archivo al guardar, y dos registros o sesiones a la vez ya no se pierden.
+- Los módulos que usan Python ya no cargan archivos `.py` de la carpeta actual.
+- El código compartido por enlace corre separado del sitio en el editor en línea.
+- Los instaladores hechos con `std/installer` podían ejecutar órdenes escondidas en el nombre de una carpeta.
+- `std/email` no comprobaba la identidad del servidor de correo, y aceptaba destinatarios ocultos en el asunto.
+- `std/session` guardaba los códigos de sesión tal cual; ahora solo su huella. Las sesiones abiertas siguen valiendo.
+- `form_ventana`, `ui_modal`, `ui_nav_item`, `con_cookie` y `plantilla_render` dejaban pasar código u opciones escritas por otra persona.
+- `site_exportar` e `installer_copiar_carpeta` podían escribir fuera de su carpeta.
+
+### Verificador de tipos
+
+- Sigue lo que se sabe de cada variable y de cada campo por todos los caminos: `si y == nulo { y = 5 }`, bucles que esperan un valor, `si self.cabeza != nulo`...
+- `segun` dice qué casos faltan, también los de adentro: `'Punto(Azul)'`, `'[_, _, ...]'`, `'nulo'`.
+- Escrito de nuevo. Deduce el tipo de las lambdas y de las acciones sin anotar, y detecta tipos que no existen, caminos sin `dar`, casos imposibles y contratos incompletos.
+- Los mensajes usan las palabras en español.
+
+### Herramientas
+
+- `umbrix fmt` formatea de verdad (antes solo ajustaba la sangría), acepta carpetas y tiene `--revisar`.
+- `umbrix doc` genera una página con buscador e incluye estructuras, opciones y comentarios.
+- [Curso interactivo](https://codezxmax.github.io/Umbrix/aprender.html) de 14 lecciones que se corrigen solas.
+- [Referencia del lenguaje](docs/UMBRIX_SPEC.md) con la gramática completa.
+- `umbrix build --node` convierte un programa en uno para Node.js.
+- El compilador de Umbrix está escrito en Umbrix (`compiler/`) y se compila a sí mismo. Reemplaza a `std/selfhost`, que solo entendía una parte mínima.
+- `umbrix lsp` ayuda a cualquier editor. La extensión de VS Code 1.2.0 lo usa: errores mientras escribes con arreglos de un clic, autocompletado de tu programa, ir a la definición, buscar usos y renombrar en todo el proyecto.
+- `umbrix depurar` ejecuta un programa paso a paso, y `umbrix perfil` muestra qué acciones tardan más.
+- `umbrix test` corre los archivos a la vez y tiene `--cobertura`, `--vigilar` y `--filtro`.
+- `umbrix add ...@v1.0` pide una versión, `umbrix.lock` la deja fija para todos, y los paquetes pueden usar otros paquetes. `umbrix actualizar` trae las nuevas.
+- `umbrix new --plantilla` crea un proyecto de `consola`, `web`, `api` o `juego`, con sus pruebas.
+- La consola acepta bloques de varias líneas y tiene `:tipo`, `:cargar`, `:historial` y `:borrar`.
+
+### Cambios que pueden afectar a programas existentes
+
+- Un entero que se desborda detiene el programa. Usa `float` o `std/decimal` para números enormes.
+- `x ?? y` también da `y` cuando `x` es `nulo`.
+- Un valor vacío se muestra como `nulo`, no `void`. Los mapas se muestran y se convierten a JSON en el orden en que se escribieron, no en orden alfabético.
+- `fijo [a, b, c] = lista` es un error si la lista tiene menos elementos. Usa `...resto` para aceptar los que haya.
+- `split(texto, "")` da solo las letras, sin textos vacíos en los extremos.
+- `int(x)` es un error si el número no cabe. `math.min` y `math.max` de dos enteros dan un entero.
+- Los nombres que empiezan con `_` no se ven desde otros archivos.
+- `umbrix test` ejecuta varios archivos a la vez. Si comparten datos en disco, usa `--hilos 1`.
+- Dos instrucciones en una línea necesitan `;` entre ellas. Antes, `decir "Total:" total` mostraba solo `Total:`.
+- Un `std/` propio en tu proyecto necesita un `umbrix.toml` a su lado para reemplazar al de Umbrix.
+- `[1, 2.5]` es una lista de `float`, y no se acepta donde se pide `[int]`.
+- Las acciones de una estructura declarada dentro de otra acción no ven las variables de esa acción. Antes fallaba al ejecutarse; ahora lo dice el verificador.
+- En `std/regex`, `a**` es un error, y buscar todas las coincidencias falla si el patrón relee demasiado el texto.
+- `excel_exportar` deja como texto lo que empieza con `=`. Para fórmulas agrega `formulas: verdadero`.
+- Los campos numéricos de un formulario admiten hasta 100 caracteres, y `upload_guardar` mide en bytes.
+- `desktop_app` solo responde en `127.0.0.1` y `localhost`.
+- `umbrix vm` hace lo mismo que `umbrix run`, y `umbrix disasm` ya no existe.
+
+### Correcciones
+
+- Los errores dentro de textos de varias líneas señalaban otra línea, y la marca del error se corría si había tildes antes.
+- `segun` no tenía en cuenta las condiciones ni los casos `nulo` anteriores al revisar los tipos.
+
+- `math.round` daba resultados equivocados con números enormes en la versión web.
+- `umbrix build` copiaba las listas que recibía una acción, y podía dar otro resultado que `umbrix run`. También al dividir decimales por cero y con algunos valores por defecto.
+- `==` daba `falso` entre valores muy anidados aunque fueran iguales, y no usaba la acción `igual` dentro de listas y mapas.
+- `x |> f(_, _)` calculaba `x` dos veces.
+- Dos bloques que declaraban una estructura con el mismo nombre se mezclaban.
+- El programa de escritorio del README pasaba un mapa donde iba un texto, y no funcionaba.
+- `std/regex` daba resultados equivocados con `a|b`, `{n}`, `(ab)+` y `\b`. Tiene un motor nuevo que nunca se queda pegado, sea cual sea el texto.
+- Las acciones locales que se llaman a sí mismas ya no dejan memoria ocupada.
+- Un comentario `###` conserva su forma al formatear.
+
 ## 1.3.0 — 2026-12-25
 
 ### Lenguaje

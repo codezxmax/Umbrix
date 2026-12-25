@@ -1,0 +1,12 @@
+# {{nombre}}: una API de notas.
+#
+#   umbrix run src/main.urx
+#   curl http://127.0.0.1:8080/notas
+#   curl -X POST http://127.0.0.1:8080/notas -d '{"titulo": "Comprar pan"}'
+
+usar "api"
+
+fijo PUERTO = int(os.env("PUERTO") ?? "8080")
+
+decir "API en http://127.0.0.1:{PUERTO}/notas  (Ctrl+C para terminar)"
+web.serve(PUERTO, rutas("notas.json"))

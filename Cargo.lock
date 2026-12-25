@@ -4,24 +4,23 @@ version = 4
 
 [[package]]
 name = "umbrix-ast"
-version = "1.3.0"
+version = "1.4.0"
 
 [[package]]
 name = "umbrix-cli"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "umbrix-ast",
  "umbrix-eval",
  "umbrix-lexer",
  "umbrix-parser",
  "umbrix-typecheck",
- "umbrix-vm",
  "umbrix-web",
 ]
 
 [[package]]
 name = "umbrix-eval"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "umbrix-ast",
  "umbrix-lexer",
@@ -30,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "umbrix-ffi"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "umbrix-ast",
  "umbrix-eval",
@@ -39,14 +38,14 @@ dependencies = [
 
 [[package]]
 name = "umbrix-lexer"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "umbrix-ast",
 ]
 
 [[package]]
 name = "umbrix-parser"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "umbrix-ast",
  "umbrix-lexer",
@@ -54,21 +53,14 @@ dependencies = [
 
 [[package]]
 name = "umbrix-typecheck"
-version = "1.3.0"
-dependencies = [
- "umbrix-ast",
-]
-
-[[package]]
-name = "umbrix-vm"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "umbrix-ast",
 ]
 
 [[package]]
 name = "umbrix-web"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "umbrix-ast",
  "umbrix-eval",

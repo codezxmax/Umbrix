@@ -1,0 +1,108 @@
+###
+  std/conjunto.urx — Conjuntos: elementos sin repetir, con búsqueda inmediata
+
+    fijo vistos = conjunto(["a", "b", "a"])
+    vistos.agregar("c")
+    decir vistos.tiene("b")                      # true, sin recorrer la lista
+    fijo comunes = vistos.interseccion(conjunto(["b", "z"]))
+    bucle x en comunes.lista() { decir x }
+
+  También con operadores: a + b une y a - b quita los de b. Los elementos quedan en el orden
+  en que se agregaron. Sirve cualquier valor; 1 y 1.0 son el mismo, igual que con ==.
+###
+
+estructura Conjunto {
+    # Los elementos por su huella. Dos distintos pueden compartirla, por eso cada huella
+    # lleva una lista.
+    _grupos: map = {}
+    _cuantos: int = 0
+
+    # Da verdadero si no estaba.
+    accion agregar(self, x: any) -> bool {
+        fijo huella = _huella(x)
+        si !contains(self._grupos, huella) { self._grupos[huella] = [] }
+        si _lugar(self._grupos[huella], x) >= 0 => dar falso
+        push(self._grupos[huella], x)
+        self._cuantos += 1
+        dar verdadero
+    }
+
+    accion agregar_todos(self, lista: [any]) {
+        bucle x en lista { self.agregar(x) }
+    }
+
+    # Da verdadero si estaba.
+    accion quitar(self, x: any) -> bool {
+        fijo huella = _huella(x)
+        fijo i = _lugar(self._grupos[huella] ?? [], x)
+        si i < 0 => dar falso
+        quitar(self._grupos[huella], i)
+        si len(self._grupos[huella]) == 0 { quitar(self._grupos, huella) }
+        self._cuantos -= 1
+        dar verdadero
+    }
+
+    accion tiene(self, x: any) -> bool => _lugar(self._grupos[_huella(x)] ?? [], x) >= 0
+    accion cuantos(self) -> int => self._cuantos
+    accion esta_vacio(self) -> bool => self._cuantos == 0
+
+    accion lista(self) -> [any] {
+        fijo todos = []
+        bucle grupo en valores(self._grupos) {
+            bucle x en grupo { push(todos, x) }
+        }
+        dar todos
+    }
+
+    accion copia(self) -> Conjunto => conjunto(self.lista())
+
+    # Los que están en alguno de los dos.
+    accion union(self, otro: Conjunto) -> Conjunto => conjunto([...self.lista(), ...otro.lista()])
+
+    # Los que están en ambos.
+    accion interseccion(self, otro: Conjunto) -> Conjunto => conjunto(filter(self.lista(), \x => otro.tiene(x)))
+
+    # Los que están en este y no en el otro.
+    accion diferencia(self, otro: Conjunto) -> Conjunto => conjunto(filter(self.lista(), \x => !otro.tiene(x)))
+
+    # Los que están en uno solo de los dos.
+    accion exclusivos(self, otro: Conjunto) -> Conjunto => self.diferencia(otro).union(otro.diferencia(self))
+
+    accion mas(self, otro: Conjunto) -> Conjunto => self.union(otro)
+    accion menos(self, otro: Conjunto) -> Conjunto => self.diferencia(otro)
+
+    # Si todos sus elementos están también en el otro.
+    accion dentro_de(self, otro: Conjunto) -> bool =>
+        self._cuantos <= otro._cuantos && len(filter(self.lista(), \x => !otro.tiene(x))) == 0
+
+    accion igual(self, otro: any) -> bool =>
+        type_of(otro) == "Conjunto" && self._cuantos == otro._cuantos && self.dentro_de(otro)
+
+    accion a_texto(self) -> text => "Conjunto" + text(self.lista())
+}
+
+accion conjunto(lista: [any] = []) -> Conjunto {
+    fijo nuevo = Conjunto {}
+    nuevo.agregar_todos(lista)
+    dar nuevo
+}
+
+# Dos valores iguales siempre tienen la misma huella.
+accion _huella(x: any) -> text => segun type_of(x) {
+    "text" => "t" + x
+    "int" | "float" => si x == 0 { "n0" } sino { "n{x}" }
+    "bool" | "void" => "b{x}"
+    "list" => "l" + join(map(x, \y => _huella(y)), ",")
+    # El orden de las claves no cambia un mapa.
+    "map" => "m" + join(ordenar(map(claves(x), \k => "{k}={_huella(x[k])}")), ",")
+    # Una estructura puede decidir con quién es igual: se compara con las demás de su tipo.
+    _ => "e" + type_of(x)
+}
+
+# Con == en vez de posicion(), para respetar la acción 'igual' de las estructuras.
+accion _lugar(grupo: [any], x: any) -> int {
+    bucle i, y en grupo {
+        si y == x => dar i
+    }
+    dar -1
+}

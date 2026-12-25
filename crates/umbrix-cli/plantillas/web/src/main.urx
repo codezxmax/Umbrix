@@ -1,0 +1,10 @@
+# {{nombre}}: un libro de visitas en la web.
+#
+#   umbrix run src/main.urx        y abre http://127.0.0.1:8080
+
+usar "sitio"
+
+fijo PUERTO = 8080
+
+decir "Listo en http://127.0.0.1:{PUERTO}  (Ctrl+C para terminar)"
+web.serve(PUERTO, rutas("visitas.json"))

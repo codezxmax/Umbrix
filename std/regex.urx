@@ -1,7 +1,55 @@
 ###
-  std/regex.urx — Expresiones Regulares 100% Nativas en Umbrix (.urx) sin Python!
+  std/regex.urx — Expresiones regulares: buscar, separar y reemplazar por un patrón
+
+    regex_buscar_todos("[0-9]+", "v1 y v20")                      # [1, 20]
+    fijo m = regex_encontrar("(?<dia>\\d+) de (?<mes>\\w+)", "el 25 de diciembre")
+    decir m.nombres.mes                                           # diciembre
+    regex_reemplazar_con("\\d+", \m => text(int(m.texto) * 2), "3 y 4")   # 6 y 8
+
+  En un patrón:
+    .  cualquier letra menos el salto de línea     \\d \\w \\s  cifra, letra o cifra, espacio
+    [a-z]  una de esas; [^a-z]  ninguna de esas    \\D \\W \\S  lo contrario
+    a|b  una u otra                                ^ $ \\b  inicio, final y borde de palabra
+    * + ? {2} {2,5}  cuántas veces; con ? detrás, las menos posibles
+    ( )  grupo; (?<nombre> )  con nombre; (?: )  sin guardarlo
+    (?i) (?m) (?s) al inicio: sin distinguir mayúsculas, ^ y $ en cada línea, . lo abarca todo
+
+  Una búsqueda nunca se queda pensando, tampoco con patrones de otra persona: tarda según el
+  largo del texto. Las acciones que buscan todas las coincidencias dan un error si el patrón las
+  obliga a releer el texto demasiadas veces, como "a.*b|a".
 ###
 
 accion regex_coincide(patron: text, texto: text) -> bool => regex.is_match(patron, texto)
-accion regex_buscar_todos(patron: text, texto: text) => regex.find_all(patron, texto)
+
+# El texto de cada coincidencia, o el de su primer grupo si el patrón tiene uno.
+accion regex_buscar_todos(patron: text, texto: text) -> [text] => regex.find_all(patron, texto)
+
+# Cambia cada coincidencia por el reemplazo, tal como está escrito.
 accion regex_reemplazar(patron: text, reemplazo: text, texto: text) -> text => regex.replace(patron, reemplazo, texto)
+
+# La primera coincidencia desde esa posición, o nulo:
+#   { texto, inicio, fin, grupos: [...], nombres: { ... } }
+# Un grupo que no participó queda en nulo.
+accion regex_encontrar(patron: text, texto: text, desde: int = 0) => regex.search(patron, texto, desde)
+
+# Lo mismo con todas.
+accion regex_encontrar_todas(patron: text, texto: text) -> [any] => regex.matches(patron, texto)
+
+accion regex_dividir(patron: text, texto: text) -> [text] => regex.split(patron, texto)
+
+# La acción recibe cada coincidencia y da el texto que va en su lugar.
+accion regex_reemplazar_con(patron: text, cambiar: any, texto: text) -> text {
+    fijo partes = []
+    dato desde = 0
+    bucle m en regex.matches(patron, texto) {
+        push(partes, cortar(texto, desde, m.inicio))
+        push(partes, text(cambiar(m)))
+        desde = m.fin
+    }
+    push(partes, cortar(texto, desde))
+    dar join(partes, "")
+}
+
+# Convierte un texto cualquiera en un patrón que solo coincide con ese texto.
+accion regex_escapar(texto: text) -> text =>
+    join(map(split(texto, ""), \c => si contains("\\^$.|?*+()[]\{\}-/", c) { "\\" + c } sino { c }), "")

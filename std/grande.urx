@@ -1,0 +1,377 @@
+###
+  std/grande.urx — Enteros de cualquier tamaño
+
+  Un int llega hasta 9.223.372.036.854.775.807. Un Grande no tiene límite, y se usa igual:
+
+    fijo n = grande("123456789012345678901234567890")
+    decir n * n + 1
+    decir "{grande(2).potencia(200):miles}"
+
+  Admite + - * / % entre valores Grande e int, y comparar, ordenar y sumar listas. Como en
+  int, la división descarta los decimales: grande(-7) / 2 es -3.
+###
+
+# Cada parte guarda nueve cifras, de la más baja a la más alta. El producto de dos partes
+# siempre cabe en un int.
+fijo _BASE = 1000000000
+fijo _CIFRAS = 9
+
+estructura Grande {
+    partes: [int] = []
+    negativo: bool = falso
+
+    accion mas(self, otro: any) -> Grande {
+        fijo b = grande(otro)
+        si self.negativo == b.negativo => dar _crear(_sumar(self.partes, b.partes), self.negativo)
+        # Con signos distintos queda la diferencia, con el signo del que tiene más valor.
+        si _orden(self.partes, b.partes) >= 0 => dar _crear(_restar(self.partes, b.partes), self.negativo)
+        dar _crear(_restar(b.partes, self.partes), b.negativo)
+    }
+
+    accion menos(self, otro: any) -> Grande => self.mas(grande(otro).negar())
+
+    accion por(self, otro: any) -> Grande {
+        fijo b = grande(otro)
+        dar _crear(_multiplicar(self.partes, b.partes), self.negativo != b.negativo)
+    }
+
+    accion entre(self, otro: any) -> Grande => self.dividir(otro)[0]
+    accion resto(self, otro: any) -> Grande => self.dividir(otro)[1]
+
+    # [cociente, resto]. El resto lleva el signo de este número.
+    accion dividir(self, otro: any) -> [Grande] {
+        fijo b = grande(otro)
+        si b.es_cero() => fallar("División por cero")
+        fijo [cociente, resto] = _dividir(self.partes, b.partes)
+        dar [_crear(cociente, self.negativo != b.negativo), _crear(resto, self.negativo)]
+    }
+
+    accion negar(self) -> Grande => _crear(self.partes, !self.negativo)
+    accion absoluto(self) -> Grande => _crear(self.partes, falso)
+    accion es_cero(self) -> bool => len(self.partes) == 0
+    accion es_par(self) -> bool => self.es_cero() || self.partes[0] % 2 == 0
+
+    # -1, 0 o 1
+    accion signo(self) -> int => si self.es_cero() { 0 } sino si self.negativo { -1 } sino { 1 }
+
+    accion comparar(self, otro: any) -> int {
+        fijo b = grande(otro)
+        si self.negativo != b.negativo => dar si self.negativo { -1 } sino { 1 }
+        fijo orden = _orden(self.partes, b.partes)
+        dar si self.negativo { 0 - orden } sino { orden }
+    }
+
+    accion igual(self, otro: any) -> bool => segun type_of(otro) {
+        "Grande" => self.negativo == otro.negativo && self.partes == otro.partes
+        "int" => self.comparar(otro) == 0
+        _ => falso
+    }
+
+    # Este número multiplicado por sí mismo tantas veces.
+    accion potencia(self, exponente: int) -> Grande {
+        si exponente < 0 => fallar("El exponente de una potencia entera no puede ser negativo")
+        dato resultado = grande(1)
+        dato base = self
+        dato queda = exponente
+        bucle mientras queda > 0 {
+            si queda % 2 == 1 { resultado = resultado * base }
+            queda /= 2
+            si queda > 0 { base = base * base }
+        }
+        dar resultado
+    }
+
+    # Máximo común divisor, siempre positivo.
+    accion mcd(self, otro: any) -> Grande {
+        dato a = self.absoluto()
+        dato b = grande(otro).absoluto()
+        bucle mientras !b.es_cero() {
+            fijo resto = a % b
+            a = b
+            b = resto
+        }
+        dar a
+    }
+
+    # Parte entera de la raíz cuadrada.
+    accion raiz(self) -> Grande {
+        si self.negativo => fallar("Un número negativo no tiene raíz cuadrada")
+        si self.es_cero() => dar self
+        # Método de Newton, empezando por arriba.
+        dato x = grande(10).potencia((self.cifras() + 1) / 2)
+        bucle mientras verdadero {
+            fijo siguiente = (x + self / x) / 2
+            si siguiente >= x => dar x
+            x = siguiente
+        }
+    }
+
+    # Cuántas cifras tiene.
+    accion cifras(self) -> int => len(self.absoluto().a_texto())
+
+    # Falla si no cabe en un int.
+    accion a_int(self) -> int => int(self.a_texto()) ?? fallar("{self} no cabe en un 'int'")
+    accion a_float(self) -> float => float(self.a_texto())
+
+    accion a_texto(self) -> text {
+        si self.es_cero() => dar "0"
+        fijo grupos = map(reverse(self.partes), \p => "{p:09}")
+        grupos[0] = text(self.partes[len(self.partes) - 1])
+        dar (si self.negativo { "-" } sino { "" }) + join(grupos, "")
+    }
+
+    accion con_formato(self, formato: text) -> text => cifras_mostrar(self.a_texto(), cifras_formato(formato))
+}
+
+# Convierte un int, un texto como "-123" o un float sin decimales.
+accion grande(valor: any) -> Grande {
+    segun type_of(valor) {
+        "Grande" => dar valor
+        "int" => {
+            si valor >= 0 && valor < _BASE => dar _crear([valor], falso)
+            dar _leer(text(valor))
+        }
+        "text" => dar _leer(valor)
+        "float" => dar _leer(text(valor))
+        _ => nulo
+    }
+    dar fallar("No se puede convertir '{type_of(valor)}' en un número grande")
+}
+
+# 1 x 2 x 3 x ... x n, sin límite.
+accion factorial_grande(n: int) -> Grande {
+    si n < 0 => fallar("No hay factorial de un número negativo")
+    dato total = grande(1)
+    bucle i en 2..=n { total = total * i }
+    dar total
+}
+
+accion _leer(texto: text) -> Grande {
+    dato cifras = trim(texto)
+    fijo negativo = starts_with(cifras, "-")
+    si negativo || starts_with(cifras, "+") { cifras = cortar(cifras, 1) }
+    si !solo_cifras(cifras) => fallar("'{texto}' no es un número entero")
+    fijo partes = []
+    dato fin = len(cifras)
+    bucle mientras fin > 0 {
+        push(partes, int(cortar(cifras, int(math.max(0, fin - _CIFRAS)), fin)))
+        fin -= _CIFRAS
+    }
+    dar _crear(partes, negativo)
+}
+
+# Si un texto tiene al menos una cifra y nada más.
+accion solo_cifras(texto: text) -> bool {
+    si texto == "" => dar falso
+    bucle c en texto {
+        si c < "0" || c > "9" => dar falso
+    }
+    dar verdadero
+}
+
+# ---------- Operaciones sin signo ----------
+
+# Quita los ceros de la izquierda. El cero es la lista vacía y nunca es negativo.
+accion _crear(partes: [int], negativo: bool) -> Grande {
+    dato largo = len(partes)
+    bucle mientras largo > 0 && partes[largo - 1] == 0 { largo -= 1 }
+    dar Grande {
+        partes: si largo == len(partes) { partes } sino { cortar(partes, 0, largo) },
+        negativo: negativo && largo > 0
+    }
+}
+
+accion _orden(a: [int], b: [int]) -> int {
+    si len(a) != len(b) => dar si len(a) < len(b) { -1 } sino { 1 }
+    dato i = len(a) - 1
+    bucle mientras i >= 0 {
+        si a[i] != b[i] => dar si a[i] < b[i] { -1 } sino { 1 }
+        i -= 1
+    }
+    dar 0
+}
+
+accion _sumar(a: [int], b: [int]) -> [int] {
+    si len(a) < len(b) => dar _sumar(b, a)
+    fijo suma = []
+    dato lleva = 0
+    bucle i, x en a {
+        fijo total = x + lleva + si i < len(b) { b[i] } sino { 0 }
+        push(suma, total % _BASE)
+        lleva = total / _BASE
+    }
+    si lleva > 0 { push(suma, lleva) }
+    dar suma
+}
+
+# 'a' no puede ser menor que 'b'.
+accion _restar(a: [int], b: [int]) -> [int] {
+    fijo resta = []
+    dato debe = 0
+    bucle i, x en a {
+        dato queda = x - debe - si i < len(b) { b[i] } sino { 0 }
+        debe = 0
+        si queda < 0 {
+            queda += _BASE
+            debe = 1
+        }
+        push(resta, queda)
+    }
+    dar resta
+}
+
+accion _multiplicar(a: [int], b: [int]) -> [int] {
+    fijo producto = map(0..len(a) + len(b), \_i => 0)
+    bucle i, x en a {
+        dato lleva = 0
+        bucle j, y en b {
+            fijo total = producto[i + j] + x * y + lleva
+            producto[i + j] = total % _BASE
+            lleva = total / _BASE
+        }
+        producto[i + len(b)] = lleva
+    }
+    dar producto
+}
+
+accion _dividir_corto(a: [int], b: int) {
+    fijo cociente = []
+    dato resto = 0
+    bucle x en reverse(a) {
+        fijo total = resto * _BASE + x
+        push(cociente, total / b)
+        resto = total % b
+    }
+    dar [reverse(cociente), [resto]]
+}
+
+# División larga (algoritmo D de Knuth): estima cada parte del cociente con las dos partes
+# más altas y la corrige si se pasó.
+accion _dividir(a: [int], b: [int]) {
+    si _orden(a, b) < 0 => dar [[], a]
+    si len(b) == 1 => dar _dividir_corto(a, b[0])
+
+    # Con la parte más alta del divisor grande, la estimación falla a lo más por dos.
+    fijo escala = _BASE / (b[len(b) - 1] + 1)
+    fijo divisor = _recortar(_multiplicar(b, [escala]))
+    fijo resto = _multiplicar(a, [escala])
+    si len(resto) == len(a) { push(resto, 0) }
+    fijo n = len(divisor)
+    fijo alta = divisor[n - 1]
+    fijo segunda = divisor[n - 2]
+
+    fijo cociente = []
+    dato j = len(resto) - n - 1
+    bucle mientras j >= 0 {
+        fijo arriba = resto[j + n] * _BASE + resto[j + n - 1]
+        dato estimado = arriba / alta
+        dato sobra = arriba % alta
+        bucle mientras estimado >= _BASE || estimado * segunda > sobra * _BASE + resto[j + n - 2] {
+            estimado -= 1
+            sobra += alta
+            si sobra >= _BASE => parar
+        }
+        dato debe = 0
+        bucle i en 0..n {
+            fijo quita = estimado * divisor[i] + debe
+            fijo queda = resto[i + j] - quita % _BASE
+            resto[i + j] = si queda < 0 { queda + _BASE } sino { queda }
+            debe = quita / _BASE + si queda < 0 { 1 } sino { 0 }
+        }
+        resto[j + n] -= debe
+        # Muy rara vez se restó una vez de más.
+        si resto[j + n] < 0 {
+            estimado -= 1
+            dato lleva = 0
+            bucle i en 0..n {
+                fijo total = resto[i + j] + divisor[i] + lleva
+                resto[i + j] = total % _BASE
+                lleva = total / _BASE
+            }
+            resto[j + n] += lleva
+        }
+        push(cociente, estimado)
+        j -= 1
+    }
+    fijo [final, _nada] = _dividir_corto(resto, escala)
+    dar [reverse(cociente), final]
+}
+
+accion _recortar(partes: [int]) -> [int] => _crear(partes, falso).partes
+
+# ---------- Formatos {x:...} para números escritos en cifras ----------
+
+# Lee un formato como "miles.2" o ">12.3%". Las estructuras que muestran números lo usan en
+# su acción con_formato.
+accion cifras_formato(formato: text) -> map {
+    dato resto = formato
+    fijo leido = { lado: "", ceros: falso, ancho: 0, miles: falso, decimales: nulo, porcentaje: falso }
+    si contains(["<", ">", "^"], cortar(resto, 0, 1)) {
+        leido.lado = resto[0]
+        resto = cortar(resto, 1)
+    }
+    fijo ancho = _cifras_iniciales(resto)
+    leido.ancho = int(ancho) ?? 0
+    leido.ceros = len(ancho) > 1 && starts_with(ancho, "0")
+    resto = cortar(resto, len(ancho))
+    si starts_with(resto, "miles") {
+        leido.miles = verdadero
+        resto = cortar(resto, 5)
+    }
+    si starts_with(resto, ".") {
+        fijo decimales = _cifras_iniciales(cortar(resto, 1))
+        leido.decimales = int(decimales) ?? fallar("Formato desconocido '{formato}'")
+        resto = cortar(resto, len(decimales) + 1)
+    }
+    si resto == "%" {
+        leido.porcentaje = verdadero
+        resto = ""
+    }
+    si resto != "" || leido.ancho > 1000 || (leido.decimales ?? 0) > 1000 {
+        fallar("Formato desconocido '{formato}' para un número exacto")
+    }
+    dar leido
+}
+
+accion _cifras_iniciales(texto: text) -> text {
+    dato n = 0
+    bucle c en texto {
+        si c < "0" || c > "9" => parar
+        n += 1
+    }
+    dar cortar(texto, 0, n)
+}
+
+# Aplica un formato ya leído a "-1234.50". No redondea: si faltan decimales agrega ceros.
+accion cifras_mostrar(cifras: text, formato: map) -> text {
+    fijo negativo = starts_with(cifras, "-")
+    fijo partes = split(si negativo { cortar(cifras, 1) } sino { cifras }, ".")
+    dato decimal = partes[1] ?? ""
+    si formato.decimales != nulo {
+        bucle mientras len(decimal) < formato.decimales { decimal = decimal + "0" }
+    }
+    dato entero = partes[0]
+    si formato.miles {
+        fijo grupos = []
+        bucle mientras len(entero) > 3 {
+            push(grupos, cortar(entero, -3))
+            entero = cortar(entero, 0, -3)
+        }
+        push(grupos, entero)
+        entero = join(reverse(grupos), ".")
+    }
+    dato numero = entero
+    si decimal != "" { numero = numero + (si formato.miles { "," } sino { "." }) + decimal }
+    si formato.porcentaje { numero = numero + "%" }
+    fijo signo = si negativo { "-" } sino { "" }
+    fijo falta = formato.ancho - len(numero) - len(signo)
+    si falta <= 0 => dar signo + numero
+    si formato.ceros => dar signo + _repetir("0", falta) + numero
+    segun formato.lado {
+        "<" => dar signo + numero + _repetir(" ", falta)
+        "^" => dar _repetir(" ", falta / 2) + signo + numero + _repetir(" ", falta - falta / 2)
+        _ => dar _repetir(" ", falta) + signo + numero
+    }
+}
+
+accion _repetir(texto: text, veces: int) -> text => join(map(0..veces, \_i => texto), "")

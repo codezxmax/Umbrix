@@ -1,33 +1,54 @@
 ###
   std/math.urx — Librería matemática escrita 100% en Umbrix (.urx)
+  Para promedios, medianas y desviaciones está std/estadistica; para enteros sin límite,
+  std/grande; para dinero, std/decimal.
 ###
 
-act es_par(n: int) -> bool => n % 2 == 0
-act es_impar(n: int) -> bool => n % 2 != 0
+accion es_par(n: int) -> bool => n % 2 == 0
+accion es_impar(n: int) -> bool => n % 2 != 0
 
-act clamp(valor, minimo, maximo) {
-    when valor < minimo => give minimo
-    when valor > maximo => give maximo
-    give valor
+accion clamp(valor: any, minimo: any, maximo: any) => si valor < minimo { minimo } sino si valor > maximo { maximo } sino { valor }
+
+accion lerp(a: float, b: float, t: float) -> float => a + (b - a) * t
+
+# Hasta 20, el mayor que cabe en un int. Después usa factorial_grande() de std/grande.
+accion factorial(n: int) -> int {
+    si n < 0 => fallar("No hay factorial de un número negativo")
+    si n > 20 => fallar("El factorial de {n} no cabe en un 'int': usa factorial_grande() de std/grande")
+    dar reducir(1..=n, 1, \a, b => a * b)
 }
 
-act lerp(a: float, b: float, t: float) -> float => a + (b - a) * t
+accion promedio(lista: any) => si len(lista) == 0 { 0.0 } sino { float(sum(lista)) / float(len(lista)) }
 
-act factorial(n: int) -> int {
-    when n <= 1 => give 1
-    give n * factorial(n - 1)
+# Máximo común divisor y mínimo común múltiplo.
+accion mcd(a: int, b: int) -> int => si b == 0 { math.abs(a) } sino { mcd(b, a % b) }
+accion mcm(a: int, b: int) -> int => si a == 0 || b == 0 { 0 } sino { math.abs(a / mcd(a, b) * b) }
+
+accion es_primo(n: int) -> bool {
+    si n < 2 => dar falso
+    bucle d en [2, 3, 5] {
+        si n % d == 0 => dar n == d
+    }
+    # Todo primo mayor queda a un lado o al otro de un múltiplo de 6.
+    dato d = 5
+    bucle mientras d <= n / d {
+        si n % d == 0 || n % (d + 2) == 0 => dar falso
+        d += 6
+    }
+    dar verdadero
 }
 
-act promedio(lista) {
-    def total = len(lista)
-    when total == 0 => give 0.0
-    give float(sum(lista)) / float(total)
-}
+accion hipotenusa(a: any, b: any) -> float => math.sqrt(float(a * a + b * b))
 
-act grados_a_rad(grados: float) -> float => grados * math.pi / 180.0
-act rad_a_grados(rad: float) -> float => rad * 180.0 / math.pi
+accion grados_a_rad(grados: float) -> float => grados * math.pi / 180.0
+accion rad_a_grados(rad: float) -> float => rad * 180.0 / math.pi
 
 # Azar para juegos y simulaciones. Para claves o tokens usa crypto.random_hex.
-act aleatorio(minimo: int, maximo: int) -> int => math.random_int(minimo, maximo)
-act elegir(lista) => lista[math.random_int(0, len(lista) - 1)]
-act mezclar(lista) => sort_by(lista, \_x => math.random())
+accion aleatorio(minimo: int, maximo: int) -> int => math.random_int(minimo, maximo)
+
+accion elegir(lista: any) {
+    si len(lista) == 0 => fallar("No se puede elegir de una lista vacía")
+    dar lista[math.random_int(0, len(lista) - 1)]
+}
+
+accion mezclar(lista: any) => ordenar_por(lista, \_x => math.random())

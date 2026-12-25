@@ -1,52 +1,92 @@
-// Umbrix runtime for the browser. Every rule here mirrors the interpreter in
+// Umbrix runtime for compiled programs. Every rule here mirrors the interpreter in
 // crates/umbrix-eval: int = BigInt, float = Number, text = string, list = Array,
-// map = Map, void = null.
+// map = Map, void = null. What depends on the place where the program runs is in
+// `__host`: browser.js for `build --web` and node.js for `build --node`.
 const __void = null;
 const __MAX_DEPTH = 500;
 
-class __Error extends Error {}
+// An error of the program. Not a JavaScript `Error`, whose stack is slow to build and which
+// `??` would throw away.
+class __Error { constructor(message) { this.message = message; } }
 class __Shape { constructor(name, fields) { this.name = name; this.fields = fields; } }
-class __Act { constructor(name, params, env, fn, defaults) { Object.assign(this, { name, params, env, fn, defaults }); } }
-class __Variant { constructor(set, name) { this.set = set; this.name = name; } }
+class __Act {
+  constructor(name, params, env, fn, defaults) {
+    this.name = name;
+    this.params = params;
+    this.env = env;
+    this.fn = fn;
+    this.defaults = defaults;
+  }
+}
+class __Variant {
+  constructor(set, name, fields = [], values = []) {
+    this.set = set;
+    this.name = name;
+    this.fields = fields;
+    this.values = values;
+  }
+}
+// `Figura.Circulo` before giving it its data.
+class __Ctor { constructor(set, name, fields) { Object.assign(this, { set, name, fields }); } }
 class __Task { constructor(run, reported) { this.run = run; this.reported = reported; } }
 class __Builtin { constructor(name, fn) { this.name = name; this.fn = fn; } }
-// Native module without browser equivalent: its functions exist but fail when called.
+// Native module that this host lacks: its functions exist but fail when called.
 class __Missing { constructor(name) { this.name = name; } }
 
 const __fail = (msg) => { throw new __Error(msg); };
+const __missing = (what) => __fail(`${what} no está disponible en ${__host.name}`);
 const __isNum = (v) => typeof v === "bigint" || typeof v === "number";
-const __int = (v) => BigInt.asIntN(64, v);
+const __fitsInt = (v) => v === BigInt.asIntN(64, v);
+// The result of an operation, if an `int` can hold it.
+const __int = (v, a, op, b) => __fitsInt(v) ? v
+  : __fail(`El resultado de ${op === undefined ? `-(${a})` : `${a} ${op} ${b}`} no cabe en un 'int'`);
 const __float = (v) => Number(v);
 const __utf8 = (s) => new TextEncoder().encode(s);
 const __hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
 // ---------- Scopes: each variable is stored as [value, mutable] ----------
-const __scope = (parent) => ({ vars: new Map(), parent });
+// Most blocks declare nothing, so the map waits for the first variable.
+const __scope = (parent) => ({ vars: null, parent });
 const $0 = __scope(null);
 
 function __find(env, name) {
   for (let e = env; e; e = e.parent) {
-    const slot = e.vars.get(name);
+    const slot = e.vars?.get(name);
     if (slot) return slot;
   }
   return __fail(`Variable no definida '${name}'`);
 }
 const __get = (env, name) => __find(env, name)[0];
-function __def(env, name, value, mutable) { env.vars.set(name, [value, mutable]); }
+function __def(env, name, value, mutable) { (env.vars ??= new Map()).set(name, [value, mutable]); }
 function __assign(env, name, value) {
   const slot = __find(env, name);
-  if (!slot[1]) __fail(`No se puede modificar '${name}' (definida con 'def')`);
+  if (!slot[1]) __fail(`No se puede modificar '${name}' (definida con 'fijo')`);
   slot[0] = value;
 }
-function __defFields(env, names, value, mutable) {
+function __defFields(env, names, value, mutable, rest) {
   const fields = value instanceof __Shape ? value.fields : value;
   if (!(fields instanceof Map)) __fail(`No se puede desestructurar como mapa un valor de tipo '${__type(value)}'`);
-  for (const n of names) __def(env, n, fields.has(n) ? fields.get(n) : __void, mutable);
+  // A name that another file also uses carries a mark, which is not part of the key.
+  const keys = names.map(__plain);
+  names.forEach((n, i) => __def(env, n, fields.has(keys[i]) ? fields.get(keys[i]) : __void, mutable));
+  if (rest) __def(env, rest, new Map([...fields].filter(([k]) => !keys.includes(k))), mutable);
 }
-function __defItems(env, names, value, mutable) {
+function __defItems(env, names, value, mutable, rest) {
   if (!Array.isArray(value)) __fail(`No se puede desestructurar como lista un valor de tipo '${__type(value)}'`);
-  names.forEach((n, i) => __def(env, n, i < value.length ? value[i] : __void, mutable));
+  if (value.length < names.length) __fail(`La lista tiene ${value.length} elemento(s) y se necesitan ${names.length}`);
+  names.forEach((n, i) => __def(env, n, value[i], mutable));
+  if (rest) __def(env, rest, value.slice(names.length), mutable);
 }
+function __spread(v) {
+  return Array.isArray(v) || typeof v === "string" ? [...v] : __fail(`'...' aquí espera una lista, no '${__type(v)}'`);
+}
+function __spreadMap(v) {
+  const fields = v instanceof __Shape ? v.fields : v;
+  return fields instanceof Map ? [...fields] : __fail(`'...' aquí espera un mapa, no '${__type(v)}'`);
+}
+
+// Two files may declare the same name; the compiler tells them apart with a number.
+const __plain = (name) => name.replace(/\ue000\d+/g, "");
 
 // ---------- Values ----------
 function __type(v) {
@@ -56,8 +96,8 @@ function __type(v) {
   if (typeof v === "boolean") return "bool";
   if (typeof v === "string") return "text";
   if (Array.isArray(v)) return "list";
-  if (v instanceof __Shape) return v.name;
-  if (v instanceof __Variant) return v.set;
+  if (v instanceof __Shape) return __plain(v.name);
+  if (v instanceof __Variant) return __plain(v.set);
   if (v instanceof __Task) return "tarea";
   return v instanceof Map || v instanceof __Missing ? "map" : "act";
 }
@@ -76,73 +116,148 @@ function __floatText(v) {
 }
 
 function __text(v, parents = []) {
-  if (v === null || v === undefined) return "void";
+  if (v === null || v === undefined) return "nulo";
   if (typeof v === "string") return v;
   if (typeof v === "number") return __floatText(v);
   if (typeof v !== "object") return String(v);
   if (v instanceof __Act) return `<act ${v.name}>`;
   if (v instanceof __Builtin) return `<builtin ${v.name}>`;
+  if (v instanceof __Ctor) return `<act ${__plain(v.set)}.${v.name}>`;
   if (v instanceof __Missing) return `<${v.name}>`;
-  if (v instanceof __Variant) return v.name;
+  if (v instanceof __Variant && !v.values.length) return v.name;
   if (v instanceof __Task) return "<tarea>";
   if (parents.includes(v) || parents.length >= __MAX_DEPTH) return "...";
+  // Shapes may say how they are shown.
+  const own = __own(v, "text", []);
+  if (own !== undefined) return __text(own, parents);
   const inside = [...parents, v];
   if (Array.isArray(v)) return `[${v.map((x) => __text(x, inside)).join(", ")}]`;
+  if (v instanceof __Variant) {
+    return `${v.name}(${v.values.map((x, i) => `${v.fields[i]}: ${__text(x, inside)}`).join(", ")})`;
+  }
   const fields = v instanceof __Shape ? v.fields : v;
-  const pairs = [...fields].map(([k, x]) => `${k}: ${__text(x, inside)}`).sort();
-  return `${v instanceof __Shape ? v.name + " " : ""}{ ${pairs.join(", ")} }`;
+  const pairs = [...fields].map(([k, x]) => `${k}: ${__text(x, inside)}`);
+  return `${v instanceof __Shape ? __plain(v.name) + " " : ""}{ ${pairs.join(", ")} }`;
 }
 
-function __eq(a, b, depth = 0) {
-  if (depth > __MAX_DEPTH) return false;
-  if (__isNum(a) && __isNum(b)) return typeof a === typeof b ? a === b : Number(a) === Number(b);
-  if (a instanceof __Act || a instanceof __Builtin || a instanceof __Task) return false;
-  if (a instanceof __Variant) return b instanceof __Variant && a.set === b.set && a.name === b.name;
-  if (a === b) return true;
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((x, i) => __eq(x, b[i], depth + 1));
+// Shapes may say how they are shown, compared or added with methods of these names.
+const __METHODS = {
+  text: ["a_texto", "to_text"], format: ["con_formato", "to_format"], eq: ["igual", "equals"],
+  order: ["comparar", "compare"], next: ["siguiente", "next"], neg: ["negar", "negate"],
+  "+": ["mas", "plus"], "-": ["menos", "minus"], "*": ["por", "times"], "/": ["entre", "over"], "%": ["resto", "rem"],
+};
+function __own(v, what, args) {
+  if (!(v instanceof __Shape)) return undefined;
+  const methods = __shapes.get(v.name)?.methods;
+  const name = methods && __METHODS[what].find((n) => methods.has(n));
+  return name && __call(__method(v, name), args);
+}
+// `==`, which a shape may decide with `igual`.
+function __ownOrder(a, b) {
+  const own = __own(a, "order", [b]);
+  if (own === undefined || typeof own === "bigint") return own;
+  return __fail(`'comparar' debe dar 'int', no '${__type(own)}'`);
+}
+
+function __same(a, b) {
+  // Between a BigInt and a Number, `==` compares the exact values.
+  if (a === null || typeof a !== "object") return a === b || (__isNum(a) && __isNum(b) && a == b);
+  // Values may be very deep, or contain themselves: no recursion, and no pair twice.
+  const pending = [[a, b]];
+  const seen = new Map();
+  while (pending.length) {
+    const [x, y] = pending.pop();
+    const own = __own(x, "eq", [y]);
+    if (own !== undefined) {
+      if (typeof own !== "boolean") __fail(`'igual' debe dar 'bool', no '${__type(own)}'`);
+      if (!own) return false;
+      continue;
+    }
+    if (x === y || (__isNum(x) && __isNum(y) && x == y)) continue;
+    if (x === null || typeof x !== "object" || y === null || typeof y !== "object") return false;
+    if (seen.get(x)?.has(y)) continue;
+    if (!seen.has(x)) seen.set(x, new Set());
+    seen.get(x).add(y);
+    if (Array.isArray(x)) {
+      if (!Array.isArray(y) || x.length !== y.length) return false;
+      for (let i = x.length - 1; i >= 0; i--) pending.push([x[i], y[i]]);
+    } else if (x instanceof __Variant) {
+      if (!(y instanceof __Variant) || x.set !== y.set || x.name !== y.name) return false;
+      for (let i = x.values.length - 1; i >= 0; i--) pending.push([x.values[i], y.values[i]]);
+    } else if (x instanceof __Ctor) {
+      if (!(y instanceof __Ctor) || x.set !== y.set || x.name !== y.name) return false;
+    } else {
+      const isShape = x instanceof __Shape;
+      if (isShape !== (y instanceof __Shape) || (isShape && x.name !== y.name)) return false;
+      const [p, q] = isShape ? [x.fields, y.fields] : [x, y];
+      if (!(p instanceof Map) || !(q instanceof Map) || p.size !== q.size) return false;
+      for (const [k, v] of p) {
+        if (!q.has(k)) return false;
+        pending.push([v, q.get(k)]);
+      }
+    }
   }
-  if (a instanceof __Shape && b instanceof __Shape) {
-    return a.name === b.name && __eq(a.fields, b.fields, depth);
+  return true;
+}
+
+// The letters of a text by position. A text without characters of two units, such as emoji,
+// already has them in place.
+const __letters = (s) => /[\ud800-\udbff]/.test(s) ? [...s] : s;
+
+// Texts are compared by code point, like the interpreter, and not by UTF-16 unit: there the
+// halves of an emoji (d800 to dfff) go before the characters from e000 on.
+const __codeOrder = (unit) => unit >= 0xe000 ? unit - 0x800 : unit >= 0xd800 ? unit + 0x2000 : unit;
+function __textOrder(a, b) {
+  const shared = Math.min(a.length, b.length);
+  for (let i = 0; i < shared; i++) {
+    const [x, y] = [a.charCodeAt(i), b.charCodeAt(i)];
+    if (x !== y) return __codeOrder(x) - __codeOrder(y);
   }
-  if (a instanceof Map && b instanceof Map) {
-    return a.size === b.size && [...a].every(([k, x]) => b.has(k) && __eq(x, b.get(k), depth + 1));
-  }
-  return false;
+  return a.length - b.length;
+}
+// Both sides ready to compare with `<`, or an error.
+function __sides(a, b) {
+  if (__isNum(a) && __isNum(b)) return [a, b];
+  if (typeof a === "string" && typeof b === "string") return [__textOrder(a, b), 0];
+  const own = __ownOrder(a, b);
+  return own !== undefined ? [own, 0n] : __fail(`No se pueden comparar '${__type(a)}' y '${__type(b)}'`);
+}
+function __less(a, b, orEqual) {
+  const [x, y] = __sides(a, b);
+  return orEqual ? x <= y : x < y;
+}
+function __more(a, b, orEqual) {
+  const [x, y] = __sides(a, b);
+  return orEqual ? x >= y : x > y;
 }
 
-function __cmp(a, b) {
-  const comparable = (__isNum(a) && __isNum(b)) || (typeof a === "string" && typeof b === "string");
-  if (!comparable) __fail(`No se pueden comparar '${__type(a)}' y '${__type(b)}'`);
-  if (typeof a !== typeof b) { a = Number(a); b = Number(b); }
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-function __add(a, b) {
-  if (typeof a === "string" && typeof b === "string") return a + b;
-  if (!__isNum(a) || !__isNum(b)) __fail(`No se puede sumar '${__type(a)}' y '${__type(b)}'`);
-  return typeof a === "bigint" && typeof b === "bigint" ? __int(a + b) : Number(a) + Number(b);
-}
-
+const __VERBS = { "+": "sumar", "-": "restar", "*": "multiplicar", "/": "dividir", "%": "calcular el resto de" };
 function __arith(op, a, b) {
-  if (!__isNum(a) || !__isNum(b) || (op === "%" && typeof a !== typeof b)) {
-    __fail(`Operador '${op}' inválido entre '${__type(a)}' y '${__type(b)}'`);
+  if (!__isNum(a) || !__isNum(b)) {
+    if (op === "+" && typeof a === "string" && typeof b === "string") return a + b;
+    let own = __own(a, op, [b]);
+    if (own === undefined && (op === "+" || op === "*")) own = __own(b, op, [a]);
+    return own !== undefined ? own : __fail(`No se puede ${__VERBS[op]} '${__type(a)}' y '${__type(b)}'`);
   }
   const ints = typeof a === "bigint" && typeof b === "bigint";
   if (op === "/" && Number(b) === 0) __fail("División por cero");
-  if (op === "%" && ints && b === 0n) __fail("Módulo por cero");
-  if (!ints) { a = Number(a); b = Number(b); }
-  const r = op === "-" ? a - b : op === "*" ? a * b : op === "/" ? a / b : a % b;
-  return ints ? __int(r) : r;
+  if (op === "%" && Number(b) === 0) __fail("Módulo por cero");
+  const [x, y] = ints ? [a, b] : [Number(a), Number(b)];
+  const r = op === "+" ? x + y : op === "-" ? x - y : op === "*" ? x * y : op === "/" ? x / y : x % y;
+  return ints ? __int(r, a, op, b) : r;
 }
+const __add = (a, b) => __arith("+", a, b);
 
-const __neg = (v) => __isNum(v) ? (typeof v === "bigint" ? __int(-v) : -v)
-  : __fail(`Operador unario inválido para '${__type(v)}'`);
+function __neg(v) {
+  if (__isNum(v)) return typeof v === "bigint" ? __int(-v, v) : -v;
+  const own = __own(v, "neg", []);
+  return own !== undefined ? own : __fail(`Operador unario inválido para '${__type(v)}'`);
+}
 const __not = (v) => typeof v === "boolean" ? !v : __fail(`Operador unario inválido para '${__type(v)}'`);
 const __bool = (v, op) => typeof v === "boolean" ? v : __fail(`El operador '${op}' requiere booleanos`);
 const __cond = (v, what) => typeof v === "boolean" ? v
   : __fail(`La condición de '${what}' debe ser 'bool', se obtuvo '${__type(v)}'`);
-const __times = (v) => typeof v === "bigint" ? v : __fail(`'loop N' requiere un 'int', no '${__type(v)}'`);
+const __times = (v) => typeof v === "bigint" ? v : __fail(`'bucle N' requiere un 'int', no '${__type(v)}'`);
 
 function* __range(a, b) {
   if (typeof a !== "bigint" || typeof b !== "bigint") {
@@ -150,22 +265,80 @@ function* __range(a, b) {
   }
   for (let i = a; i < b; i++) yield i;
 }
+// The numbers of `inicio..fin paso n`.
+function __rangeList(start, end, step = 1n, inclusive = false) {
+  for (const v of [start, end, step]) {
+    if (typeof v !== "bigint") __fail(`Un rango lleva números enteros, no '${__type(v)}'`);
+  }
+  if (step === 0n) __fail("El paso de un rango no puede ser 0");
+  const last = inclusive ? end + (step > 0n ? 1n : -1n) : end;
+  const out = [];
+  for (let i = start; step > 0n ? i < last : i > last; i += step) out.push(i);
+  return out;
+}
+function* __elements(shape) {
+  for (;;) {
+    const v = __own(shape, "next", []);
+    if (v === null) return;
+    yield v;
+  }
+}
 function __iter(v) {
   if (Array.isArray(v) || typeof v === "string") return [...v];
+  if (v instanceof __Shape && __METHODS.next.some((n) => __shapes.get(v.name)?.methods.has(n))) return __elements(v);
   return v instanceof Map ? [...v.keys()] : __fail(`No se puede iterar sobre '${__type(v)}'`);
 }
 function __pairs(v) {
-  if (Array.isArray(v)) return v.map((x, i) => [BigInt(i), x]);
+  if (Array.isArray(v) || typeof v === "string") return [...v].map((x, i) => [BigInt(i), x]);
   const fields = v instanceof __Shape ? v.fields : v;
   return fields instanceof Map ? [...fields]
-    : __fail(`'loop clave, valor in' recorre mapas y listas, no '${__type(v)}'`);
+    : __fail(`'bucle clave, valor en' recorre mapas, listas y textos, no '${__type(v)}'`);
 }
-const __noCase = (v) => __fail(`Ningún caso de 'match' coincide con '${__text(v)}'`);
+
+// ---------- Patterns of `segun` ----------
+const __bind = (env, name, value) => { __def(env, name, value, false); return true; };
+const __is = (v, expected) => expected instanceof __Ctor && v instanceof __Variant
+  ? v.set === expected.set && v.name === expected.name : __same(v, expected);
+const __within = (v, from, to, withEnd) => __isNum(v) && v >= from && (withEnd ? v <= to : v < to);
+function __isVariant(v, option, count) {
+  if (!(option instanceof __Ctor || option instanceof __Variant)) __fail(`Esto es '${__type(option)}', no una opción`);
+  if (option.fields.length !== count) {
+    __fail(`La opción '${option.set}.${option.name}' lleva ${option.fields.length} dato(s), no ${count}`);
+  }
+  return v instanceof __Variant && v.set === option.set && v.name === option.name;
+}
+const __isList = (v, count, more) => Array.isArray(v) && (more ? v.length >= count : v.length === count);
+function __hasKeys(v, keys) {
+  const fields = v instanceof __Shape ? v.fields : v;
+  return fields instanceof Map && keys.every((k) => fields.has(k));
+}
+const __noCase = (v) => __fail(`Ningún caso de 'segun' coincide con '${__text(v)}'`);
 
 // ---------- Fields and indexes ----------
 const __shapes = new Map();
-function __shape(name, fields, methods) {
-  __shapes.set(name, { fields, methods: new Map(Object.entries(methods)) });
+const __contracts = new Map();
+function __shape(name, fields, own, contracts) {
+  const methods = new Map(Object.entries(own));
+  for (const c of contracts) {
+    const provided = __contracts.get(c) ?? __fail(`El contrato '${c}' no está declarado`);
+    for (const [n, m] of Object.entries(provided)) if (!methods.has(n)) methods.set(n, m);
+  }
+  __shapes.set(name, { fields, methods });
+}
+function __options(set, variants) {
+  return new Map(variants.map(([name, fields]) => [
+    name, fields.length ? new __Ctor(set, name, fields) : new __Variant(set, name),
+  ]));
+}
+function __construct(ctor, args, given) {
+  const required = ctor.fields.filter((f) => f.length === 1).length;
+  const total = ctor.fields.length;
+  if (!given && (args.length < required || args.length > total)) {
+    const expected = required === total ? total : `entre ${required} y ${total}`;
+    __fail(`La opción '${ctor.set}.${ctor.name}' lleva ${expected} dato(s), pero recibió ${args.length}`);
+  }
+  const values = ctor.fields.map(([, byDefault], i) => (given ? given[i] : i < args.length) ? args[i] : byDefault());
+  return new __Variant(ctor.set, ctor.name, ctor.fields.map(([n]) => n), values);
 }
 // Declared fields go first and in their order; the missing ones take their default value.
 function __newShape(name, given) {
@@ -180,20 +353,32 @@ function __newShape(name, given) {
 
 function __field(obj, name) {
   if (obj instanceof __Missing) {
-    return new __Builtin(`${obj.name}.${name}`, () => __fail(`${obj.name}.${name}() no está disponible en el navegador`));
+    return new __Builtin(`${obj.name}.${name}`, () => __missing(`${obj.name}.${name}()`));
   }
   if (obj instanceof Map) {
     if (obj.has(name)) return obj.get(name);
-    return __fail(obj.native ? `${obj.native}.${name}() no está disponible en el navegador`
-      : `El mapa no contiene la clave '${name}'`);
+    return obj.native ? __missing(`${obj.native}.${name}()`) : __fail(`El mapa no contiene la clave '${name}'`);
+  }
+  if (obj === null) return __fail(`No se puede leer el campo '${name}' de 'nulo'`);
+  if (obj instanceof __Variant) {
+    const i = obj.fields.indexOf(name);
+    return i >= 0 ? obj.values[i] : __fail(`La opción '${obj.name}' no lleva el dato '${name}'`);
   }
   if (!(obj instanceof __Shape)) return __fail(`No se puede leer el campo '${name}' en '${__type(obj)}'`);
   if (obj.fields.has(name)) return obj.fields.get(name);
-  const method = __shapes.get(obj.name)?.methods.get(name);
-  if (!method) return __fail(`El shape '${obj.name}' no tiene el campo ni método '${name}'`);
+  return __method(obj, name) ?? __fail(`La estructura '${obj.name}' no tiene el campo ni método '${name}'`);
+}
+// A method with its `self` in place.
+function __method(shape, name) {
+  const method = __shapes.get(shape.name)?.methods.get(name);
+  if (!method) return undefined;
   const scope = __scope($0);
-  __def(scope, "self", obj, true);
+  __def(scope, "self", shape, false);
   return method(scope);
+}
+function __optional(obj, name) {
+  if (obj === null || (obj instanceof Map && !obj.has(name))) return __void;
+  return __field(obj, name);
 }
 
 function __setField(value, obj, name) {
@@ -213,13 +398,18 @@ function __index(obj, index) {
   if (obj instanceof Map) {
     return obj.has(__key(index)) ? obj.get(index) : __fail(`Clave '${index}' no encontrada en el mapa`);
   }
-  if (typeof obj === "string") obj = [...obj];
-  if (!Array.isArray(obj)) __fail(`No se puede indexar '${__type(obj)}'`);
-  return obj[__position(index, obj.length)];
+  if (obj instanceof __Shape) {
+    return obj.fields.has(__key(index)) ? obj.fields.get(index)
+      : __fail(`La estructura '${obj.name}' no tiene el campo '${index}'`);
+  }
+  const items = typeof obj === "string" ? __letters(obj) : obj;
+  if (typeof items !== "string" && !Array.isArray(items)) __fail(`No se puede indexar '${__type(obj)}'`);
+  return items[__position(index, items.length)];
 }
 
 function __setIndex(value, obj, index) {
   if (obj instanceof Map) obj.set(__key(index), value);
+  else if (obj instanceof __Shape) obj.fields.set(__key(index), value);
   else if (Array.isArray(obj)) obj[__position(index, obj.length)] = value;
   else __fail(`No se puede asignar por índice a '${__type(obj)}'`);
 }
@@ -227,35 +417,59 @@ function __setIndex(value, obj, index) {
 // ---------- Calls ----------
 const __act = (name, params, env, fn, defaults = []) => new __Act(name, params, env, fn, defaults);
 
-function __call(f, args) {
+function __call(f, args, given) {
   if (f instanceof __Builtin) {
     const r = f.fn(...args);
     return r === undefined ? __void : r;
   }
+  if (f instanceof __Ctor) return __construct(f, args, given);
   if (!(f instanceof __Act)) __fail(`No se puede invocar un valor de tipo '${__type(f)}'`);
   const total = f.params.length;
   const required = total - f.defaults.length;
-  if (args.length < required || args.length > total) {
+  if (!given && (args.length < required || args.length > total)) {
     const expected = required === total ? total : `entre ${required} y ${total}`;
     __fail(`La acción '${f.name}' esperaba ${expected} argumento(s), pero recibió ${args.length}`);
   }
   const scope = __scope(f.env);
   f.params.forEach((p, i) => {
-    __def(scope, p, i < args.length ? args[i] : f.defaults[i - required](scope), false);
+    __def(scope, p, (given ? given[i] : i < args.length) ? args[i] : f.defaults[i - required](scope), false);
   });
   const r = f.fn(scope);
   return r === undefined ? __void : r;
 }
+function __callNamed(f, args, named) {
+  if (f instanceof __Builtin) __fail(`'${f.name}' no admite argumentos por nombre; escríbelos en orden`);
+  const isCtor = f instanceof __Ctor;
+  if (!isCtor && !(f instanceof __Act)) __fail(`No se puede invocar un valor de tipo '${__type(f)}'`);
+  const names = isCtor ? f.fields.map(([n]) => n) : f.params;
+  const label = isCtor ? `La opción '${f.set}.${f.name}'` : `La acción '${f.name}'`;
+  const required = isCtor ? names.filter((_, i) => f.fields[i].length === 1).length : names.length - f.defaults.length;
+  const optional = (i) => isCtor ? f.fields[i].length > 1 : i >= required;
+  if (args.length > names.length) __fail(`${label} recibe ${names.length} argumento(s)`);
+  const given = names.map((_, i) => i < args.length);
+  const all = [...args];
+  for (const [name, value] of named) {
+    const i = names.indexOf(name);
+    if (i < 0) __fail(`${label} no tiene un parámetro '${name}'`);
+    if (given[i]) __fail(`${label} recibe '${name}' dos veces`);
+    given[i] = true;
+    all[i] = value;
+  }
+  const missing = given.findIndex((g, i) => !g && !optional(i));
+  if (missing >= 0) __fail(`${label} necesita el argumento '${names[missing]}'`);
+  return __call(f, all, given);
+}
 
+const __message = (e) => e instanceof RangeError ? "Recursión demasiado profunda" : __plain(e.message);
 function __rescue(attempt, fallback) {
   let value;
   try { value = attempt(); } catch { return fallback(); }
-  return value;
+  return value === null ? fallback() : value;
 }
 
 // ---------- spawn: runs when someone waits for it, or after the main program ----------
 const __tasks = [];
-const __shared = [__Builtin, __Missing, __Variant, __Task];
+const __shared = [__Builtin, __Missing, __Ctor, __Task];
 function __copy(v, seen) {
   if (v === null || typeof v !== "object" || __shared.some((c) => v instanceof c)) return v;
   if (seen.has(v)) return seen.get(v);
@@ -264,12 +478,15 @@ function __copy(v, seen) {
   if (v.native) return v;
   if (v instanceof Map) return make(new Map(), (c) => v.forEach((x, k) => c.set(k, __copy(x, seen))));
   if (v instanceof __Shape) return make(new __Shape(v.name, null), (c) => { c.fields = __copy(v.fields, seen); });
+  if (v instanceof __Variant) {
+    return make(new __Variant(v.set, v.name, v.fields), (c) => { c.values = v.values.map((x) => __copy(x, seen)); });
+  }
   if (v instanceof __Act) {
     return make(new __Act(v.name, v.params, null, v.fn, v.defaults), (c) => { c.env = __copy(v.env, seen); });
   }
   return make(__scope(null), (c) => {
     c.parent = __copy(v.parent, seen);
-    v.vars.forEach(([x, mutable], k) => c.vars.set(k, [__copy(x, seen), mutable]));
+    v.vars?.forEach(([x, mutable], k) => __def(c, k, __copy(x, seen), mutable));
   });
 }
 function __spawn(env, body, reported) {
@@ -303,14 +520,15 @@ function __jsonText(v, parents = []) {
   if (typeof v === "string") return JSON.stringify(v);
   if (typeof v === "number") return Number.isFinite(v) ? __floatText(v) : "null";
   if (typeof v === "bigint" || typeof v === "boolean") return String(v);
-  if (v instanceof __Variant) return JSON.stringify(v.name);
-  if (v === null || v instanceof __Act || v instanceof __Task || v instanceof __Builtin || v instanceof __Missing) return "null";
+  if (v instanceof __Variant && !v.values.length) return JSON.stringify(v.name);
+  if (v === null || [__Act, __Task, __Builtin, __Ctor, __Missing].some((c) => v instanceof c)) return "null";
   if (parents.includes(v)) __fail("No se puede convertir a JSON un valor que se contiene a sí mismo");
   if (parents.length >= __MAX_DEPTH) __fail("No se puede convertir a JSON: demasiados niveles anidados");
   const inside = [...parents, v];
   if (Array.isArray(v)) return `[${v.map((x) => __jsonText(x, inside)).join(",")}]`;
-  const fields = v instanceof __Shape ? v.fields : v;
-  return `{${[...fields.keys()].sort().map((k) => `${JSON.stringify(k)}:${__jsonText(fields.get(k), inside)}`).join(",")}}`;
+  const fields = v instanceof __Shape ? v.fields
+    : v instanceof __Variant ? [["tipo", v.name], ...v.fields.map((n, i) => [n, v.values[i]])] : v;
+  return `{${[...fields].map(([k, x]) => `${JSON.stringify(k)}:${__jsonText(x, inside)}`).join(",")}}`;
 }
 
 function __jsonParse(src) {
@@ -360,7 +578,7 @@ function __jsonParse(src) {
     let v;
     if (current[3]) {
       const big = /^-?\d+$/.test(current[3]) ? BigInt(current[3]) : null;
-      v = big !== null && big === __int(big) ? big : Number(current[3]);
+      v = big !== null && __fitsInt(big) ? big : Number(current[3]);
     } else if (current[4]) {
       v = { true: true, false: false, null: __void }[current[4]];
     } else bad();
@@ -407,41 +625,108 @@ function __sha256(bytes) {
 }
 
 // ---------- Output ----------
-const __out = document.getElementById("out");
 let __pending = "";
-function __flush() { __out.append(__pending); __pending = ""; }
-function __write(s) { __pending += s; if (__pending.length > 65536) __flush(); }
+function __flush() {
+  if (__pending) __host.write(__pending);
+  __pending = "";
+}
+function __write(s) {
+  __pending += s;
+  if (__host.eager || __pending.length > 65536) __flush();
+}
 const __say = (v) => __write(__text(v) + "\n");
 function __showError(prefix, e) {
   __flush();
-  const line = document.createElement("span");
-  line.className = "error";
-  const msg = e instanceof RangeError ? "Recursión demasiado profunda" : e.message;
-  line.textContent = `${prefix}: ${msg}\n`;
-  __out.append(line);
-  if (!(e instanceof __Error)) console.error(e);
+  __host.error(`${prefix}: ${__message(e)}\n`, e);
 }
-async function __run(main) {
-  try { await main(); } catch (e) { __showError("Error de ejecución", e); }
+// Runs the tasks nobody waited for and shows what is pending.
+function __settle() {
   while (__tasks.length) {
     const task = __finish(__tasks.shift());
     if (task.error && !task.reported) __showError("[paralelo] Error de ejecución", task.error);
   }
   __flush();
 }
+async function __run(main, resources) {
+  if (__host.relaunch?.()) return;
+  if (resources) __host.resources = new Map(resources);
+  let failed = false;
+  try { await main(); } catch (e) {
+    failed = true;
+    __showError("Error de ejecución", e);
+  }
+  __settle();
+  __host.end?.(failed);
+}
 
 // ---------- Native library ----------
 const __want = (v, type, fn) => __type(v) === type ? v : __fail(`${fn}() requiere '${type}', no '${__type(v)}'`);
 const __num = (v, fn) => __isNum(v) ? Number(v) : __fail(`${fn}() requiere un número`);
-const __toInt = (v) => {
-  if (Number.isNaN(v)) return 0n;
-  if (v >= 2 ** 63) return 2n ** 63n - 1n;
-  return v <= -(2 ** 63) ? -(2n ** 63n) : BigInt(Math.trunc(v));
-};
+const __toInt = (v) => v >= -(2 ** 63) && v < 2 ** 63 ? BigInt(Math.trunc(v))
+  : __fail(`${__floatText(v)} no cabe en un 'int'`);
+// Rounding leaves an `int` as it is.
+const __round = (name, f) => (x) => typeof x === "bigint" ? x : __toInt(f(__num(x, name)));
+
+// Formats of `{x:.2}`, as in umbrix-ast/src/format.rs.
+function __format(v, spec) {
+  const m = /^([<>^]?)(\d*)(miles)?(?:\.(\d+))?([%xb]?)$/.exec(__want(spec, "text", "formatear"));
+  const [, align, digits, thousands, decimals, style] = m ?? __fail(`Formato desconocido '${spec}'`);
+  const radix = style === "x" || style === "b";
+  if (spec === "" || digits > 1000 || decimals > 100 || (radix && (thousands || decimals))) {
+    __fail(`Formato desconocido '${spec}'`);
+  }
+  const pad = (text, toLeft) => {
+    const missing = Number(digits) - [...text].length;
+    if (missing <= 0) return text;
+    if (digits.length > 1 && digits[0] === "0") {
+      return text[0] === "-" ? "-" + "0".repeat(missing) + text.slice(1) : "0".repeat(missing) + text;
+    }
+    const left = align === "^" ? Math.floor(missing / 2) : align === ">" || (align === "" && toLeft) ? missing : 0;
+    return " ".repeat(left) + text + " ".repeat(missing - left);
+  };
+  if (!__isNum(v)) {
+    const own = __own(v, "format", [spec]);
+    return own !== undefined ? __text(own) : pad(__text(v), false);
+  }
+  const int = typeof v === "bigint" && style !== "%";
+  if (int && style === "x") return pad(BigInt.asUintN(64, v).toString(16), true);
+  if (int && style === "b") return pad(BigInt.asUintN(64, v).toString(2), true);
+  const n = Number(v) * (style === "%" ? 100 : 1);
+  let text;
+  if (int) text = String(v) + (Number(decimals) > 0 ? "." + "0".repeat(Number(decimals)) : "");
+  else if (!Number.isFinite(n)) text = __floatText(n);
+  else if (decimals !== undefined) text = __fixed(n, Number(decimals));
+  else text = style === "%" ? __fixed(n, 10).replace(/\.?0+$/, "") : __floatText(n);
+  if (thousands && !/[a-z]/i.test(text)) {
+    const [, sign, whole, , fraction = ""] = /^(-?)(\d+)(\.(\d+))?$/.exec(text);
+    text = sign + whole.replace(/\B(?=(\d{3})+$)/g, ".") + (fraction && "," + fraction);
+  }
+  return pad(text + (style === "%" ? "%" : ""), true);
+}
+// Exact decimal digits, rounding halves to even like Rust does.
+function __fixed(n, decimals) {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, Math.abs(n));
+  const bits = view.getBigUint64(0);
+  const exponent = Number(bits >> 52n);
+  const mantissa = (bits & (2n ** 52n - 1n)) | (exponent ? 2n ** 52n : 0n);
+  const shift = (exponent || 1) - 1075;
+  const scaled = mantissa * 10n ** BigInt(decimals) * (shift > 0 ? 2n ** BigInt(shift) : 1n);
+  const unit = shift < 0 ? 2n ** BigInt(-shift) : 1n;
+  let q = scaled / unit;
+  const twice = (scaled % unit) * 2n;
+  if (twice > unit || (twice === unit && q % 2n === 1n)) q++;
+  const digits = String(q).padStart(decimals + 1, "0");
+  const whole = digits.slice(0, digits.length - decimals);
+  const sign = n < 0 || Object.is(n, -0) ? "-" : "";
+  return sign + whole + (decimals ? "." + digits.slice(-decimals) : "");
+}
 const __escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const __random = (n) => crypto.getRandomValues(new Uint8Array(n));
+// The mark of an answer is a function: data that comes from outside can never have it.
+const __responseMark = new __Builtin("web.status", (...args) => __modules.web.status(...args));
 const __response = (status, type, body) => new Map([
-  ["__web_response", true], ["status", status], ["content_type", `${type}; charset=utf-8`], ["body", body],
+  ["__web_response", __responseMark], ["status", status], ["content_type", `${type}; charset=utf-8`], ["body", body],
 ]);
 
 // Dates are handled as in datetime.rs: milliseconds in UTC, local only for reading.
@@ -499,8 +784,12 @@ const __collate = (s) => s.toLowerCase().replace(/[áàäâãéèëêíìïîó�
 })[c]);
 function __order(a, b) {
   if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
-  if (typeof a === "string" && typeof b === "string") return __cmp(__collate(a), __collate(b)) || __cmp(a, b);
-  if (__isNum(a) && __isNum(b)) return __cmp(a, b);
+  if (typeof a === "string" && typeof b === "string") {
+    return __textOrder(__collate(a), __collate(b)) || __textOrder(a, b);
+  }
+  if (__isNum(a) && __isNum(b)) return a < b ? -1 : a > b ? 1 : 0;
+  const own = __ownOrder(a, b);
+  if (own !== undefined) return Number(own);
   return __fail(`No se pueden ordenar juntos '${__type(a)}' y '${__type(b)}'`);
 }
 const __sorted = (keyed) => keyed.sort((a, b) => __order(a[0], b[0])).map((pair) => pair[1]);
@@ -508,11 +797,11 @@ const __fields = (v) => v instanceof Map ? v : v instanceof __Shape ? v.fields
   : __fail(`Se esperaba un mapa, no '${__type(v)}'`);
 function __cut(v, start, end) {
   if (typeof v !== "string" && !Array.isArray(v)) __fail(`cortar() necesita un texto o una lista, no '${__type(v)}'`);
-  const items = typeof v === "string" ? [...v] : v;
+  const items = typeof v === "string" ? __letters(v) : v;
   const at = (n) => Number(n < 0n ? (n + BigInt(items.length) < 0n ? 0n : n + BigInt(items.length)) : n);
   const from = at(__want(start, "int", "cortar"));
   const cut = items.slice(from, end === undefined ? items.length : Math.max(from, at(__want(end, "int", "cortar"))));
-  return typeof v === "string" ? cut.join("") : cut;
+  return typeof v === "string" && typeof cut !== "string" ? cut.join("") : cut;
 }
 function __csv(text, separator = ",") {
   if ([...separator].length !== 1 || separator === '"' || separator === "\n") __fail("El separador debe ser un solo carácter");
@@ -540,50 +829,85 @@ function __csv(text, separator = ",") {
   if (row.length || quoted || cell.trim() !== "") { finish(); rows.push(row); }
   return rows;
 }
-function __regex(pattern, flags) {
-  try { return new RegExp(pattern, flags); } catch (e) { return __fail(`Expresión regular inválida: ${e.message}`); }
-}
-function __request(method, url, body, headers) {
-  const xhr = new XMLHttpRequest();
-  // Synchronous on purpose: Umbrix code expects the answer as the call's result.
-  xhr.open(method.toUpperCase(), url, false);
-  const custom = headers instanceof Map ? [...headers] : [];
-  if (body !== undefined && !custom.some(([k]) => k.toLowerCase() === "content-type")) {
-    xhr.setRequestHeader("Content-Type", "application/json");
+// Writes a pattern of native_regex.rs the way JavaScript reads it: there \w and \b also know
+// the letters with accents, and a sign without a special meaning may be escaped or not.
+function __regex(pattern) {
+  const bad = (why) => __fail(`Expresión regular inválida '${pattern}': ${why}`);
+  const word = "\\p{Alphabetic}\\p{N}_";
+  const plain = (c) => /[\^$\\.*+?()[\]{}|/]/.test(c) ? `\\${c}` : c;
+  const options = /^\(\?([ims]+)\)/.exec(pattern);
+  const chars = [...pattern.slice(options ? options[0].length : 0)];
+  let out = "", inside = false;
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i];
+    if (c === "\\") {
+      const e = chars[++i] ?? bad("sobra '\\' al final");
+      if (e === "w") out += inside ? word : `[${word}]`;
+      else if (e === "W") out += inside ? bad("\\W no va dentro de una clase en el navegador") : `[^${word}]`;
+      else if (e === "b") out += inside ? bad("\\b no va dentro de una clase") : `(?:(?<=[${word}])(?![${word}])|(?<![${word}])(?=[${word}]))`;
+      else if (e === "B") out += `(?:(?<=[${word}])(?=[${word}])|(?<![${word}])(?![${word}]))`;
+      else if (/[1-9]/.test(e)) bad(`no se admiten referencias a grupos como \\${e}`);
+      else if (/[dDsSnrt]/.test(e)) out += `\\${e}`;
+      else if (/[a-z0-9]/i.test(e)) bad(`escape desconocido '\\${e}'`);
+      else out += inside && e === "-" ? "\\-" : plain(e);
+    } else if (inside) {
+      inside = c !== "]";
+      out += inside ? (c === "-" ? c : plain(c)) : c;
+    } else if (c === "[") {
+      inside = true;
+      out += c;
+      if (chars[i + 1] === "^") out += chars[++i];
+      if (chars[i + 1] === "]") bad("una clase '[]' no puede estar vacía");
+    } else if (c === "(" && chars[i + 1] === "?") {
+      const group = /^\(\?(?::|P?<(?![=!]))/.exec(chars.slice(i, i + 4).join("")) ?? bad("no se admiten condiciones como (?=...)");
+      out += group[0].replace("P", "");
+      i += group[0].length - 1;
+    } else if (c === "{") {
+      const count = /^\{\d+(,\d*)?\}/.exec(chars.slice(i, i + 20).join(""));
+      out += count ? count[0] : "\\{";
+      i += count ? count[0].length - 1 : 0;
+    } else out += c === "]" || c === "}" ? `\\${c}` : c;
   }
-  for (const [k, v] of custom) xhr.setRequestHeader(k, __text(v));
-  const data = body === undefined || typeof body === "string" ? body : __jsonText(body);
-  try { xhr.send(data); } catch (e) { __fail(`No se pudo conectar con '${url}': ${e.message}`); }
-  return xhr;
+  try { return new RegExp(out, `gu${options?.[1] ?? ""}`); } catch (e) { return bad(e.message); }
 }
-function __exchange(method, url, options = new Map()) {
-  const xhr = __request(method, url, options.get("body"), options.get("headers"));
-  const lines = xhr.getAllResponseHeaders().trim().split("\r\n").filter(Boolean);
+function __regexMatch(m) {
+  const start = [...m.input.slice(0, m.index)].length;
+  const text = (g) => g ?? __void;
   return new Map([
-    ["status", BigInt(xhr.status)],
-    ["ok", xhr.status >= 200 && xhr.status < 300],
-    ["headers", new Map(lines.map((l) => [l.slice(0, l.indexOf(":")).toLowerCase(), l.slice(l.indexOf(":") + 1).trim()]))],
-    ["body", xhr.responseText],
+    ["texto", m[0]], ["inicio", BigInt(start)], ["fin", BigInt(start + [...m[0]].length)],
+    ["grupos", m.slice(1).map(text)],
+    ["nombres", new Map(Object.entries(m.groups ?? {}).map(([k, g]) => [k, text(g)]))],
   ]);
 }
 
 const __natives = {
-  say: (...args) => __write(args.map((a) => __text(a)).join(" ") + "\n"),
-  print: (...args) => __write(args.map((a) => __text(a)).join(" ")),
-  input: (msg = "") => { __flush(); return prompt(__text(msg)) ?? ""; },
+  say: (...args) => __write(args.map((v) => __text(v)).join(" ") + "\n"),
+  print: (...args) => __write(args.map((v) => __text(v)).join(" ")),
+  input: (msg = "") => { __flush(); return __host.input(__text(msg)); },
   len: (v) => {
-    if (typeof v === "string") return BigInt([...v].length);
+    if (typeof v === "string") return BigInt(__letters(v).length);
     if (Array.isArray(v)) return BigInt(v.length);
-    return v instanceof Map ? BigInt(v.size) : __fail(`len() no soporta '${__type(v)}'`);
+    const fields = v instanceof __Shape ? v.fields : v;
+    return fields instanceof Map ? BigInt(fields.size) : __fail(`len() no soporta '${__type(v)}'`);
   },
   text: (v) => __text(v),
+  format: __format,
+  range: __rangeList,
+  reduce: (list, first, f) => [...__want(list, "list", "reducir")].reduce((acc, v) => __call(f, [acc, v]), first),
+  char_code: (s) => __want(s, "text", "codigo") === "" ? __fail("codigo() necesita un texto con al menos una letra")
+    : BigInt(s.codePointAt(0)),
+  from_code: (n) => {
+    const code = Number(__want(n, "int", "caracter"));
+    const valid = code >= 0 && code <= 0x10ffff && !(code >= 0xd800 && code < 0xe000);
+    return valid ? String.fromCodePoint(code) : __fail(`${n} no es el código de una letra`);
+  },
   int: (v) => {
     if (typeof v === "bigint") return v;
     if (typeof v === "boolean") return v ? 1n : 0n;
     if (typeof v === "number") return __toInt(v);
     const s = __want(v, "text", "int").trim();
     const n = /^[+-]?\d+$/.test(s) ? BigInt(s.replace(/^\+/, "")) : null;
-    return n !== null && n === __int(n) ? n : __fail(`No se puede convertir '${v}' a int`);
+    return n !== null && __fitsInt(n) ? n : __fail(`No se puede convertir '${v}' a int`);
   },
   float: (v) => {
     if (__isNum(v)) return Number(v);
@@ -596,9 +920,14 @@ const __natives = {
   push: (list, v) => { __want(list, "list", "push").push(v); },
   pop: (list) => __want(list, "list", "pop").length ? list.pop() : __fail("No se puede hacer pop() en una lista vacía"),
   map: (list, f) => [...__want(list, "list", "map")].map((x) => __call(f, [x])),
-  filter: (list, f) => [...__want(list, "list", "filter")].filter((x) => __call(f, [x]) === true),
-  sum: (list) => __want(list, "list", "sum").reduce(
-    (a, b) => __isNum(b) ? __add(a, b) : __fail(`sum() no puede sumar '${__type(b)}'`), 0n),
+  filter: (list, f) => [...__want(list, "list", "filter")].filter((x) => {
+    const keep = __call(f, [x]);
+    return typeof keep === "boolean" ? keep : __fail(`La acción de filter() debe dar 'bool', no '${__type(keep)}'`);
+  }),
+  sum: (list) => __want(list, "list", "sum").reduce((a, b, i) => {
+    if (b instanceof __Shape) return i === 0 ? b : __add(a, b);
+    return __isNum(b) ? __add(a, b) : __fail(`sum() no puede sumar '${__type(b)}'`);
+  }, 0n),
   upper: (s) => __want(s, "text", "upper").toUpperCase(),
   lower: (s) => __want(s, "text", "lower").toLowerCase(),
   reverse: (v) => {
@@ -608,7 +937,7 @@ const __natives = {
   trim: (s) => __want(s, "text", "trim").trim(),
   split: (s, sep) => {
     const parts = __want(s, "text", "split").split(__want(sep, "text", "split"));
-    return sep === "" ? ["", ...s, ""] : parts;
+    return sep === "" ? [...s] : parts;
   },
   join: (list, sep) => __want(list, "list", "join").map((v) => __text(v)).join(__want(sep, "text", "join")),
   replace: (s, from, to) => {
@@ -616,7 +945,7 @@ const __natives = {
     return __want(s, "text", "replace").replaceAll(__want(from, "text", "replace"), () => to);
   },
   contains: (v, x) => {
-    if (Array.isArray(v)) return v.some((y) => __eq(y, x));
+    if (Array.isArray(v)) return v.some((y) => __same(y, x));
     if (v instanceof Map) return v.has(__key(x));
     return __want(v, "text", "contains").includes(__want(x, "text", "contains"));
   },
@@ -633,16 +962,15 @@ const __natives = {
   },
   slice: __cut,
   index_of: (v, x) => {
-    if (Array.isArray(v)) return BigInt(v.findIndex((y) => __eq(y, x)));
+    if (Array.isArray(v)) return BigInt(v.findIndex((y) => __same(y, x)));
     if (typeof v !== "string" || typeof x !== "string") __fail(`posicion() busca en una lista o un texto dentro de otro, no '${__type(x)}' en '${__type(v)}'`);
     const at = v.indexOf(x);
-    return at < 0 ? -1n : BigInt([...v.slice(0, at)].length);
+    return at < 0 ? -1n : BigInt(__letters(v.slice(0, at)).length);
   },
   fail: (msg) => __fail(__text(msg)),
   attempt: (f) => {
     try { return new Map([["ok", true], ["valor", __call(f, [])], ["error", ""]]); } catch (e) {
-      const msg = e instanceof RangeError ? "Recursión demasiado profunda" : e.message;
-      return new Map([["ok", false], ["valor", 0n], ["error", msg]]);
+      return new Map([["ok", false], ["valor", __void], ["error", __message(e)]]);
     }
   },
   wait: __wait,
@@ -656,14 +984,17 @@ const __modules = {
     e: Math.E,
     sqrt: (x) => Math.sqrt(__num(x, "math.sqrt")),
     pow: (a, b) => __num(a, "math.pow") ** __num(b, "math.pow"),
-    abs: (x) => typeof x === "bigint" ? (x < 0n ? -x : x) : Math.abs(__num(x, "math.abs")),
-    floor: (x) => __toInt(Math.floor(__num(x, "math.floor"))),
-    ceil: (x) => __toInt(Math.ceil(__num(x, "math.ceil"))),
-    trunc: (x) => __toInt(__num(x, "math.trunc")),
+    abs: (x) => typeof x !== "bigint" ? Math.abs(__num(x, "math.abs"))
+      : __fitsInt(-x) ? (x < 0n ? -x : x) : __fail("math.abs(): el resultado no cabe en un 'int'"),
+    floor: __round("math.floor", Math.floor),
+    ceil: __round("math.ceil", Math.ceil),
+    trunc: __round("math.trunc", Math.trunc),
     round: (x, decimals) => {
       const n = __num(x, "math.round");
-      const half = (v) => Math.sign(v) * Math.floor(Math.abs(v) + 0.5);
-      if (decimals === undefined) return __toInt(half(n));
+      // Adding 0.5 first would change numbers with no room for that digit.
+      const half = (v) => Math.abs(v - Math.trunc(v)) >= 0.5 ? Math.trunc(v) + Math.sign(v) : Math.trunc(v);
+      if (decimals === undefined) return typeof x === "bigint" ? x : __toInt(half(n));
+      if (typeof x === "bigint") return n;
       const scale = 10 ** Math.min(15, Math.max(0, Number(decimals)));
       const scaled = half(n * scale) / scale;
       return Number.isFinite(scaled) ? scaled : n;
@@ -680,8 +1011,18 @@ const __modules = {
     },
     sin: (x) => Math.sin(__num(x, "math.sin")),
     cos: (x) => Math.cos(__num(x, "math.cos")),
-    min: (a, b) => Math.min(__num(a, "math.min"), __num(b, "math.min")),
-    max: (a, b) => Math.max(__num(a, "math.max"), __num(b, "math.max")),
+    min: (a, b) => typeof a === "bigint" && typeof b === "bigint" ? (a < b ? a : b)
+      : Math.min(__num(a, "math.min"), __num(b, "math.min")),
+    max: (a, b) => typeof a === "bigint" && typeof b === "bigint" ? (a > b ? a : b)
+      : Math.max(__num(a, "math.max"), __num(b, "math.max")),
+  },
+  bits: {
+    y: (a, b) => __want(a, "int", "bits.y") & __want(b, "int", "bits.y"),
+    o: (a, b) => __want(a, "int", "bits.o") | __want(b, "int", "bits.o"),
+    xor: (a, b) => __want(a, "int", "bits.xor") ^ __want(b, "int", "bits.xor"),
+    no: (a) => ~__want(a, "int", "bits.no"),
+    izquierda: (a, n) => n >= 0n && n < 64n ? BigInt.asIntN(64, a << n) : __fail(`Se mueven entre 0 y 63 bits, no ${n}`),
+    derecha: (a, n) => n >= 0n && n < 64n ? a >> n : __fail(`Se mueven entre 0 y 63 bits, no ${n}`),
   },
   json: { stringify: (v) => __jsonText(v), parse: (s) => __jsonParse(__want(s, "text", "json.parse")) },
   path: {
@@ -707,7 +1048,6 @@ const __modules = {
       const start = { anio: 1970n, mes: 1n, dia: 1n, hora: 0n, minuto: 0n, segundo: 0n };
       return BigInt(__dateMs(Object.entries(start).map(([k, v]) => Number(m.get(k) ?? v)), utc === true));
     },
-    sleep: () => __fail("time.sleep() no está disponible en el navegador"),
   },
   crypto: {
     sha256: (s) => __sha256(__utf8(__want(s, "text", "crypto.sha256"))),
@@ -727,45 +1067,60 @@ const __modules = {
     },
   },
   regex: {
-    is_match: (p, s) => __regex(p, "s").test(s),
-    find_all: (p, s) => [...s.matchAll(__regex(p, "gs"))].map((m) => m[1] ?? m[0]),
-    replace: (p, to, s) => s.replace(__regex(p, "gs"), () => to),
+    is_match: (p, s) => __regex(p).test(s),
+    find_all: (p, s) => [...s.matchAll(__regex(p))].map((m) => m[1] ?? m[0]),
+    replace: (p, to, s) => s.replace(__regex(p), () => to),
+    search: (p, s, from = 0n) => {
+      const pattern = __regex(p);
+      pattern.lastIndex = [...s].slice(0, Number(from < 0n ? 0n : from)).join("").length;
+      const m = from > BigInt(s.length) ? null : pattern.exec(s);
+      return m ? __regexMatch(m) : __void;
+    },
+    matches: (p, s) => [...s.matchAll(__regex(p))].map(__regexMatch),
+    split: (p, s) => {
+      const out = [];
+      let last = 0;
+      for (const m of s.matchAll(__regex(p))) {
+        if (m[0] === "") continue;
+        out.push(s.slice(last, m.index));
+        last = m.index + m[0].length;
+      }
+      return [...out, s.slice(last)];
+    },
   },
+  // Here only one thing happens at a time, so it is always the turn of whoever asks.
+  canal: { turno: (name, f) => { __want(name, "text", "canal.turno"); return __call(f, []); } },
   csv: { parse: (s, separator) => __csv(__want(s, "text", "csv.parse"), separator) },
-  os: { args: () => [], name: () => "web" },
-  http: {
-    get: (url, headers) => __request("GET", url, undefined, headers).responseText,
-    delete: (url, headers) => __request("DELETE", url, undefined, headers).responseText,
-    post: (url, body, headers) => __request("POST", url, body, headers).responseText,
-    put: (url, body, headers) => __request("PUT", url, body, headers).responseText,
-    patch: (url, body, headers) => __request("PATCH", url, body, headers).responseText,
-    request: __exchange,
-  },
   web: {
     html: (s) => __response(200n, "text/html", s),
     text: (s) => __response(200n, "text/plain", s),
     json: (v) => __response(200n, "application/json", __jsonText(v)),
     status: (code, s = "") => __response(code, "text/plain", __text(s)),
     sse: (items) => __response(200n, "text/event-stream",
-      items.map((v) => `data: ${__text(v).replaceAll("\n", "\ndata: ")}\n\n`).join("")),
+      items.map((v) => `data: ${__text(v).replace(/\r\n?|\n/g, "\ndata: ")}\n\n`).join("")),
     escape: (v) => __escapeHtml(__text(v)),
     form: (s) => new Map(new URLSearchParams(s)),
   },
 };
 const __aliases = {
   ordenar: "sort", ordenar_por: "sort_by", claves: "keys", valores: "values", quitar: "remove", cortar: "slice",
-  posicion: "index_of", fallar: "fail", intentar: "attempt", esperar: "wait",
+  posicion: "index_of", fallar: "fail", intentar: "attempt", esperar: "wait", rango: "range", formatear: "format",
+  __rango: "range", __formatear: "format", reducir: "reduce", codigo: "char_code", caracter: "from_code",
 };
 
 for (const [name, fn] of Object.entries(__natives)) __def($0, name, new __Builtin(name, fn), false);
 for (const [name, original] of Object.entries(__aliases)) __def($0, name, __get($0, original), false);
+for (const [name, members] of Object.entries(__host.modules)) __modules[name] = { ...__modules[name], ...members };
 for (const [name, members] of Object.entries(__modules)) {
   const module = new Map();
   for (const [key, v] of Object.entries(members)) {
     module.set(key, typeof v === "function" ? new __Builtin(`${name}.${key}`, v) : v);
   }
-  // Marks the map as native, so asking for something the browser lacks explains it.
+  // Marks the map as native, so asking for something the host lacks explains it.
   module.native = name;
   __def($0, name, module, false);
 }
-for (const name of ["fs", "sqlite"]) __def($0, name, new __Missing(name), false);
+for (const name of ["fs", "sqlite", "canal", "http", "umbrix", "lienzo"]) {
+  if (!__modules[name]) __def($0, name, new __Missing(name), false);
+}
+const __nativeNames = [...$0.vars.keys()];

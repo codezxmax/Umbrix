@@ -3,8 +3,6 @@
   Combínalo con `umbrix bundle mi_setup.urx -o MiApp-Setup.exe` para crear instaladores reales!
 ###
 
-usar "std/interop"
-
 accion installer_banner(nombre_app: text, version: text) {
     decir "======================================================"
     decir "   Instalador de {nombre_app} v{version}"
@@ -12,26 +10,52 @@ accion installer_banner(nombre_app: text, version: text) {
     decir "======================================================"
 }
 
-accion installer_copiar_carpeta(carpeta_destino: text, archivos_mapa) {
+# Escribe los archivos [{ nombre, contenido }] en la carpeta y da sus rutas. Un nombre puede
+# incluir subcarpetas, pero no salir de la carpeta. El contenido es un texto o una lista de
+# bytes, como la que da fs.read_bytes().
+accion installer_copiar_carpeta(carpeta_destino: text, archivos_mapa: any) -> [text] {
     fs.mkdir(carpeta_destino)
-    dato instalados = []
+    fijo instalados = []
     bucle item en archivos_mapa {
-        fijo destino = path.join(carpeta_destino, item.nombre)
-        fs.write(destino, item.contenido)
+        fijo partes = split(replace(item.nombre, "\\", "/"), "/")
+        si contains(partes, "..") || contains(partes, "") || contains(item.nombre, ":") {
+            fallar("'{item.nombre}' quedaría fuera de la carpeta de instalación")
+        }
+        fijo destino = path.join(carpeta_destino, join(partes, "/"))
+        si len(partes) > 1 { fs.mkdir(path.parent(destino)) }
+        si type_of(item.contenido) == "list" { fs.write_bytes(destino, item.contenido) } sino { fs.write(destino, item.contenido) }
         push(instalados, destino)
     }
     dar instalados
 }
 
-accion installer_agregar_path(carpeta_bin: text) -> text {
-    fijo ruta = replace(carpeta_bin, "'", "''")
-    fijo cmd = "powershell -NoProfile -Command \"$p=[Environment]::GetEnvironmentVariable('Path','User'); if ($p -notlike '*" + ruta + "*') \{ [Environment]::SetEnvironmentVariable('Path', $p + ';" + ruta + "', 'User') \}; Write-Output 'OK'\""
-    dar shell_run(cmd)
+# El guion completo, con los datos en $d. Viajan en Base64: ninguna comilla, $ o ; de una
+# ruta se puede leer como parte del guion.
+accion _guion(cuerpo: text, datos: map) -> text =>
+    "$ErrorActionPreference = 'Stop'\n"
+    + "$d = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{crypto.b64_encode(json.stringify(datos))}')) | ConvertFrom-Json\n"
+    + "try \{ {cuerpo}\nWrite-Output 'OK' \} catch \{ Write-Output ('[Error: ' + $_.Exception.Message + ']') \}"
+
+accion _powershell(cuerpo: text, datos: map) -> text {
+    # PowerShell lo pide en Base64 de UTF-16. El guion solo tiene letras ASCII, que en ese
+    # formato son la misma letra seguida de un cero.
+    fijo guion = crypto.b64_encode(join(map(split(_guion(cuerpo, datos), ""), \c => c + caracter(0)), ""))
+    fijo r = os.run("powershell", ["-NoProfile", "-NonInteractive", "-EncodedCommand", guion]) ?? nulo
+    dar si r == nulo { "[PowerShell no disponible]" } sino si trim(r.salida) != "" { trim(r.salida) } sino { trim(r.error) }
 }
 
+# Agrega una carpeta al PATH de la persona en Windows, si no estaba.
+accion installer_agregar_path(carpeta_bin: text) -> text => _powershell('''
+    $p = [string][Environment]::GetEnvironmentVariable('Path', 'User')
+    if (($p -split ';') -notcontains $d.carpeta) { [Environment]::SetEnvironmentVariable('Path', ($p.TrimEnd(';') + ';' + $d.carpeta).TrimStart(';'), 'User') }
+    ''', { carpeta: carpeta_bin })
+
+# Deja un acceso directo en el escritorio de Windows.
 accion installer_acceso_directo(nombre_lnk: text, ruta_exe: text) -> text {
-    fijo nombre = replace(nombre_lnk, "'", "''")
-    fijo destino = replace(ruta_exe, "'", "''")
-    fijo script = "powershell -NoProfile -Command \"$s=(New-Object -COM WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\" + nombre + ".lnk'); $s.TargetPath='" + destino + "'; $s.Save(); Write-Output 'OK'\""
-    dar shell_run(script)
+    si contains(nombre_lnk, "\\") || contains(nombre_lnk, "/") => dar "[Error: el nombre del acceso directo no puede llevar una ruta]"
+    dar _powershell('''
+        $s = (New-Object -COM WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) ($d.nombre + '.lnk')))
+        $s.TargetPath = $d.destino
+        $s.Save()
+        ''', { nombre: nombre_lnk, destino: ruta_exe })
 }

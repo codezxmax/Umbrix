@@ -1,0 +1,164 @@
+###
+  Patrones de 'segun'. Se leen como expresiones y aquí se convierten, así ambos comparten una
+  sola gramática: 'Figura.Circulo(r)', '[primero, ...resto]', '\{ tipo: "a", nombre \}'.
+###
+
+usar "arbol"
+usar "lexico"
+
+# Ocupa el lugar de la '|' de 'Figura.Circulo(1 | 2)' hasta que la expresión se convierte.
+fijo _BARRA = "|"
+
+accion alternativas(izquierda: Expr, derecha: Expr) -> Expr {
+    fijo lugar = izquierda.lugar + derecha.lugar
+    fijo barra = Expr { clase: ClaseExpr.Nombre(_BARRA), lugar: lugar }
+    dar Expr { clase: ClaseExpr.Llamada(barra, [izquierda, derecha]), lugar: lugar }
+}
+
+# 'primero' si el patrón es todo el caso: allí un nombre es un valor con el que comparar, y no
+# un nombre para lo que haya. Para lo demás está '_ si x > 3'.
+accion a_patron(expr: Expr, primero: bool) -> Patron => segun expr.clase {
+    ClaseExpr.Hueco => Patron.Cualquiera
+    ClaseExpr.Nombre(nombre) si !primero && !empieza_en_mayuscula(nombre) => Patron.Atrapa(nombre)
+    ClaseExpr.Llamada(funcion, opciones) si _es_barra(funcion) =>
+        una_de(map(opciones, \opcion => a_patron(opcion, primero)), expr.lugar)
+    ClaseExpr.Llamada(funcion, datos) si _es_opcion(funcion) => Patron.Opcion(funcion, map(datos, _a_dato))
+    ClaseExpr.Lista(elementos) => _a_lista(elementos, expr.lugar)
+    # En '\{ nombre, ... \}' los puntos sobran: las demás claves nunca importan.
+    ClaseExpr.Mapa(entradas) => Patron.Mapa(entradas
+            |> filter(\entrada => !_es_resto_sin_nombre(entrada.valor))
+            |> map(\entrada => CampoPatron { clave: entrada.clave, patron: a_patron(entrada.valor, falso) }))
+    ClaseExpr.Esparcido => error_de_sintaxis("'...' solo puede ir al final de la lista", expr.lugar)
+    ClaseExpr.Grupo(valor) => a_patron(valor, primero)
+    _ si !_puede_compararse(expr.clase) => error_de_sintaxis(
+        "Esto no se puede usar como caso de 'segun'", expr.lugar,
+        "Para una condición escribe: _ si condicion => ..."
+    )
+    _ si _tiene_barra(expr) =>
+        error_de_sintaxis("Las alternativas '|' separan casos, no partes de un cálculo", expr.lugar)
+    _ si _tiene_rango(hijos(expr)) =>
+        error_de_sintaxis("Un rango '..=' es un caso completo, no parte de un cálculo", expr.lugar)
+    _ => Patron.Igual(expr)
+}
+
+# Las opciones de 'a | b | c', que deben nombrar los mismos valores.
+accion una_de(opciones: [Patron], lugar: Lugar) -> Patron {
+    fijo nombres = ordenar(_nombres(opciones[0]))
+    bucle opcion en opciones {
+        si ordenar(_nombres(opcion)) != nombres {
+            error_de_sintaxis("Las alternativas separadas por '|' deben nombrar los mismos valores", lugar)
+        }
+    }
+    fijo todas = []
+    bucle opcion en opciones {
+        segun opcion {
+            Patron.Alguno(internas) => bucle interna en internas { push(todas, interna) }
+            _ => push(todas, opcion)
+        }
+    }
+    dar si len(todas) == 1 { todas[0] } sino { Patron.Alguno(todas) }
+}
+
+# Los nombres que el patrón le da al caso.
+accion _nombres(patron: Patron) -> [text] {
+    fijo nombres: [text] = []
+    segun patron {
+        Patron.Atrapa(nombre) => push(nombres, nombre)
+        Patron.Opcion(_, patrones) => _juntar(nombres, patrones)
+        Patron.Mapa(campos) => _juntar(nombres, map(campos, \campo => campo.patron))
+        Patron.Lista(patrones, _, resto) => {
+            _juntar(nombres, patrones)
+            si resto != nulo { push(nombres, resto) }
+        }
+        # Todas nombran lo mismo.
+        Patron.Alguno(patrones) => _juntar(nombres, [patrones[0]])
+        Patron.Cualquiera | Patron.Igual => {}
+    }
+    dar nombres
+}
+
+accion _juntar(nombres: [text], patrones: [Patron]) {
+    bucle patron en patrones {
+        bucle nombre en _nombres(patron) { push(nombres, nombre) }
+    }
+}
+
+accion _a_dato(dado: Expr) -> Patron => segun dado.clase {
+    ClaseExpr.ConNombre | ClaseExpr.Esparcido => error_de_sintaxis(
+        "Los datos de una opción se nombran por su posición: Figura.Circulo(r)", dado.lugar
+    )
+    _ => a_patron(dado, falso)
+}
+
+accion _a_lista(elementos: [Expr], lugar: Lugar) -> Patron {
+    fijo cuantos = len(elementos)
+    fijo resto = si cuantos == 0 { nulo } sino { _resto(elementos[cuantos - 1], lugar) }
+    fijo fijos = si resto == nulo { elementos } sino { cortar(elementos, 0, -1) }
+    fijo patrones = map(fijos, \elemento => a_patron(elemento, falso))
+    dar segun resto {
+        nulo => Patron.Lista(patrones, falso, nulo)
+        "" => Patron.Lista(patrones, verdadero, nulo)
+        _ => Patron.Lista(patrones, verdadero, resto)
+    }
+}
+
+# El nombre de '...resto', un texto vacío si es solo '...', o nulo si es un elemento más.
+accion _resto(elemento: Expr, lugar: Lugar) -> text? => segun elemento.clase {
+    ClaseExpr.Esparcido(valor) => segun valor.clase {
+        ClaseExpr.Hueco => ""
+        ClaseExpr.Nombre(nombre) => nombre
+        _ => error_de_sintaxis("Después de '...' va un nombre", lugar)
+    }
+    _ => nulo
+}
+
+accion _es_resto_sin_nombre(expr: Expr) -> bool => _resto(expr, expr.lugar) == ""
+
+accion _es_barra(expr: Expr) -> bool => segun expr.clase {
+    ClaseExpr.Nombre(nombre) => nombre == _BARRA
+    _ => falso
+}
+
+accion _tiene_barra(expr: Expr) -> bool {
+    dato hay = falso
+    recorrer([expr], \nodo { si type_of(nodo) == "Expr" && _es_barra(nodo) { hay = verdadero } })
+    dar hay
+}
+
+# Si hay algún rango con fin en estas expresiones o en las que contienen.
+accion _tiene_rango(exprs: [any]) -> bool {
+    dato hay = falso
+    recorrer(exprs, \nodo {
+        segun nodo.clase {
+            ClaseExpr.Binaria(_, "..=", _) => hay = verdadero
+            _ => {}
+        }
+    })
+    dar hay
+}
+
+# 'Figura.Circulo' o 'modulo.Figura.Circulo'
+accion _es_opcion(expr: Expr) -> bool => segun expr.clase {
+    ClaseExpr.Campo(conjunto, nombre) si empieza_en_mayuscula(nombre) => segun conjunto.clase {
+        ClaseExpr.Nombre(suelto) => empieza_en_mayuscula(suelto)
+        ClaseExpr.Campo(modulo, suelto) => empieza_en_mayuscula(suelto) && _es_nombre(modulo)
+        _ => falso
+    }
+    _ => falso
+}
+
+accion _es_nombre(expr: Expr) -> bool => segun expr.clase {
+    ClaseExpr.Nombre => verdadero
+    _ => falso
+}
+
+fijo _DE_CALCULO = ["..", "..=", "+", "-", "*", "/", "%"]
+
+accion _puede_compararse(clase: ClaseExpr) -> bool => segun clase {
+    ClaseExpr.Entero | ClaseExpr.Decimal | ClaseExpr.Logico | ClaseExpr.Texto | ClaseExpr.Nulo => verdadero
+    ClaseExpr.Plantilla | ClaseExpr.Nombre | ClaseExpr.Forma => verdadero
+    ClaseExpr.Campo | ClaseExpr.Indice | ClaseExpr.Llamada => verdadero
+    ClaseExpr.Unaria(signo, _) => signo == "-"
+    ClaseExpr.Binaria(_, signo, _) => contains(_DE_CALCULO, signo)
+    _ => falso
+}

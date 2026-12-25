@@ -2,8 +2,12 @@
   std/log.urx — Sistema de Logging estructurado escrito 100% en Umbrix (.urx)
 ###
 
-accion __log_linea(nivel: text, mensaje: text) -> text =>
-    "[{time.now()}] [{nivel}] {mensaje}"
+# Un mensaje siempre ocupa una línea: si no, alguien podría escribir un texto que parezca otra
+# entrada del registro.
+accion __log_linea(nivel: text, mensaje: text) -> text {
+    fijo limpio = replace(mensaje, "\r", "") |> replace("\n", "\\n")
+    dar "[{time.format(time.now(), "YYYY-MM-DD HH:mm:ss")}] [{nivel}] {limpio}"
+}
 
 accion log_info(mensaje: text) {
     decir __log_linea("INFO", mensaje)

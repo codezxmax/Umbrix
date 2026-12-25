@@ -1,6 +1,9 @@
 [package]
 name = "umbrix-cli"
 version.workspace = true
+authors.workspace = true
+description.workspace = true
+license.workspace = true
 edition.workspace = true
 
 [[bin]]
@@ -13,5 +16,4 @@ umbrix-lexer = { path = "../umbrix-lexer" }
 umbrix-parser = { path = "../umbrix-parser" }
 umbrix-typecheck = { path = "../umbrix-typecheck" }
 umbrix-eval = { path = "../umbrix-eval" }
-umbrix-vm = { path = "../umbrix-vm" }
 umbrix-web = { path = "../umbrix-web" }

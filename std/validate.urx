@@ -1,25 +1,53 @@
 ###
-  std/validate.urx — Validador declarativo de datos (estilo Zod / Pydantic) en puro Umbrix (.urx)
+  std/validate.urx — Comprobaciones sueltas de datos. Para revisar un formulario completo y
+  obtener los valores ya convertidos usa std/formulario.
 ###
 
-accion es_email(s: text) -> bool =>
-    contains(s, "@") && contains(s, ".") && len(trim(s)) >= 5
+# Un correo bien escrito: nombre@dominio.algo. Que exista solo se sabe enviando un mensaje.
+accion es_email(s: text) -> bool {
+    fijo partes = split(s, "@")
+    si len(partes) != 2 || len(s) > 254 || partes[0] == "" || len(partes[0]) > 64 => dar falso
+    fijo nombre = partes[0]
+    si starts_with(nombre, ".") || ends_with(nombre, ".") || contains(nombre, "..") => dar falso
+    bucle c en nombre {
+        si codigo(c) < 33 || contains("()<>[]:;,\\\"", c) => dar falso
+    }
+    dar _es_dominio(partes[1]) && contains(partes[1], ".")
+}
 
-accion es_url(s: text) -> bool =>
-    starts_with(s, "http://") || starts_with(s, "https://")
+# Una dirección http o https con un servidor escrito correctamente.
+accion es_url(s: text) -> bool {
+    fijo prefijo = si starts_with(lower(s), "https://") { 8 } sino si starts_with(lower(s), "http://") { 7 } sino { 0 }
+    si prefijo == 0 => dar falso
+    bucle c en s {
+        si codigo(c) < 33 || contains("<>\"", c) => dar falso
+    }
+    dato servidor = cortar(s, prefijo)
+    bucle corte en ["/", "?", "#"] { servidor = split(servidor, corte)[0] }
+    # Lo que va antes de una @ es un usuario, un truco habitual para disfrazar una dirección.
+    si contains(servidor, "@") => dar falso
+    si starts_with(servidor, "[") => dar contains(servidor, "]")
+    fijo partes = split(servidor, ":")
+    dar _es_dominio(partes[0]) && len(partes) <= 2 && (len(partes) == 1 || (int(partes[1]) ?? 0) > 0)
+}
+
+accion _es_dominio(dominio: text) -> bool {
+    bucle parte en split(dominio, ".") {
+        si parte == "" || len(parte) > 63 || starts_with(parte, "-") || ends_with(parte, "-") => dar falso
+        bucle c en parte {
+            # Las letras de otros idiomas también valen: ñandú.cl
+            si codigo(c) < 128 && !contains("abcdefghijklmnopqrstuvwxyz0123456789-", lower(c)) => dar falso
+        }
+    }
+    dar verdadero
+}
 
 accion tiene_minimo(s: text, minimo: int) -> bool => len(trim(s)) >= minimo
 
-accion en_rango(valor: float, min: float, max: float) -> bool =>
-    valor >= min && valor <= max
+accion en_rango(valor: float, min: float, max: float) -> bool => valor >= min && valor <= max
 
-accion validar_requeridos(datos, campos) {
-    dato errores = []
-    bucle campo en campos {
-        fijo val = trim(text(datos[campo] si_falla ""))
-        si len(val) == 0 {
-            push(errores, "El campo '{campo}' es obligatorio")
-        }
-    }
-    dar { ok: len(errores) == 0, errores: errores }
+# { ok, errores }: qué campos faltan o están vacíos.
+accion validar_requeridos(datos: any, campos: any) -> map {
+    fijo faltan = filter(campos, \campo => trim(text(datos[campo] ?? "")) == "")
+    dar { ok: len(faltan) == 0, errores: map(faltan, \campo => "El campo '{campo}' es obligatorio") }
 }

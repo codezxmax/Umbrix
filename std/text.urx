@@ -1,34 +1,151 @@
 ###
-  std/text.urx — Utilidades de texto escritas 100% en Umbrix (.urx)
+  std/text.urx — Utilidades de texto: limpiar, comparar, dar forma y buscar parecidos
+
+    capitalizar_palabras("MARÍA DE LA PEÑA")      # María de la Peña
+    slugify("¿Qué es Umbrix?")                    # que-es-umbrix
+    mas_parecido("Tlca", ["Talca", "Curicó"])     # Talca
 ###
 
-act es_vacio(s: text) -> bool => len(trim(s)) == 0
+accion es_vacio(s: text) -> bool => trim(s) == ""
 
-act palabras(s: text) => trim(s) |> split(" ") |> filter(\p => len(p) > 0)
+# Separa por espacios, tabulaciones y saltos de línea, sin palabras vacías.
+accion palabras(s: text) -> [text] =>
+    replace(s, "\t", " ") |> replace("\n", " ") |> replace("\r", " ") |> split(" ") |> filter(\p => p != "")
 
-act lineas(s: text) => split(s, "\n")
+# Entiende también los saltos de línea de Windows.
+accion lineas(s: text) -> [text] => split(replace(s, "\r\n", "\n"), "\n")
 
-act repetir(s: text, veces: int) -> text {
-    var out = ""
-    loop veces {
-        out = out + s
+accion repetir(s: text, veces: int) -> text => join(map(0..veces, \_i => s), "")
+
+accion envolver(s: text, izq: text, der: text) -> text => izq + s + der
+
+# ---------- Mayúsculas y tildes ----------
+
+# La primera letra en mayúscula; el resto queda igual.
+accion capitalizar(s: text) -> text => upper(cortar(s, 0, 1)) + cortar(s, 1)
+
+fijo _MENORES = ["a", "al", "de", "del", "e", "el", "en", "la", "las", "lo", "los", "o", "u", "y"]
+
+# Para nombres y títulos: deja en minúscula las palabras cortas como "de", "la" o "y".
+accion capitalizar_palabras(s: text) -> text {
+    fijo listas = []
+    bucle i, p en split(lower(s), " ") {
+        push(listas, si i > 0 && contains(_MENORES, p) { p } sino { capitalizar(p) })
     }
-    give out
+    dar join(listas, " ")
 }
 
-act envolver(s: text, izq: text, der: text) -> text => izq + s + der
+fijo _TILDES = {
+    á: "a", à: "a", ä: "a", â: "a", ã: "a", é: "e", è: "e", ë: "e", ê: "e", í: "i", ì: "i", ï: "i", î: "i",
+    ó: "o", ò: "o", ö: "o", ô: "o", õ: "o", ú: "u", ù: "u", ü: "u", û: "u", ç: "c",
+    Á: "A", À: "A", Ä: "A", Â: "A", Ã: "A", É: "E", È: "E", Ë: "E", Ê: "E", Í: "I", Ì: "I", Ï: "I", Î: "I",
+    Ó: "O", Ò: "O", Ö: "O", Ô: "O", Õ: "O", Ú: "U", Ù: "U", Ü: "U", Û: "U", Ç: "C"
+}
 
-act slugify(titulo: text) -> text {
-    def limpio = titulo
-        |> trim
-        |> lower
-        |> replace(" ", "-")
-        |> replace("_", "-")
-        |> replace("á", "a")
-        |> replace("é", "e")
-        |> replace("í", "i")
-        |> replace("ó", "o")
-        |> replace("ú", "u")
-        |> replace("ñ", "n")
-    give limpio
+# "Camión" -> "Camion". La ñ es otra letra, no una n con tilde, así que se conserva.
+accion quitar_tildes(s: text) -> text => join(map(split(s, ""), \c => _TILDES[c] ?? c), "")
+
+# Un texto para direcciones web y nombres de archivo: solo letras sin tilde, números y guiones.
+accion slugify(titulo: text) -> text {
+    fijo partes = []
+    dato palabra = ""
+    bucle c en replace(quitar_tildes(lower(titulo)), "ñ", "n") {
+        si (c >= "a" && c <= "z") || (c >= "0" && c <= "9") {
+            palabra = palabra + c
+        } sino si palabra != "" {
+            push(partes, palabra)
+            palabra = ""
+        }
+    }
+    si palabra != "" { push(partes, palabra) }
+    dar join(partes, "-")
+}
+
+# ---------- Dar forma ----------
+
+# Parte los párrafos en líneas de hasta 'ancho' letras, sin cortar palabras. Una palabra más
+# larga que la línea sí se corta.
+accion ajustar_lineas(s: text, ancho: int = 80) -> text {
+    si ancho < 1 => fallar("El ancho debe ser al menos 1")
+    fijo salida = []
+    bucle parrafo en lineas(s) {
+        dato linea = ""
+        bucle palabra en palabras(parrafo) {
+            dato queda = palabra
+            si linea != "" && len(linea) + 1 + len(queda) > ancho {
+                push(salida, linea)
+                linea = ""
+            }
+            bucle mientras len(queda) > ancho {
+                push(salida, cortar(queda, 0, ancho))
+                queda = cortar(queda, ancho)
+            }
+            linea = si linea == "" { queda } sino { linea + " " + queda }
+        }
+        push(salida, linea)
+    }
+    dar join(salida, "\n")
+}
+
+# Acorta un texto largo y lo avisa: recortar_texto("Buenos días a todos", 12) da "Buenos días…"
+accion recortar_texto(s: text, largo: int, final: text = "…") -> text =>
+    si len(s) <= largo { s } sino { trim(cortar(s, 0, int(math.max(0, largo - len(final))))) + final }
+
+# Agrega espacios al inicio de cada línea que no esté vacía.
+accion sangrar(s: text, espacios: int = 4) -> text =>
+    join(map(lineas(s), \l => si l == "" { l } sino { repetir(" ", espacios) + l }), "\n")
+
+# ---------- Buscar ----------
+
+accion contar_texto(s: text, buscado: text) -> int => si buscado == "" { 0 } sino { len(split(s, buscado)) - 1 }
+
+# Lo que hay antes y después de la primera aparición: partir_texto("a=b=c", "=") da [a, b=c].
+# Si no aparece, el segundo queda vacío.
+accion partir_texto(s: text, separador: text) -> [text] {
+    fijo i = posicion(s, separador)
+    dar si i < 0 { [s, ""] } sino { [cortar(s, 0, i), cortar(s, i + len(separador))] }
+}
+
+accion quitar_prefijo(s: text, prefijo: text) -> text => si starts_with(s, prefijo) { cortar(s, len(prefijo)) } sino { s }
+
+accion quitar_sufijo(s: text, sufijo: text) -> text =>
+    si sufijo != "" && ends_with(s, sufijo) { cortar(s, 0, 0 - len(sufijo)) } sino { s }
+
+# Cuántas letras hay que agregar, quitar o cambiar para pasar de un texto al otro (distancia
+# de Levenshtein).
+accion distancia_texto(a: text, b: text) -> int {
+    fijo de = split(a, "")
+    fijo hasta = split(b, "")
+    dato fila = 0..=len(hasta)
+    bucle i, letra en de {
+        fijo nueva = [i + 1]
+        bucle j, otra en hasta {
+            fijo cambio = fila[j] + si letra == otra { 0 } sino { 1 }
+            push(nueva, int(math.min(cambio, math.min(fila[j + 1], nueva[j]) + 1)))
+        }
+        fila = nueva
+    }
+    dar fila[len(hasta)]
+}
+
+# De 0 (nada que ver) a 1 (iguales), sin contar mayúsculas ni tildes.
+accion parecido(a: text, b: text) -> float {
+    fijo x = quitar_tildes(lower(trim(a)))
+    fijo y = quitar_tildes(lower(trim(b)))
+    fijo largo = int(math.max(len(x), len(y)))
+    dar si largo == 0 { 1.0 } sino { 1.0 - float(distancia_texto(x, y)) / float(largo) }
+}
+
+# La opción más parecida a lo escrito, o nulo si ninguna alcanza el mínimo.
+accion mas_parecido(s: text, opciones_validas: [text], minimo: float = 0.6) -> text? {
+    dato mejor: text? = nulo
+    dato marca = minimo
+    bucle op en opciones_validas {
+        fijo nota = parecido(s, op)
+        si nota > marca || (nota == marca && mejor == nulo) {
+            mejor = op
+            marca = nota
+        }
+    }
+    dar mejor
 }

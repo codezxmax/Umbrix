@@ -1,0 +1,217 @@
+###
+  Árbol del programa: órdenes, que hacen algo, y expresiones, que dan un valor.
+###
+
+usar "avisos"
+
+# ---------- Expresiones ----------
+
+estructura Expr { clase: ClaseExpr, lugar: Lugar }
+
+opciones ClaseExpr {
+    Entero(valor: int),
+    Decimal(valor: float),
+    Logico(valor: bool),
+    Texto(valor: text),
+    Nulo,
+    # "Hola {nombre}"
+    Plantilla(partes: [Parte]),
+    Nombre(nombre: text),
+    # '_' en un pipeline o en un patrón
+    Hueco,
+    # Entre los elementos de listas y mapas, y entre los argumentos, puede haber 'Esparcido'.
+    Lista(elementos: [Expr]),
+    Mapa(entradas: [Entrada]),
+    # '...valores'
+    Esparcido(valor: Expr),
+    # 'nombre: valor' entre los argumentos de una llamada
+    ConNombre(nombre: text, valor: Expr),
+    Lambda(parametros: [text], cuerpo: [Orden]),
+    # 'Punto \{ x: 1 \}'
+    Forma(nombre: text, campos: [Entrada]),
+    Campo(objeto: Expr, nombre: text),
+    # 'cliente?.direccion'
+    CampoOpcional(objeto: Expr, nombre: text),
+    Indice(objeto: Expr, indice: Expr),
+    Llamada(funcion: Expr, argumentos: [Expr]),
+    Unaria(signo: text, valor: Expr),
+    Binaria(izquierda: Expr, signo: text, derecha: Expr),
+    # 'valor ?? respaldo'
+    Rescate(valor: Expr, respaldo: Expr),
+    Grupo(valor: Expr),
+    Puente(lenguaje: text, codigo: Expr),
+    # 'si', 'segun' y 'paralelo' usados como valores
+    Eleccion(condicion: Expr, entonces: Expr, si_no: Expr),
+    Segun(sujeto: Expr, casos: [CasoValor]),
+    Tarea(cuerpo: [Orden])
+}
+
+opciones Parte { Literal(texto: text), Valor(expr: Expr) }
+
+# En un mapa, la entrada de '...otro' tiene la clave vacía.
+estructura Entrada { clave: text, valor: Expr }
+
+estructura CasoValor { patron: Patron, condicion: Expr?, valor: Expr }
+
+opciones Patron {
+    Cualquiera,
+    # Un valor igual, o dentro del rango si es un rango.
+    Igual(valor: Expr),
+    # Le pone nombre a lo que haya en ese lugar.
+    Atrapa(nombre: text),
+    # 'Figura.Circulo(r)'
+    Opcion(camino: Expr, datos: [Patron]),
+    # '[primero, ...resto]'. El resto puede no tener nombre.
+    Lista(elementos: [Patron], hay_mas: bool, resto: text?),
+    # '\{ tipo: "a", nombre \}': esas claves, sin importar las demás.
+    Mapa(campos: [CampoPatron]),
+    # '1 | 2 | 3'
+    Alguno(patrones: [Patron])
+}
+
+estructura CampoPatron { clave: text, patron: Patron }
+
+# ---------- Órdenes ----------
+
+estructura Orden { clase: ClaseOrden, lugar: Lugar }
+
+opciones ClaseOrden {
+    Variable(nombre: text, cambia: bool, tipo: Tipo?, valor: Expr),
+    # 'fijo \{ a, ...otros \} = mapa' y 'fijo [a, ...otros] = lista'
+    AbreMapa(nombres: [text], resto: text?, cambia: bool, valor: Expr),
+    AbreLista(nombres: [text], resto: text?, cambia: bool, valor: Expr),
+    # El destino es un nombre, un campo o un índice.
+    Asigna(destino: Expr, valor: Expr),
+    Accion(funcion: Funcion),
+    Estructura(nombre: text, genericos: [text], contratos: [text], campos: [Parametro], metodos: [Funcion]),
+    Contrato(nombre: text, metodos: [Funcion]),
+    Opciones(nombre: text, variantes: [Variante]),
+    # 'usar "std/csv" como csv'
+    Usar(ruta: text, alias: text?),
+    Intentar(cuerpo: [Orden], error: text?, respaldo: [Orden]),
+    Paralelo(cuerpo: [Orden]),
+    Dar(valor: Expr?),
+    Decir(valor: Expr),
+    Si(condicion: Expr, entonces: [Orden], si_no: [Orden]?),
+    Segun(sujeto: Expr, casos: [Caso]),
+    Repite(veces: Expr, cuerpo: [Orden]),
+    Mientras(condicion: Expr, cuerpo: [Orden]),
+    # 'bucle x en lista' y 'bucle clave, valor en mapa'
+    Recorre(nombre: text, segundo: text?, origen: Expr, cuerpo: [Orden]),
+    Parar,
+    Seguir,
+    Evalua(valor: Expr)
+}
+
+# Un parámetro, un campo de una estructura o un dato de una opción.
+estructura Parametro { nombre: text, tipo: Tipo?, defecto: Expr?, lugar: Lugar }
+
+# Una acción o un método. Sin cuerpo, es uno que un contrato pide y no da.
+estructura Funcion {
+    nombre: text,
+    genericos: [text] = [],
+    parametros: [Parametro],
+    resultado: Tipo?,
+    cuerpo: [Orden]?,
+    lugar: Lugar
+}
+
+estructura Variante { nombre: text, datos: [Parametro] }
+
+estructura Caso { patron: Patron, condicion: Expr?, cuerpo: [Orden] }
+
+# Los tipos solo se guardan para enlazar sus nombres: quien los comprueba es 'umbrix check'.
+opciones Tipo {
+    Simple(nombre: text),
+    Generico(nombre: text, datos: [Tipo]),
+    Lista(elemento: Tipo),
+    Opcional(tipo: Tipo),
+    Funcion(parametros: [Tipo], resultado: Tipo)
+}
+
+accion es_tipo_basico(nombre: text) -> bool =>
+    contains(["int", "float", "bool", "text", "void", "map", "any"], nombre)
+
+# ---------- Recorrido ----------
+
+# Llama a 'ver' con cada orden y cada expresión, primero las de fuera.
+accion recorrer(nodos: [any], ver: accion(any)) {
+    bucle nodo en nodos {
+        ver(nodo)
+        recorrer(hijos(nodo), ver)
+    }
+}
+
+# Lo que hay justo debajo de una orden o de una expresión, según se lee.
+accion hijos(nodo: any) -> [any] => si type_of(nodo) == "Orden" { _hijos_de_orden(nodo.clase) } sino { _hijos_de_expr(nodo.clase) }
+
+accion _hijos_de_expr(clase: ClaseExpr) => segun clase {
+    ClaseExpr.Plantilla(partes) => partes |> filter(_es_valor) |> map(\parte => parte.expr)
+    ClaseExpr.Lista(elementos) => elementos
+    ClaseExpr.Mapa(entradas) | ClaseExpr.Forma(_, entradas) => map(entradas, \entrada => entrada.valor)
+    ClaseExpr.Lambda(_, cuerpo) | ClaseExpr.Tarea(cuerpo) => cuerpo
+    ClaseExpr.Esparcido(valor) | ClaseExpr.Grupo(valor) | ClaseExpr.Puente(_, valor) => [valor]
+    ClaseExpr.ConNombre(_, valor) | ClaseExpr.Unaria(_, valor) => [valor]
+    ClaseExpr.Campo(objeto, _) | ClaseExpr.CampoOpcional(objeto, _) => [objeto]
+    ClaseExpr.Indice(objeto, indice) => [objeto, indice]
+    ClaseExpr.Llamada(funcion, argumentos) => [funcion, ...argumentos]
+    ClaseExpr.Binaria(izquierda, _, derecha) => [izquierda, derecha]
+    ClaseExpr.Rescate(valor, respaldo) => [valor, respaldo]
+    ClaseExpr.Eleccion(condicion, entonces, si_no) => [condicion, entonces, si_no]
+    ClaseExpr.Segun(sujeto, casos) =>
+        [sujeto, ..._aplanar(map(casos, \caso => [..._exprs_del_caso(caso.patron, caso.condicion), caso.valor]))]
+    _ => []
+}
+
+accion _hijos_de_orden(clase: ClaseOrden) => segun clase {
+    ClaseOrden.Variable(_, _, _, valor) | ClaseOrden.AbreMapa(_, _, _, valor) | ClaseOrden.AbreLista(_, _, _, valor) => [valor]
+    ClaseOrden.Decir(valor) | ClaseOrden.Evalua(valor) => [valor]
+    ClaseOrden.Dar(valor) => _si_hay(valor)
+    # Asignar a un nombre no es usar su valor.
+    ClaseOrden.Asigna(destino, valor) => segun destino.clase {
+        ClaseExpr.Nombre => [valor]
+        _ => [...hijos(destino), valor]
+    }
+    ClaseOrden.Accion(funcion) => _hijos_de_funcion(funcion)
+    ClaseOrden.Estructura(_, _, _, campos, metodos) =>
+        [..._defectos(campos), ..._aplanar(map(metodos, _hijos_de_funcion))]
+    ClaseOrden.Contrato(_, metodos) => _aplanar(map(metodos, _hijos_de_funcion))
+    ClaseOrden.Opciones(_, variantes) => _aplanar(map(variantes, \variante => _defectos(variante.datos)))
+    ClaseOrden.Intentar(cuerpo, _, respaldo) => [...cuerpo, ...respaldo]
+    ClaseOrden.Paralelo(cuerpo) => cuerpo
+    ClaseOrden.Si(condicion, entonces, si_no) => [condicion, ...entonces, ...(si_no ?? [])]
+    ClaseOrden.Segun(sujeto, casos) =>
+        [sujeto, ..._aplanar(map(casos, \caso => [..._exprs_del_caso(caso.patron, caso.condicion), ...caso.cuerpo]))]
+    ClaseOrden.Repite(valor, cuerpo) | ClaseOrden.Mientras(valor, cuerpo) => [valor, ...cuerpo]
+    ClaseOrden.Recorre(_, _, valor, cuerpo) => [valor, ...cuerpo]
+    ClaseOrden.Usar | ClaseOrden.Parar | ClaseOrden.Seguir => []
+}
+
+accion _hijos_de_funcion(funcion: Funcion) => [..._defectos(funcion.parametros), ...(funcion.cuerpo ?? [])]
+
+accion _defectos(parametros: [Parametro]) => _aplanar(map(parametros, \parametro => _si_hay(parametro.defecto)))
+
+accion _exprs_del_caso(patron: Patron, condicion: Expr?) => [..._exprs_del_patron(patron), ..._si_hay(condicion)]
+
+accion _exprs_del_patron(patron: Patron) => segun patron {
+    Patron.Igual(valor) => [valor]
+    Patron.Opcion(camino, datos) => [camino, ..._aplanar(map(datos, _exprs_del_patron))]
+    Patron.Lista(patrones, _, _) | Patron.Alguno(patrones) => _aplanar(map(patrones, _exprs_del_patron))
+    Patron.Mapa(campos) => _aplanar(map(campos, \campo => _exprs_del_patron(campo.patron)))
+    Patron.Cualquiera | Patron.Atrapa => []
+}
+
+accion _es_valor(parte: Parte) -> bool => segun parte {
+    Parte.Valor => verdadero
+    Parte.Literal => falso
+}
+
+accion _si_hay(expr: Expr?) => si expr == nulo { [] } sino { [expr] }
+
+accion _aplanar(listas: [any]) -> [any] {
+    fijo todos: [any] = []
+    bucle lista en listas {
+        bucle elemento en lista { push(todos, elemento) }
+    }
+    dar todos
+}

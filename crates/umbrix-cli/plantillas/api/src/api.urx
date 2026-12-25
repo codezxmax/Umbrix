@@ -1,0 +1,48 @@
+###
+  Las rutas de la API. Cada una recibe la petición y da la respuesta, así que las pruebas
+  pueden llamarlas sin poner en marcha el servidor.
+###
+
+usar "std/router"
+usar "notas"
+
+accion responder(codigo: int, valor) {
+    fijo respuesta = web.json(valor)
+    respuesta.status = codigo
+    dar respuesta
+}
+
+accion error(codigo: int, mensaje: text) => responder(codigo, { error: mensaje })
+
+# Ejecuta la acción con la nota que pide la dirección, o responde que no existe.
+accion con_nota(archivo: text, req, accion_con) {
+    fijo id = int(req.params.id) ?? -1
+    fijo nota = buscar(leer(archivo), id)
+    si nota == nulo { dar error(404, "No existe esa nota") }
+    dar accion_con(nota)
+}
+
+accion crear_nota(archivo: text, req) {
+    fijo datos = json.parse(req.body) ?? nulo
+    fijo titulo = si type_of(datos) == "map" { datos["titulo"] ?? "" } sino { "" }
+    si type_of(titulo) != "text" || trim(text(titulo)) == "" { dar error(400, "Falta el título") }
+    fijo notas = leer(archivo)
+    fijo nota = nueva(notas, trim(titulo), text(datos["texto"] ?? ""))
+    guardar(archivo, [...notas, nota])
+    dar responder(201, nota)
+}
+
+accion borrar_nota(archivo: text, nota: Nota) {
+    guardar(archivo, filter(leer(archivo), \n => n.id != nota.id))
+    dar responder(200, { borrada: nota.id })
+}
+
+accion rutas(archivo: text) {
+    fijo r = router_nuevo()
+    router_get(r, "/notas", \_req => responder(200, leer(archivo)))
+    router_post(r, "/notas", \req => crear_nota(archivo, req))
+    router_get(r, "/notas/:id", \req => con_nota(archivo, req, \nota => responder(200, nota)))
+    router_delete(r, "/notas/:id", \req => con_nota(archivo, req, \nota => borrar_nota(archivo, nota)))
+    r["*"] = \_req => error(404, "Esa ruta no existe")
+    dar r
+}

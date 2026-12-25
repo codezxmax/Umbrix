@@ -3,18 +3,19 @@
   Estilo Tauri: levanta tu backend Umbrix y abre una ventana nativa de escritorio sin barra de navegador.
 ###
 
-act desktop_app(titulo: text, puerto: int, ancho: int, alto: int, rutas) {
-    def url = "http://127.0.0.1:{puerto}"
-    say "=========================================="
-    say "  Iniciando App de Escritorio: {titulo}"
-    say "  Motor: Umbrix (.urx) en {url}"
-    say "=========================================="
+accion desktop_app(titulo: text, puerto: int, ancho: int, alto: int, rutas: any) {
+    fijo url = "http://127.0.0.1:{puerto}"
+    decir "=========================================="
+    decir "  Iniciando App de Escritorio: {titulo}"
+    decir "  Motor: Umbrix (.urx) en {url}"
+    decir "=========================================="
 
-    spawn {
+    paralelo {
         time.sleep(350)
-        def abierta = os.launch_window(url, ancho, alto) or false
-        when !abierta => say "No se pudo abrir la ventana. Entra desde tu navegador: {url}"
+        fijo abierta = os.launch_window(url, ancho, alto) ?? falso
+        si !abierta => decir "No se pudo abrir la ventana. Entra desde tu navegador: {url}"
     }
 
-    web.serve(puerto, rutas)
+    # Una página de internet no puede hacerse pasar por este equipo para usar la aplicación.
+    web.serve(puerto, rutas, { solo_local: verdadero })
 }

@@ -35,6 +35,10 @@ Umbrix está diseñado para leerse **como español normal** (y también acepta s
 | Recorrer con clave | `bucle a, b en` | `loop a, b in` | `bucle clave, valor en mapa { decir clave }` |
 | Sumar a un valor | `+=` | `+=` | `puntos += 10` |
 | Elegir un valor | `si ... sino` | `when ... else` | `fijo tipo = si edad > 17 { "adulto" } sino { "menor" }` |
+| Valor que falta | `nulo` | `null` | `fijo jefe: text? = nulo` |
+| Respaldo si falta o falla | `??` | `??` | `decir jefe ?? "nadie"` |
+| Formas con datos | `opciones` | `enum` | `opciones Pago { Efectivo, Tarjeta(cuotas: int) }` |
+| Atender un error | `intentar` | `try` | `intentar { abrir() } si_falla e { decir e }` |
 | Lanzar un error | `fallar` | `fail` | `fallar("Falta el nombre")` |
 | Ordenar | `ordenar` | `sort` | `ordenar(["b", "a"])` |
 | Ejecutar en paralelo | `paralelo` | `spawn` | `paralelo { decir "Hilo" }` |
@@ -48,4 +52,5 @@ Umbrix está diseñado para leerse **como español normal** (y también acepta s
 - `examples/` → **Programas y apps listas para probar** (`guia_facil.urx`, `umbrix_studio.urx`, `umbrix_files.urx`, `showcase.urx`).
 - `tests/` → **Suite de pruebas escrita en `.urx`** (`tests/suite.urx`).
 - `bridges/` → **Ejemplos llamando a Umbrix desde Python, C, C#, Go y Node.js**.
-- `crates/` → **Núcleo interno del compilador/motor en Rust** (no necesitas tocarlo para programar en Umbrix).
+- `compiler/` → **El compilador de Umbrix, escrito en Umbrix**.
+- `crates/` → **Motor de Umbrix, en Rust** (no necesitas tocarlo para programar en Umbrix).

@@ -1,0 +1,144 @@
+###
+  std/estadistica.urx — Medidas de un grupo de números
+
+    fijo notas = [5.5, 6.0, 4.8, 7.0, 5.5]
+    decir "{media(notas):.2} {mediana(notas)} {desviacion(notas):.2} {percentil(notas, 90)}"
+
+  Todas las acciones fallan con una lista vacía: no hay promedio de nada.
+###
+
+accion _numeros(datos: [any], minimo: int = 1) -> [float] {
+    si len(datos) < minimo {
+        fallar(si minimo == 1 { "No se puede calcular con una lista vacía" } sino { "Se necesitan al menos {minimo} datos" })
+    }
+    dar map(datos, \x => float(x))
+}
+
+accion media(datos: [any]) -> float {
+    fijo xs = _numeros(datos)
+    # Promediar las diferencias evita perder precisión con números grandes.
+    fijo base = xs[0]
+    dar base + suma_exacta(map(xs, \x => x - base)) / float(len(xs))
+}
+
+# El promedio donde cada dato cuenta según su peso, como una nota con porcentajes.
+accion media_ponderada(datos: [any], pesos: [any]) -> float {
+    si len(datos) != len(pesos) => fallar("Hay {len(datos)} datos y {len(pesos)} pesos")
+    fijo total = suma_exacta(_numeros(pesos))
+    si total == 0.0 => fallar("Los pesos no pueden sumar 0")
+    fijo productos = []
+    bucle i, x en datos { push(productos, float(x) * float(pesos[i])) }
+    dar suma_exacta(productos) / total
+}
+
+# El dato del medio, o el promedio de los dos del medio.
+accion mediana(datos: [any]) -> float => percentil(datos, 50)
+
+# El dato que más se repite; si hay empate, el que apareció primero.
+accion moda(datos: [any]) => modas(datos)[0]
+
+# Todos los que más se repiten.
+accion modas(datos: [any]) -> [any] {
+    si len(datos) == 0 => fallar("No se puede calcular con una lista vacía")
+    fijo vistos = []
+    fijo veces = []
+    bucle x en datos {
+        fijo i = posicion(vistos, x)
+        si i >= 0 {
+            veces[i] += 1
+        } sino {
+            push(vistos, x)
+            push(veces, 1)
+        }
+    }
+    fijo maximo = reducir(veces, 0, \a, b => math.max(a, b))
+    fijo ganadores = []
+    bucle i, x en vistos {
+        si veces[i] == maximo { push(ganadores, x) }
+    }
+    dar ganadores
+}
+
+# De una muestra: divide por n - 1. Si los datos son toda la población usa poblacion: verdadero.
+accion varianza(datos: [any], poblacion: bool = falso) -> float {
+    fijo xs = _numeros(datos, si poblacion { 1 } sino { 2 })
+    fijo m = media(xs)
+    fijo divisor = si poblacion { len(xs) } sino { len(xs) - 1 }
+    dar suma_exacta(map(xs, \x => (x - m) * (x - m))) / float(divisor)
+}
+
+# Desviación estándar: cuánto se alejan los datos de su promedio.
+accion desviacion(datos: [any], poblacion: bool = falso) -> float => math.sqrt(varianza(datos, poblacion))
+
+# El valor bajo el cual queda ese porcentaje de los datos, de 0 a 100. Entre dos datos
+# calcula el punto intermedio, como PERCENTIL de Excel.
+accion percentil(datos: [any], porcentaje: any) -> float {
+    fijo p = float(porcentaje)
+    si p < 0.0 || p > 100.0 => fallar("Un percentil va de 0 a 100, no {porcentaje}")
+    fijo xs = ordenar(_numeros(datos))
+    fijo lugar = p / 100.0 * float(len(xs) - 1)
+    fijo abajo = math.floor(lugar)
+    fijo arriba = math.ceil(lugar)
+    dar xs[abajo] + (xs[arriba] - xs[abajo]) * (lugar - float(abajo))
+}
+
+# Los tres valores que parten los datos en cuatro grupos iguales.
+accion cuartiles(datos: [any]) -> [float] => map([25, 50, 75], \p => percentil(datos, p))
+
+# De -1 a 1: cerca de 1 suben juntos, cerca de -1 uno sube cuando el otro baja.
+accion correlacion(xs: [any], ys: [any]) -> float {
+    fijo [sxy, sxx, syy] = _productos(xs, ys)
+    si sxx == 0.0 || syy == 0.0 => fallar("No hay correlación con datos que no cambian")
+    dar sxy / math.sqrt(sxx * syy)
+}
+
+# La recta y = pendiente * x + inicio que mejor sigue a los datos.
+accion recta_tendencia(xs: [any], ys: [any]) -> map {
+    fijo [sxy, sxx, _syy] = _productos(xs, ys)
+    si sxx == 0.0 => fallar("Todos los valores de x son iguales")
+    fijo pendiente = sxy / sxx
+    dar { pendiente: pendiente, inicio: media(ys) - pendiente * media(xs) }
+}
+
+accion _productos(xs: [any], ys: [any]) -> [float] {
+    si len(xs) != len(ys) => fallar("Las listas tienen {len(xs)} y {len(ys)} datos")
+    fijo mx = media(_numeros(xs, 2))
+    fijo my = media(ys)
+    fijo sxy = []
+    fijo sxx = []
+    fijo syy = []
+    bucle i, x en xs {
+        fijo dx = float(x) - mx
+        fijo dy = float(ys[i]) - my
+        push(sxy, dx * dy)
+        push(sxx, dx * dx)
+        push(syy, dy * dy)
+    }
+    dar [suma_exacta(sxy), suma_exacta(sxx), suma_exacta(syy)]
+}
+
+# Lo más usado, de una vez.
+accion resumen_datos(datos: [any]) -> map {
+    fijo xs = ordenar(_numeros(datos))
+    dar {
+        cantidad: len(xs),
+        minimo: xs[0],
+        maximo: xs[len(xs) - 1],
+        media: media(xs),
+        mediana: mediana(xs),
+        desviacion: si len(xs) > 1 { desviacion(xs) } sino { 0.0 }
+    }
+}
+
+# Suma sin acumular el error de redondeo (Neumaier): 0.1 sumado diez veces da 1.
+accion suma_exacta(datos: [any]) -> float {
+    dato total = 0.0
+    dato perdido = 0.0
+    bucle dato_actual en datos {
+        fijo x = float(dato_actual)
+        fijo nuevo = total + x
+        perdido += si math.abs(total) >= math.abs(x) { (total - nuevo) + x } sino { (x - nuevo) + total }
+        total = nuevo
+    }
+    dar total + perdido
+}

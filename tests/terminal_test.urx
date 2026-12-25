@@ -1,0 +1,134 @@
+# std/argumentos, std/cli_ui, std/config, std/cron y std/limite.
+usar "std/test"
+usar "std/argumentos"
+usar "std/cli_ui"
+usar "std/config"
+usar "std/cron"
+usar "std/limite"
+usar "std/cache"
+usar "std/interop"
+
+# ---------- Argumentos ----------
+fijo pedido = argumentos("copiar", "Copia una carpeta.")
+    .posicional("origen", "Carpeta que se copia")
+    .posicional("destino", "Dónde queda", defecto: ".")
+    .opcion("veces", "Cuántas copias", corta: "n", defecto: 1)
+    .opcion("excluir", "Se puede repetir", tipo: "lista")
+    .opcion("tasa", tipo: "float")
+    .bandera("solo-lectura", "No escribe nada", corta: "s")
+    .bandera("forzar", "Reemplaza", corta: "f")
+fijo probar = \linea => pedido.analizar(filter(split(linea, " "), \x => x != ""))
+fijo leido = probar("a b --veces 2 -f --excluir=*.tmp --excluir x")
+test_igual("argumentos: largos", leido.valores, { origen: "a", destino: "b", veces: 2, excluir: ["*.tmp", "x"], tasa: nulo, solo_lectura: falso, forzar: verdadero })
+fijo corto = probar("a -sfn5 --tasa -0.5").valores
+test_igual("argumentos: cortos juntos", [corto.solo_lectura, corto.forzar, corto.veces, corto.tasa, corto.destino], [verdadero, verdadero, 5, -0.5, "."])
+test_igual("argumentos: después de --", [probar("a -- -raro").valores.destino, probar("-5").valores.origen], ["-raro", "-5"])
+bucle linea, error en {
+    "": "Falta <origen>", "a b c": "Sobra 'c'", "a --vezes 3": "¿Quisiste decir --veces?", "a --ver": "No existe la opción --ver",
+    "a -n": "Falta el valor de -n", "a -n x": "-n debe ser un número entero, no 'x'", "a --forzar=1": "no lleva ningún valor", "a -z": "No existe la opción -z"
+} {
+    test_igual("argumentos: '{linea}'", [probar(linea).ok, contains(probar(linea).error, error)], [falso, verdadero])
+}
+test_contiene("argumentos: ayuda", pedido.ayuda(), "Uso: copiar [opciones] <origen> [destino]")
+test_contiene("argumentos: ayuda de una opción", pedido.ayuda(), "-n, --veces <número>   Cuántas copias (por defecto: 1)")
+fijo varios = argumentos("ver").posicional("archivos", tipo: "lista")
+test_igual("argumentos: el resto en una lista", [varios.analizar(["a", "b"]).valores.archivos, varios.uso()], [["a", "b"], "Uso: ver [archivos...]"])
+
+# ---------- Terminal ----------
+test_igual("cli_tabla", cli_tabla(["Producto", "Precio"], [["Pan", 1200], { Producto: "Té", Precio: 990 }]), """
+    +----------+--------+
+    | Producto | Precio |
+    +----------+--------+
+    | Pan      |   1200 |
+    | Té       |    990 |
+    +----------+--------+
+    """)
+test_igual("cli_barra no se pasa", cli_barra("x", 15, 10, 4), "x [####] 100%")
+test_contiene("cli_caja crece", cli_caja("t", "uno\ndos"), "| dos                                      |")
+
+# ---------- Configuración ----------
+fijo toml = toml_leer('''
+# comentario
+titulo = "Mi \"app\" \u00f1"  # fin
+puerto = 8_080
+hex = 0xFF
+tasa = 5e+2
+activo = true
+fecha = 2026-12-25 10:00:00
+ruta = 'C:\datos'
+largo = """
+uno \
+   dos
+tres"""
+lista = [ 1, 2, # x
+  3, ]
+a.b."c d" = 1
+punto = { x = 1, y.z = [2] }
+[base]
+ruta = "x"
+[[productos]]
+nombre = "Pan"
+[productos.detalle]
+peso = 1
+[[productos]]
+nombre = "Té"
+''')
+test_igual("toml: valores", [toml.titulo, toml.puerto, toml.hex, toml.tasa, toml.activo, toml.fecha, toml.ruta, toml.largo], ["Mi \"app\" ñ", 8080, 255, 500.0, verdadero, "2026-12-25 10:00:00", "C:\\datos", "uno dos\ntres"])
+test_igual("toml: listas y tablas", [toml.lista, toml.a, toml.punto, toml.base.ruta, toml.productos], [[1, 2, 3], { b: { "c d": 1 } }, { x: 1, y: { z: [2] } }, "x", [{ nombre: "Pan", detalle: { peso: 1 } }, { nombre: "Té" }]])
+bucle malo, error en { "a =": "línea 1: falta un valor", "a = 1\na = 2": "línea 2: 'a' está repetido", "a = hola": "¿Faltan comillas?", "[t]\n[t]": "línea 2", "a = \"x": "falta cerrar" } {
+    test_falla("toml: {json.stringify(malo)}", \() => toml_leer(malo), error)
+}
+test_igual("ini", ini_leer("suelto = 1\n; c\n[uno]\na: b=c\nurl = \"http://x:1\"\n"), { suelto: "1", uno: { a: "b=c", url: "http://x:1" } })
+test_igual("env", env_leer("export A=1 # nota\nB=\"dos # tres\"\nD=a=b\n"), { A: "1", B: "dos # tres", D: "a=b" })
+fs.write("tests/.config_test.toml", "[base]\nruta = \"x\"\n")
+test_igual("config_abrir completa lo que falta", config_abrir("tests/.config_test.toml", { puerto: 1, base: { ruta: "y", otra: 5 } }), { puerto: 1, base: { ruta: "x", otra: 5 } })
+fs.remove("tests/.config_test.toml")
+test_igual("config_abrir sin archivo", config_abrir("tests/.no_existe.toml", { a: 1 }), { a: 1 })
+
+# ---------- Agenda ----------
+fijo desde = time.parse("2026-12-25 10:07:30")
+bucle horario, esperado en {
+    "cada minuto": "25 10:08", "cada 15 minutos": "25 10:15", "cada 2 horas": "25 12:00", "cada hora": "25 11:00", "cada hora a los 7": "25 11:07",
+    "08:30": "26 08:30", "todos los días a las 18:00": "25 18:00", "lunes 09:00": "28 09:00", "lunes a viernes 18:00": "25 18:00",
+    "sábado y domingo 10:00": "26 10:00", "viernes a lunes 01:00": "26 01:00", "día 1 08:00": "01 08:00", "último día 23:00": "31 23:00"
+} {
+    test_igual("cron: {horario}", time.format(cron_proxima(horario, desde), "DD HH:mm"), esperado)
+}
+test_igual("cron: fin de mes", map(cron_proximas("día 31 12:00", 3, desde), \m => time.format(m, "DD/MM")), ["31/12", "31/01", "28/02"])
+bucle malo en ["", "hoy", "cada 0 minutos", "25:00", "lunesx 10:00", "día 40 10:00", "cada rato"] {
+    test_igual("cron: '{malo}' se rechaza", intentar(\() => cron_proxima(malo, desde)).ok, falso)
+}
+dato hechas = []
+fijo agenda = Agenda {}
+agenda.agregar("10:30", \ { push(hechas, "a") }, desde)
+agenda.agregar("cada 10 minutos", \ { push(hechas, "b") }, desde)
+test_igual("agenda: espera hasta lo próximo", [agenda.avanzar(desde), agenda.avanzar(desde + 150000), hechas], [150000, 600000, ["b"]])
+agenda.avanzar(desde + 7200000)
+test_igual("agenda: lo atrasado se hace una vez", hechas, ["b", "a", "b"])
+
+# ---------- Límites ----------
+fijo l = limite(2, 1000)
+test_igual("limite: permite y corta", map([0, 100, 200, 1050, 1060], \t => l.permitir("ana", t)), [verdadero, verdadero, falso, verdadero, falso])
+test_igual("limite: espera", [l.espera("ana", 1060), l.espera("leo", 0), l.restantes("ana", 5000)], [40, 0, 2])
+l.olvidar("ana")
+l.anotar("ana", 5000)
+test_igual("limite: olvidar", l.restantes("ana", 5000), 1)
+bucle i en 0..1500 { l.anotar("x{i}", 10000 + i * 10) }
+test_igual("limite: no guarda lo vencido para siempre", len(l._usos) < 1200, verdadero)
+test_igual("limite: texto", map([1, 59000, 61000, 3600000, 7200001], limite_texto), ["1 segundo", "59 segundos", "2 minutos", "1 hora", "3 horas"])
+test_igual("limite: respuesta", [limite_respuesta(1500).status, limite_respuesta(1500).headers["Retry-After"]], [429, "2"])
+
+# ---------- Caché ----------
+fijo guardado = cache_nuevo()
+dato calculos = 0
+fijo calcular = \ { calculos += 1
+    dar calculos }
+test_igual("cache_recordar calcula una vez", [cache_recordar(guardado, "a", 60000, calcular), cache_recordar(guardado, "a", 60000, calcular)], [1, 1])
+cache_poner(guardado, "b", 1, -1)
+test_igual("lo vencido no vuelve", [cache_obtener(guardado, "b", "no"), len(cache_limpiar(guardado))], ["no", 1])
+
+# ---------- Otros programas ----------
+test_igual("shell_run", shell_run("echo hola"), "hola")
+test_igual("shell_run sin salida da el error", len(shell_run("programa_que_no_existe_urx")) > 0, verdadero)
+
+test_resumen()

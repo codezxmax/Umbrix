@@ -1,0 +1,291 @@
+###
+  std/formulario.urx — Revisa lo que envió una persona y da los datos ya convertidos
+
+    usar "std/formulario"
+    fijo inscripcion = formulario({
+        nombre: campo_texto(2, 60),
+        edad: campo_entero(18, 120),
+        correo: campo_correo(),
+        nacimiento: campo_fecha().opcional(),
+        plan: campo_opcion(["básico", "pro"]),
+        clave: campo_clave(8),
+        repetir: campo_clave()
+    }).regla("repetir", \d => d.clave == d.repetir, "Las claves no coinciden")
+
+    accion inscribir(req) {
+        fijo r = inscripcion.revisar(web.form(req.body))      # o json.parse(req.body)
+        si !r.ok => dar mostrar_formulario(r.valores, r.errores)
+        guardar(r.datos.nombre, r.datos.edad)                 # edad ya es un int
+    }
+
+  El resultado tiene:
+    ok        si todo está bien
+    datos     los valores convertidos; solo los campos pedidos, nunca los que alguien agregue
+    errores   un mensaje por campo con problemas: { edad: "Debe ser 18 o más" }
+    valores   lo que se escribió, para volver a mostrarlo. Escápalo con web.escape(), y no
+              incluye las claves
+###
+
+usar "std/decimal"
+usar "std/validate"
+
+estructura Campo {
+    # Convierte lo recibido, o falla con el mensaje para la persona.
+    convertir: any
+    falta: text = "Es obligatorio"
+    exigido: bool = verdadero
+    defecto: any = nulo
+    secreto: bool = falso
+    _reglas: [any] = []
+
+    # Puede quedar vacío, y entonces vale 'defecto'.
+    accion opcional(self, defecto: any = nulo) -> Campo {
+        self.exigido = falso
+        self.defecto = defecto
+        dar self
+    }
+
+    # Una condición propia: campo_entero().regla(\n => n % 2 == 0, "Debe ser par")
+    accion regla(self, condicion: any, mensaje: text) -> Campo {
+        push(self._reglas, { condicion, mensaje })
+        dar self
+    }
+
+    # No puede quedar vacío, y este es el mensaje si pasa.
+    accion obligatorio(self, mensaje: text = "Es obligatorio") -> Campo {
+        self.exigido = verdadero
+        self.falta = mensaje
+        dar self
+    }
+
+    # El valor convertido. Falla con el mensaje si no sirve.
+    accion leer(self, recibido: any) {
+        fijo vacio = recibido == nulo || (type_of(recibido) == "text" && trim(recibido) == "")
+        si vacio && !self.exigido => dar self.defecto
+        si vacio => fallar(self.falta)
+        fijo convertir = self.convertir
+        fijo valor = convertir(recibido)
+        bucle r en self._reglas {
+            fijo condicion = r.condicion
+            si !condicion(valor) => fallar(r.mensaje)
+        }
+        dar valor
+    }
+}
+
+accion _texto(recibido: any) -> text => segun type_of(recibido) {
+    "text" => recibido
+    "int" | "float" => text(recibido)
+    _ => fallar("Debe ser un texto")
+}
+
+# ---------- Tipos de campo ----------
+
+# Sin los espacios de los extremos.
+accion campo_texto(minimo: int = 0, maximo: int = 10000) -> Campo => Campo {
+    convertir: \x => _medir(trim(_texto(x)), minimo, maximo)
+}
+
+accion _medir(s: text, minimo: int, maximo: int) -> text {
+    si len(s) < minimo => fallar("Debe tener al menos {_letras(minimo)}")
+    si len(s) > maximo => fallar("Debe tener como máximo {_letras(maximo)}")
+    dar s
+}
+
+accion _letras(n: int) -> text => si n == 1 { "1 letra" } sino { "{n} letras" }
+
+# Como un texto, pero respeta los espacios y nunca vuelve en 'valores'.
+accion campo_clave(minimo: int = 0, maximo: int = 200) -> Campo => Campo {
+    convertir: \x => _medir(_texto(x), minimo, maximo),
+    secreto: verdadero
+}
+
+# Un int. Acepta los miles con punto: 1.500
+accion campo_entero(minimo: int? = nulo, maximo: int? = nulo) -> Campo => Campo {
+    convertir: \x => _entre(_entero(x), minimo, maximo)
+}
+
+# Nadie escribe un número tan largo, y calcular con él puede tardar mucho.
+fijo _CIFRAS_MAXIMAS = 100
+
+accion _no_muy_largo(x: any) {
+    si type_of(x) == "text" && len(x) > _CIFRAS_MAXIMAS => fallar("Es un número demasiado largo")
+}
+
+accion _entero(x: any) -> int {
+    si type_of(x) == "int" => dar x
+    _no_muy_largo(x)
+    # Sin decimales de por medio, 1.500 solo puede ser mil quinientos.
+    fijo con_miles = si type_of(x) == "text" { decimal_leer(x) ?? nulo } sino { nulo }
+    fijo valor = con_miles ?? _exacto(x, "Debe ser un número entero")
+    si valor != valor.entera() => fallar("Debe ser un número entero, sin decimales")
+    dar valor.a_int() ?? fallar("El número es demasiado grande")
+}
+
+# Un float. Para dinero usa campo_decimal().
+accion campo_numero(minimo: any = nulo, maximo: any = nulo) -> Campo => Campo {
+    convertir: \x => _entre(_exacto(x, "Debe ser un número").a_float(), minimo, maximo)
+}
+
+# Un Decimal de std/decimal, exacto. Entiende 1234.50 y también 1.234,50.
+accion campo_decimal(minimo: any = nulo, maximo: any = nulo, decimales: int = 2) -> Campo => Campo {
+    convertir: \x => _entre(_con_decimales(_exacto(x, "Debe ser un número"), decimales), minimo, maximo)
+}
+
+accion _con_decimales(d: Decimal, decimales: int) -> Decimal {
+    si d.sin_ceros().escala > decimales => fallar(si decimales == 0 { "No puede llevar decimales" } sino { "Puede llevar hasta {decimales} decimales" })
+    dar d.redondear(decimales)
+}
+
+accion _exacto(x: any, mensaje: text) -> Decimal {
+    si !contains(["int", "float", "text"], type_of(x)) => fallar(mensaje)
+    _no_muy_largo(x)
+    fijo s = trim(text(x))
+    # Un campo numérico de la página envía 1234.5. Escrito a mano puede ser 1.234,5 o 1.234.567.
+    si contains(s, ",") || len(split(s, ".")) > 2 => dar decimal_leer(s) ?? fallar(mensaje)
+    dar decimal(s) ?? fallar(mensaje)
+}
+
+accion _entre(valor: any, minimo: any, maximo: any) {
+    si minimo != nulo && valor < minimo => fallar("Debe ser {minimo} o más")
+    si maximo != nulo && valor > maximo => fallar("Debe ser {maximo} o menos")
+    dar valor
+}
+
+# Da el correo sin espacios alrededor y con el dominio en minúsculas.
+accion campo_correo() -> Campo => Campo {
+    convertir: \x => _correo(trim(_texto(x)))
+}
+
+accion _correo(s: text) -> text {
+    si !es_email(s) => fallar("No es un correo válido, como nombre@ejemplo.com")
+    fijo [nombre, dominio] = split(s, "@")
+    dar nombre + "@" + lower(dominio)
+}
+
+accion campo_url() -> Campo => Campo {
+    convertir: \x => si es_url(trim(_texto(x))) { trim(x) } sino { fallar("No es una dirección válida, como https://ejemplo.com") }
+}
+
+# Da la fecha como AAAA-MM-DD, el formato de std/datetime. Los límites se escriben igual, o
+# "hoy": campo_fecha("1900-01-01", "hoy") para un nacimiento.
+accion campo_fecha(desde: text? = nulo, hasta: text? = nulo) -> Campo => Campo {
+    convertir: \x => _fecha(trim(_texto(x)), desde, hasta)
+}
+
+accion _fecha(s: text, desde: text?, hasta: text?) -> text {
+    fijo corta = \f => time.format(time.parse(f), "YYYY-MM-DD")
+    fijo fecha = corta(s) ?? fallar("No es una fecha válida, como 25/12/2026")
+    fijo hoy = time.format(time.now(), "YYYY-MM-DD")
+    fijo primera = si desde == "hoy" { hoy } sino { desde }
+    fijo ultima = si hasta == "hoy" { hoy } sino { hasta }
+    fijo mostrar = \f => time.format(time.parse(f), "DD/MM/YYYY")
+    si primera != nulo && fecha < primera => fallar("Debe ser desde el {mostrar(primera)}")
+    si ultima != nulo && fecha > ultima => fallar("Debe ser hasta el {mostrar(ultima)}")
+    dar fecha
+}
+
+# Una de varias. Recibe una lista, o un conjunto de 'opciones': campo_opcion(Estado) da un
+# valor Estado listo para usar con segun.
+accion campo_opcion(validas: any) -> Campo => Campo {
+    convertir: \x => _elegir(x, validas),
+    falta: "Elige una opción"
+}
+
+accion _elegir(x: any, validas: any) {
+    si type_of(validas) == "map" {
+        si type_of(x) == "text" && contains(validas, x) => dar validas[x]
+        fallar("Elige una de estas: {join(claves(validas), ", ")}")
+    }
+    # Lo que llega de una página siempre es texto, aunque la lista sea de números.
+    bucle v en validas {
+        si v == x || text(v) == text(x) => dar v
+    }
+    dar fallar("Elige una de estas: {join(validas, ", ")}")
+}
+
+# Una casilla: una página no envía nada si está sin marcar, y entonces es falso.
+accion campo_si_no() -> Campo => Campo {
+    convertir: \x => segun lower(trim(text(x))) {
+        "true" | "on" | "1" | "si" | "sí" | "verdadero" => verdadero
+        "false" | "off" | "0" | "no" | "falso" => falso
+        _ => fallar("Debe ser sí o no")
+    },
+    exigido: falso,
+    defecto: falso
+}
+
+# Una casilla que hay que marcar, como la de aceptar las condiciones.
+accion campo_aceptar(mensaje: text = "Debes aceptar para continuar") -> Campo =>
+    campo_si_no().regla(\marcada => marcada, mensaje).obligatorio(mensaje)
+
+# Una lista en la que cada elemento cumple con el campo dado. Llega en JSON; de una página
+# también sirve un texto separado por comas.
+accion campo_lista(elemento: Campo, minimo: int = 0, maximo: int = 1000) -> Campo => Campo {
+    convertir: \x => _lista(x, elemento, minimo, maximo)
+}
+
+accion _lista(x: any, elemento: Campo, minimo: int, maximo: int) -> [any] {
+    fijo partes = segun type_of(x) {
+        "list" => x
+        "text" => split(x, ",")
+        _ => fallar("Debe ser una lista")
+    }
+    si len(partes) < minimo => fallar("Elige al menos {minimo}")
+    si len(partes) > maximo => fallar("Elige como máximo {maximo}")
+    fijo leidos = []
+    bucle i, parte en partes {
+        fijo intento = intentar(\() => elemento.leer(parte))
+        si !intento.ok => fallar("Elemento {i + 1}: {intento.error}")
+        push(leidos, intento.valor)
+    }
+    dar leidos
+}
+
+# Un formulario dentro de otro, como la dirección de una persona en un JSON.
+accion campo_grupo(otro: Formulario) -> Campo => Campo {
+    convertir: \x => _grupo(x, otro)
+}
+
+accion _grupo(x: any, otro: Formulario) -> map {
+    si type_of(x) != "map" => fallar("Debe ser un grupo de datos")
+    fijo r = otro.revisar(x)
+    si !r.ok => fallar(join(map(claves(r.errores), \c => "{c}: {r.errores[c]}"), "; "))
+    dar r.datos
+}
+
+# ---------- El formulario ----------
+
+estructura Formulario {
+    campos: map
+    _reglas: [any] = []
+
+    # Una condición sobre varios campos. El mensaje aparece en el campo indicado, y solo se
+    # comprueba cuando cada campo por separado está bien.
+    accion regla(self, campo: text, condicion: any, mensaje: text) -> Formulario {
+        push(self._reglas, { campo, condicion, mensaje })
+        dar self
+    }
+
+    accion revisar(self, recibido: any) -> map {
+        fijo entrada = si type_of(recibido) == "map" { recibido } sino { {} }
+        fijo datos = {}
+        fijo errores = {}
+        fijo escritos = {}
+        bucle nombre, campo en self.campos {
+            fijo valor = entrada[nombre] ?? nulo
+            si !campo.secreto { escritos[nombre] = valor ?? "" }
+            fijo intento = intentar(\() => campo.leer(valor))
+            si intento.ok { datos[nombre] = intento.valor } sino { errores[nombre] = intento.error }
+        }
+        si len(errores) == 0 {
+            bucle r en self._reglas {
+                fijo condicion = r.condicion
+                si !contains(errores, r.campo) && !condicion(datos) { errores[r.campo] = r.mensaje }
+            }
+        }
+        dar { ok: len(errores) == 0, datos: datos, errores: errores, valores: escritos }
+    }
+}
+
+accion formulario(campos: map) -> Formulario => Formulario { campos: campos }

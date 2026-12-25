@@ -1,0 +1,525 @@
+###
+  Léxico: separa el código en fichas, que son sus palabras, signos, números y textos.
+###
+
+usar "avisos"
+
+opciones ClaseFicha {
+    Entero(valor: int),
+    Decimal(valor: float),
+    Texto(valor: text),
+    # "Hola {nombre}"
+    Plantilla(piezas: [Pieza]),
+    Nombre(valor: text),
+    # Una palabra del lenguaje, siempre en español, o un signo como '=>'.
+    Signo(valor: text),
+    Fin
+}
+
+estructura Ficha { clase: ClaseFicha, lugar: Lugar }
+
+# Las partes de un texto con interpolaciones.
+opciones Pieza {
+    Literal(texto: text),
+    # El código entre llaves y dónde empieza, que se desconoce si está escrito con '\"': sus
+    # columnas no son las del archivo. El formato es lo que sigue a los dos puntos.
+    Codigo(codigo: text, lugar: Lugar?, formato: text?)
+}
+
+# Cada palabra del lenguaje en todas sus formas.
+fijo _PALABRAS = {
+    def: "fijo", fijo: "fijo", var: "dato", dato: "dato",
+    act: "accion", accion: "accion", "acción": "accion",
+    give: "dar", dar: "dar", say: "decir", decir: "decir",
+    when: "si", si: "si", else: "sino", sino: "sino",
+    loop: "bucle", bucle: "bucle", in: "en", en: "en", while: "mientras", mientras: "mientras",
+    stop: "parar", parar: "parar", skip: "seguir", seguir: "seguir",
+    true: "verdadero", verdadero: "verdadero", false: "falso", falso: "falso",
+    null: "nulo", nulo: "nulo", or: "si_falla", si_falla: "si_falla",
+    shape: "estructura", estructura: "estructura",
+    match: "segun", segun: "segun", "según": "segun",
+    bridge: "puente", puente: "puente", use: "usar", usar: "usar",
+    spawn: "paralelo", paralelo: "paralelo", "_": "_"
+}
+
+accion es_palabra(nombre: text) -> bool => contains(_PALABRAS, nombre)
+
+fijo _SIGNOS_DE_TRES = ["...", "..="]
+fijo _SIGNOS_DE_DOS = ["->", "=>", "==", "!=", "<=", ">=", "&&", "||", "|>", "??", "?.", ".."]
+fijo _ASIGNACIONES = ["+=", "-=", "*=", "/=", "%="]
+fijo _SIGNOS_DE_UNO = "+-*/%=!<>|?.\\()\{\}[],:;"
+
+fijo _DIGITOS = "0123456789"
+fijo _HEXADECIMALES = "0123456789abcdef"
+fijo _LETRAS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+fijo _ESCAPES = { n: "\n", r: "\r", t: "\t", "0": "\0", "\\": "\\", "\"": "\"", "\{": "\{", "\}": "\}" }
+
+# Al terminar el código no hay letra, sino un texto vacío, y ese está dentro de cualquiera.
+accion _es_una_de(letras: text, letra: text) -> bool => letra != "" && contains(letras, letra)
+
+accion _es_digito(letra: text) -> bool => _es_una_de(_DIGITOS, letra)
+
+accion empieza_nombre(letra: text) -> bool =>
+    _es_una_de(_LETRAS, letra) || (letra > "~" && _es_letra_de_otro_alfabeto(letra))
+
+accion _sigue_nombre(letra: text) -> bool => empieza_nombre(letra) || _es_digito(letra)
+
+accion _es_letra_de_otro_alfabeto(letra: text) -> bool => segun codigo(letra) {
+    # Las que no tienen mayúsculas: ª, º, hebreo, árabe, devanagari y tailandés.
+    0xAA | 0xBA | 0x5D0..0x5EB | 0x620..0x64B | 0x904..0x93A | 0xE01..0xE31 => verdadero
+    # Kana, chino y coreano.
+    0x3041..0x3097 | 0x30A1..0x30FB | 0x3400..0x4DC0 | 0x4E00..0xA000 | 0xAC00..0xD7A4 => verdadero
+    _ => upper(letra) != lower(letra)
+}
+
+# Así son los nombres de los tipos: 'Punto', o '_Punto' si es privado de su archivo.
+accion empieza_en_mayuscula(nombre: text) -> bool {
+    si starts_with(nombre, "_") { dar empieza_en_mayuscula(cortar(nombre, 1)) }
+    dar nombre != "" && lower(nombre[0]) != nombre[0]
+}
+
+estructura _Lector {
+    # Una lista de letras: así cualquiera se alcanza igual de rápido.
+    letras: [text],
+    linea: int = 1,
+    columna: int = 1,
+    archivo: int = 0,
+    # Letras del archivo que van antes de este código.
+    antes: int = 0,
+    pos: int = 0
+
+    accion ver(self, lejos: int = 0) -> text {
+        fijo i = self.pos + lejos
+        dar si i < len(self.letras) { self.letras[i] } sino { "" }
+    }
+
+    accion termino(self) -> bool => self.pos >= len(self.letras)
+
+    accion avanzar(self) -> text {
+        fijo letra = self.letras[self.pos]
+        self.pos += 1
+        si letra == "\n" {
+            self.linea += 1
+            self.columna = 1
+        } sino {
+            self.columna += 1
+        }
+        dar letra
+    }
+
+    accion saltar(self, cuantas: int) {
+        bucle cuantas { self.avanzar() }
+    }
+
+    # Si lo que viene es 'texto', que mide 'largo'.
+    accion sigue(self, texto: text) -> bool =>
+        self.ver() == texto[0] && join(cortar(self.letras, self.pos, self.pos + len(texto)), "") == texto
+
+    # Un lugar vacío, justo antes de la letra que viene.
+    accion aqui(self) -> Lugar {
+        fijo desde = self.antes + self.pos
+        dar Lugar {
+            desde: desde, hasta: desde, linea: self.linea, columna: self.columna, archivo: self.archivo
+        }
+    }
+
+    accion error(self, mensaje: text, lugar: Lugar, ayuda: text? = nulo) =>
+        lanzar(Aviso { clase: "Error léxico", mensaje: mensaje, lugar: lugar, ayuda: ayuda })
+
+    # Lo mismo, pero señala todo lo leído a partir de 'inicio'.
+    accion error_desde(self, inicio: Lugar, mensaje: text, ayuda: text? = nulo) =>
+        self.error(mensaje, inicio + self.aqui(), ayuda)
+
+    accion saltar_blancos(self) {
+        bucle mientras !self.termino() {
+            si trim(self.ver()) == "" {
+                self.avanzar()
+            } sino si self.ver() != "#" {
+                parar
+            } sino si self.sigue("###") {
+                self.saltar_comentario()
+            } sino {
+                bucle mientras !self.termino() && self.ver() != "\n" { self.avanzar() }
+            }
+        }
+    }
+
+    accion saltar_comentario(self) {
+        fijo inicio = self.aqui()
+        self.saltar(3)
+        bucle mientras !self.termino() && !self.sigue("###") { self.avanzar() }
+        si self.termino() { self.error_desde(inicio, "Comentario de bloque '###' sin cerrar") }
+        self.saltar(3)
+    }
+
+    accion ficha(self) -> Ficha {
+        fijo inicio = self.aqui()
+        fijo letra = self.ver()
+        fijo clase = si empieza_nombre(letra) {
+            self.palabra()
+        } sino si _es_digito(letra) {
+            self.numero(inicio)
+        } sino si letra == "\"" || letra == "'" {
+            self.texto(inicio)
+        } sino {
+            self.signo(inicio)
+        }
+        dar Ficha { clase: clase, lugar: inicio + self.aqui() }
+    }
+
+    accion signo(self, inicio: Lugar) -> ClaseFicha {
+        fijo uno = self.ver()
+        fijo dos = uno + self.ver(1)
+        fijo tres = dos + self.ver(2)
+        # En 'a+==b' no hay ningún '+='.
+        fijo asigna = contains(_ASIGNACIONES, dos) && self.ver(2) != "="
+        dato signo = uno
+        si contains(_SIGNOS_DE_TRES, tres) {
+            signo = tres
+        } sino si asigna || contains(_SIGNOS_DE_DOS, dos) {
+            signo = dos
+        }
+        self.saltar(len(signo))
+        si signo == "&" {
+            self.error_desde(inicio, "Carácter inesperado '&'", "¿Quisiste escribir '&&'?")
+        }
+        si len(signo) == 1 && !contains(_SIGNOS_DE_UNO, signo) {
+            self.error_desde(inicio, "Carácter no reconocido '{signo}'")
+        }
+        dar ClaseFicha.Signo(signo)
+    }
+
+    accion tomar_nombre(self) -> text {
+        fijo desde = self.pos
+        bucle mientras _sigue_nombre(self.ver()) { self.pos += 1 }
+        self.columna += self.pos - desde
+        dar join(cortar(self.letras, desde, self.pos), "")
+    }
+
+    accion palabra(self) -> ClaseFicha {
+        fijo nombre = self.tomar_nombre()
+        si nombre == "_" { dar ClaseFicha.Signo("_") }
+        si !es_palabra(nombre) || self.nombra_un_campo() { dar ClaseFicha.Nombre(nombre) }
+        dar ClaseFicha.Signo(_PALABRAS[nombre])
+    }
+
+    # En '\{ en: 1 \}' la palabra 'en' es el nombre de un campo.
+    accion nombra_un_campo(self) -> bool {
+        dato lejos = 0
+        bucle mientras self.ver(lejos) == " " { lejos += 1 }
+        dar self.ver(lejos) == ":"
+    }
+
+    # ---------- Números ----------
+
+    accion numero(self, inicio: Lugar) -> ClaseFicha {
+        si self.ver() == "0" {
+            fijo marca = lower(self.ver(1))
+            fijo cifra = lower(self.ver(2))
+            si marca == "x" && _es_una_de(_HEXADECIMALES, cifra) { dar self.numero_en_base(16, "hexadecimal", inicio) }
+            si marca == "b" && _es_una_de("01", cifra) { dar self.numero_en_base(2, "binario", inicio) }
+        }
+        dato cifras = self.tomar_cifras()
+        dato con_decimales = falso
+        si self.ver() == "." && _es_digito(self.ver(1)) {
+            self.avanzar()
+            cifras += "." + self.tomar_cifras()
+            con_decimales = verdadero
+        }
+        fijo con_signo = self.ver(1) == "+" || self.ver(1) == "-"
+        si lower(self.ver()) == "e" && _es_digito(self.ver(si con_signo { 2 } sino { 1 })) {
+            self.avanzar()
+            cifras += "e"
+            si con_signo { cifras += self.avanzar() }
+            bucle mientras _es_digito(self.ver()) { cifras += self.avanzar() }
+            con_decimales = verdadero
+        }
+        si empieza_nombre(self.ver()) {
+            cifras += self.tomar_nombre()
+            self.error_desde(inicio, "Número inválido '{cifras}'", "Un nombre no puede empezar con un número")
+        }
+        si con_decimales { dar ClaseFicha.Decimal(float(cifras)) }
+        fijo valor = int(cifras) ?? nulo
+        si valor == nulo {
+            self.error_desde(
+                inicio, "El número {cifras} no cabe en un 'int'",
+                "Escríbelo con decimales, '{cifras}.0', o usa std/decimal"
+            )
+        }
+        dar ClaseFicha.Entero(valor)
+    }
+
+    # Las cifras seguidas, sin los '_' que las separan en '1_000'.
+    accion tomar_cifras(self) -> text {
+        dato cifras = ""
+        bucle mientras _es_digito(self.ver()) || self.ver() == "_" {
+            fijo cifra = self.avanzar()
+            si cifra != "_" { cifras += cifra }
+        }
+        dar cifras
+    }
+
+    # '0xFF' y '0b1010'
+    accion numero_en_base(self, base: int, nombre: text, inicio: Lugar) -> ClaseFicha {
+        self.saltar(2)
+        dato cifras = ""
+        bucle mientras _es_una_de(_LETRAS, self.ver()) || _es_digito(self.ver()) {
+            fijo cifra = self.avanzar()
+            si cifra != "_" { cifras += cifra }
+        }
+        fijo valor = _en_base(cifras, base) ?? nulo
+        si valor == nulo { self.error_desde(inicio, "Número {nombre} inválido '{cifras}'") }
+        dar ClaseFicha.Entero(valor)
+    }
+
+    # ---------- Textos ----------
+
+    accion texto(self, inicio: Lugar) -> ClaseFicha {
+        fijo triple = self.sigue("\"\"\"") || self.sigue("'''")
+        fijo comilla = self.ver()
+        self.saltar(si triple { 3 } sino { 1 })
+        fijo comillas = inicio + self.aqui()
+        si comilla == "\"" {
+            dar _clase_de_texto(si triple { self.varias_lineas(comillas) } sino { self.piezas(falso, comillas) })
+        }
+        si !triple {
+            self.error(
+                "Umbrix no usa comillas simples para los textos", comillas,
+                "Escribe \"texto\", o '''texto''' para varias líneas tal cual (CSS, JSON...)"
+            )
+        }
+        # Entre ''' no hay escapes ni interpolaciones.
+        fijo desde = self.pos
+        bucle mientras !self.termino() && !self.sigue("'''") { self.avanzar() }
+        si self.termino() { self.error("Texto sin cerrar", comillas) }
+        fijo crudo = join(cortar(self.letras, desde, self.pos), "")
+        self.saltar(3)
+        dar ClaseFicha.Texto(_sin_sangria(crudo))
+    }
+
+    # La sangría es del código y no del texto: se quita antes de separar las piezas. La primera
+    # lectura encuentra el final y el lugar del archivo donde empieza cada interpolación.
+    accion varias_lineas(self, comillas: Lugar) -> [Pieza] {
+        fijo desde = self.pos
+        fijo originales = filter(self.piezas(verdadero, comillas), _es_codigo)
+        fijo crudo = join(cortar(self.letras, desde, self.pos - 3), "")
+        fijo limpio = _Lector { letras: split(_sin_sangria(crudo) + "\"\"\"", "") }
+        fijo piezas = []
+        dato vistas = 0
+        bucle pieza en limpio.piezas(verdadero, comillas) {
+            segun pieza {
+                Pieza.Literal => push(piezas, pieza)
+                Pieza.Codigo(codigo, _, formato) => {
+                    fijo original = originales[vistas]
+                    vistas += 1
+                    # Un código de varias líneas perdió su sangría y ya no coincide con el archivo.
+                    fijo lugar = si original.codigo == codigo { original.lugar } sino { nulo }
+                    push(piezas, Pieza.Codigo(codigo, lugar, formato))
+                }
+            }
+        }
+        dar piezas
+    }
+
+    # Lee hasta las comillas de cierre, separando el texto de las interpolaciones.
+    accion piezas(self, varias_lineas: bool, comillas: Lugar) -> [Pieza] {
+        fijo piezas = []
+        dato texto = ""
+        bucle mientras verdadero {
+            si varias_lineas && self.sigue("\"\"\"") {
+                self.saltar(3)
+                parar
+            }
+            si self.termino() { self.error("Texto sin cerrar", comillas) }
+            fijo letra = self.avanzar()
+            segun letra {
+                "\"" si !varias_lineas => parar
+                "\n" si !varias_lineas => self.error(
+                    "Texto sin cerrar antes del salto de línea", comillas,
+                    "Para un texto de varias líneas usa tres comillas: \"\"\"...\"\"\""
+                )
+                "\\" => texto += self.escape(comillas)
+                "\{" => {
+                    si texto != "" { push(piezas, Pieza.Literal(texto)) }
+                    texto = ""
+                    push(piezas, self.interpolacion(varias_lineas, comillas))
+                }
+                _ => texto += letra
+            }
+        }
+        si texto != "" || len(piezas) == 0 { push(piezas, Pieza.Literal(texto)) }
+        dar piezas
+    }
+
+    accion escape(self, comillas: Lugar) -> text {
+        si self.termino() { self.error("Texto sin cerrar", comillas) }
+        fijo letra = self.avanzar()
+        si !contains(_ESCAPES, letra) { self.error("Secuencia de escape desconocida '\\{letra}'", comillas) }
+        dar _ESCAPES[letra]
+    }
+
+    # Copia el código entre llaves, cuya '\{' ya se leyó. Sus textos llevan comillas normales o,
+    # como en los programas antiguos, '\"'.
+    accion interpolacion(self, varias_lineas: bool, comillas: Lugar) -> Pieza {
+        fijo inicio = self.aqui()
+        fijo copia: [text] = []
+        dato llaves = 1
+        dato corchetes = 0
+        dato dos_puntos: int? = nulo
+        bucle mientras verdadero {
+            fijo letra = self.siguiente(comillas)
+            segun letra {
+                "\n" si !varias_lineas => self.sin_cerrar(comillas)
+                "\{" => llaves += 1
+                "\}" => llaves -= 1
+                "(" | "[" => corchetes += 1
+                ")" | "]" => corchetes = math.max(corchetes - 1, 0)
+                ":" si llaves == 1 && corchetes == 0 && dos_puntos == nulo => dos_puntos = len(copia)
+                _ => {}
+            }
+            si llaves == 0 { parar }
+            si letra == "\\" && self.ver() == "\"" {
+                push(copia, self.avanzar())
+                self.copiar_texto_escapado(copia, comillas)
+            } sino si letra == "\\" && self.ver() == "\\" {
+                push(copia, self.avanzar())
+            } sino {
+                push(copia, letra)
+                si letra == "\"" { self.copiar_texto(copia, comillas) }
+            }
+        }
+        # La llave de cierre también se leyó.
+        fijo exacto = self.aqui().desde - 1 - inicio.desde == len(copia)
+        fijo fin = dos_puntos ?? len(copia)
+        dar Pieza.Codigo(
+            join(cortar(copia, 0, fin), ""),
+            si exacto { inicio } sino { nulo },
+            si fin == len(copia) { nulo } sino { trim(join(cortar(copia, fin + 1), "")) }
+        )
+    }
+
+    accion siguiente(self, comillas: Lugar) -> text {
+        si self.termino() { self.sin_cerrar(comillas) }
+        dar self.avanzar()
+    }
+
+    accion sin_cerrar(self, comillas: Lugar) => self.error(
+        "Interpolación '\{...\}' sin cerrar en cadena de texto", comillas,
+        "Si '\{' es texto literal (CSS, JSON...), escríbelo como '\\\{' y '\\\}'"
+    )
+
+    # Copia un texto tal como está, con sus propias interpolaciones, hasta sus comillas.
+    accion copiar_texto(self, copia: [text], comillas: Lugar) {
+        # Fuera de las llaves es texto; dentro de ellas, código.
+        dato llaves = 0
+        bucle mientras verdadero {
+            fijo letra = self.siguiente(comillas)
+            push(copia, letra)
+            segun letra {
+                "\n" => self.sin_cerrar(comillas)
+                "\"" si llaves == 0 => parar
+                "\"" => self.copiar_texto(copia, comillas)
+                "\\" => push(copia, self.siguiente(comillas))
+                "\{" => llaves += 1
+                "\}" => llaves = math.max(llaves - 1, 0)
+                _ => {}
+            }
+        }
+    }
+
+    # Copia un texto entre '\"', quitando el nivel de escape que tiene de más.
+    accion copiar_texto_escapado(self, copia: [text], comillas: Lugar) {
+        bucle mientras verdadero {
+            fijo letra = self.siguiente(comillas)
+            si letra == "\"" || letra == "\n" { self.sin_cerrar(comillas) }
+            si letra != "\\" {
+                push(copia, letra)
+                seguir
+            }
+            fijo escapada = self.siguiente(comillas)
+            si escapada == "\"" {
+                push(copia, "\"")
+                parar
+            }
+            push(copia, "\\")
+            si escapada != "\\" {
+                push(copia, escapada)
+                seguir
+            }
+            # '\\' es una sola barra del texto de dentro, que escapa lo que viene después.
+            fijo despues = self.siguiente(comillas)
+            push(copia, si despues == "\\" { self.siguiente(comillas) } sino { despues })
+        }
+    }
+}
+
+accion _en_base(cifras: text, base: int) -> int => reducir(split(lower(cifras), ""), 0, \total, cifra {
+    fijo valor = posicion(_HEXADECIMALES, cifra)
+    si valor < 0 || valor >= base { fallar("'{cifra}' no es una cifra") }
+    dar total * base + valor
+})
+
+accion _es_codigo(pieza: Pieza) -> bool => segun pieza {
+    Pieza.Codigo => verdadero
+    Pieza.Literal => falso
+}
+
+accion _clase_de_texto(piezas: [Pieza]) -> ClaseFicha => segun piezas {
+    [Pieza.Literal(texto)] => ClaseFicha.Texto(texto)
+    _ => ClaseFicha.Plantilla(piezas)
+}
+
+# Si el texto empieza en la línea siguiente a las comillas, quita ese salto, la línea de las
+# comillas de cierre y la sangría que comparten todas las líneas.
+accion _sin_sangria(crudo: text) -> text {
+    fijo texto = replace(crudo, "\r\n", "\n")
+    si !starts_with(texto, "\n") { dar texto }
+    fijo renglones = split(cortar(texto, 1), "\n")
+    fijo cierre_solo = trim(renglones[len(renglones) - 1]) == ""
+    fijo sangrias = renglones
+        |> filter(\renglon => trim(renglon) != "")
+        |> map(_sangria)
+    si cierre_solo { push(sangrias, _sangria(pop(renglones))) }
+    fijo comun = reducir(sangrias, sangrias[0] ?? 0, \a, b => math.min(a, b))
+    dar renglones |> map(\renglon => cortar(renglon, comun)) |> join("\n")
+}
+
+accion _sangria(renglon: text) -> int {
+    bucle i, letra en renglon {
+        si letra != " " && letra != "\t" { dar i }
+    }
+    dar len(renglon)
+}
+
+estructura Lectura { fichas: [Ficha], errores: [Aviso] }
+
+# Lee todo el código, que en su archivo empieza en 'inicio'.
+accion leer_fichas(codigo: text, inicio: Lugar) -> Lectura {
+    fijo lector = _Lector {
+        letras: split(codigo, ""), antes: inicio.desde,
+        linea: inicio.linea, columna: inicio.columna, archivo: inicio.archivo
+    }
+    fijo lectura = Lectura { fichas: [], errores: [] }
+    dato tras_punto = falso
+    bucle mientras verdadero {
+        intentar {
+            lector.saltar_blancos()
+            si lector.termino() { parar }
+            fijo desde = lector.pos
+            fijo ficha = lector.ficha()
+            # 'patron.match' o 'punto.en': después de un punto cualquier palabra es un nombre.
+            si tras_punto && empieza_nombre(lector.letras[desde]) {
+                ficha.clase = ClaseFicha.Nombre(join(cortar(lector.letras, desde, lector.pos), ""))
+            }
+            tras_punto = segun ficha.clase {
+                ClaseFicha.Signo("." | "?.") => verdadero
+                _ => falso
+            }
+            push(lectura.fichas, ficha)
+        } si_falla motivo {
+            push(lectura.errores, recoger(motivo))
+        }
+    }
+    push(lectura.fichas, Ficha { clase: ClaseFicha.Fin, lugar: lector.aqui() })
+    dar lectura
+}

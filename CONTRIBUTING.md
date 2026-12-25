@@ -29,17 +29,21 @@ cargo build --release
 | `crates/umbrix-typecheck` | Revisa los tipos y sugiere correcciones. |
 | `crates/umbrix-eval` | El intérprete y las funciones nativas. |
 | `crates/umbrix-web` | El compilador a página web, también usado por el editor en línea. |
-| `crates/umbrix-vm` | La máquina virtual (experimental). |
-| `crates/umbrix-cli` | El comando `umbrix`. Sus pruebas de extremo a extremo están en `tests/cli.rs`. |
+| `crates/umbrix-cli` | El comando `umbrix`. Sus pruebas de extremo a extremo están en `tests/`, y la ayuda para editores en `src/lsp/`. |
+| `compiler/` | Un compilador de Umbrix a JavaScript escrito en Umbrix, que se compila a sí mismo. |
 | `site/` | El sitio web. |
 | `editors/vscode-umbrix/` | La extensión de VS Code. |
 
 ## Agregar una función nativa
 
 1. Declárala en `crates/umbrix-ast/src/natives.rs`, con su firma. De ahí la toman el intérprete, el verificador de tipos y el autocompletado.
-2. Escríbela en `crates/umbrix-eval` y, si tiene sentido en un navegador, en `crates/umbrix-web/src/runtime.js`.
+2. Escríbela en `crates/umbrix-eval` y, si tiene sentido fuera del intérprete, en `crates/umbrix-web/src/` (`runtime.js` para todos, `browser.js` para la web y `node.js` para Node).
 3. Úsala en `tests/programas/lenguaje.urx`: la prueba compara el resultado del intérprete y el de la web.
 4. Actualiza el autocompletado: `UMBRIX_ACTUALIZAR=1 cargo test -p umbrix-cli vscode`.
+
+## Cambiar la sintaxis
+
+El lenguaje se lee en dos lugares: `crates/umbrix-lexer` y `-parser`, y `compiler/lexico.urx` y `sintaxis.urx`. Cambia los dos: las pruebas comparan ambos compiladores y comprueban que el de Umbrix siga compilándose a sí mismo. Actualiza también la gramática de `docs/UMBRIX_SPEC.md`.
 
 ## Antes de enviar un cambio
 

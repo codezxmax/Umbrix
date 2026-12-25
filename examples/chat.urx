@@ -1,0 +1,139 @@
+###
+  chat.urx — Un chat en vivo con WebSockets, sin instalar nada más
+
+  Ejecuta:  umbrix run examples/chat.urx
+  Abre:     http://127.0.0.1:8090 en dos pestañas y escribe en una
+
+  El servidor recuerda los últimos mensajes y avisa quién entra y quién sale.
+###
+
+usar "std/router"
+usar "std/ws"
+
+fijo PUERTO = int(os.args()[0] ?? "8090")
+fijo RECORDAR = 50
+
+fijo sala = Sala {}
+fijo historial = []
+
+accion hora() -> text => time.format(time.now(), "HH:mm")
+
+accion publicar(tipo: text, nombre: text, texto: text) {
+    fijo mensaje = { tipo, nombre, texto, hora: hora(), conectados: sala.cuantas() }
+    push(historial, mensaje)
+    si len(historial) > RECORDAR { quitar(historial, 0) }
+    sala.difundir(mensaje)
+}
+
+accion abrir(c: any) {
+    fijo nombre = cortar(trim(c.query["nombre"] ?? ""), 0, 20)
+    si nombre == "" => dar web.status(400, "Falta el nombre")
+    c.datos.nombre = nombre
+    bucle anterior en historial { ws_enviar(c, anterior) }
+    sala.entrar(c)
+    publicar("aviso", nombre, "entró")
+}
+
+accion recibir(c: any, texto: any) {
+    # Solo textos: esta página nunca envía datos binarios.
+    si type_of(texto) != "text" => dar ws_cerrar(c, "Solo se aceptan textos", 4000)
+    fijo limpio = cortar(trim(texto), 0, 500)
+    si limpio != "" { publicar("mensaje", c.datos.nombre, limpio) }
+}
+
+accion cerrar(c: any) {
+    sala.salir(c)
+    publicar("aviso", c.datos.nombre, "salió")
+}
+
+# La página pone los mensajes con textContent: lo que escribe la gente nunca se lee como HTML.
+fijo PAGINA = '''
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat</title>
+<style>
+:root { color-scheme: light dark; --panel: #f1f3f5; --suave: #5b6b7a; --marca: #1d5fd1; }
+@media (prefers-color-scheme: dark) { :root { --panel: #1b2430; --suave: #9aabbb; --marca: #7fb0ff; } }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 640px; height: 100dvh; display: flex; flex-direction: column; gap: 12px; padding: 16px; font: 16px/1.45 system-ui, sans-serif; }
+header { display: flex; justify-content: space-between; align-items: baseline; }
+h1 { font-size: 1.2rem; margin: 0; }
+#estado { color: var(--suave); font-size: .9rem; }
+#mensajes { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.mensaje { background: var(--panel); border-radius: 12px; padding: 8px 12px; align-self: flex-start; max-width: 85%; overflow-wrap: anywhere; }
+.mensaje b { margin-right: 8px; } time, .aviso { color: var(--suave); font-size: .85rem; } .aviso { align-self: center; }
+.mio { align-self: flex-end; box-shadow: inset 0 0 0 1px var(--marca); }
+form { display: flex; gap: 8px; }
+input { flex: 1; min-width: 0; font: inherit; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--suave); }
+button { font: inherit; font-weight: 600; padding: 10px 16px; border: 0; border-radius: 10px; background: var(--marca); color: Canvas; cursor: pointer; }
+</style>
+</head>
+<body>
+<header><h1>Chat</h1><span id="estado" role="status">Escribe tu nombre para entrar</span></header>
+<div id="mensajes" aria-live="polite"></div>
+<form><input id="texto" maxlength="20" placeholder="Tu nombre" aria-label="Tu nombre" autocomplete="off" autofocus required><button>Entrar</button></form>
+<script>
+const ver = (id) => document.getElementById(id);
+const mensajes = ver("mensajes"), texto = ver("texto"), boton = document.querySelector("button");
+let nombre = "", conexion = null, espera = 500;
+
+function mostrar(m) {
+  const linea = document.createElement("div");
+  if (m.tipo === "aviso") {
+    linea.className = "aviso";
+    linea.textContent = `${m.nombre} ${m.texto} · ${m.hora}`;
+  } else {
+    linea.className = m.nombre === nombre ? "mensaje mio" : "mensaje";
+    const quien = document.createElement("b"), hora = document.createElement("time"), dicho = document.createElement("div");
+    quien.textContent = m.nombre;
+    hora.textContent = m.hora;
+    dicho.textContent = m.texto;
+    linea.append(quien, hora, dicho);
+  }
+  mensajes.append(linea);
+  mensajes.scrollTop = mensajes.scrollHeight;
+}
+
+function conectar() {
+  conexion = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/chat?nombre=${encodeURIComponent(nombre)}`);
+  conexion.onopen = () => { espera = 500; mensajes.textContent = ""; };
+  conexion.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    ver("estado").textContent = `${m.conectados} en línea`;
+    mostrar(m);
+  };
+  conexion.onclose = () => {
+    ver("estado").textContent = "Sin conexión. Reintentando…";
+    setTimeout(conectar, espera = Math.min(espera * 2, 10000));
+  };
+}
+
+document.querySelector("form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!nombre) {
+    nombre = texto.value.trim();
+    if (!nombre) return;
+    texto.placeholder = "Escribe un mensaje";
+    texto.setAttribute("aria-label", "Mensaje");
+    texto.maxLength = 500;
+    boton.textContent = "Enviar";
+    conectar();
+  } else if (conexion.readyState === WebSocket.OPEN) {
+    conexion.send(texto.value);
+  } else {
+    return;
+  }
+  texto.value = "";
+});
+</script>
+</body>
+</html>
+'''
+
+fijo rutas = router_nuevo()
+router_get(rutas, "/", \_req => web.html(PAGINA))
+router_ws(rutas, "/chat", { abrir, mensaje: recibir, cerrar })
+router_iniciar(rutas, PUERTO)

@@ -1,0 +1,95 @@
+###
+  std/limite.urx — Límite de uso: cuántas veces puede hacer algo una persona en un rato
+
+    usar "std/limite"
+    fijo busquedas = limite(20, 60000)          # 20 por minuto
+
+    accion buscar(req) {
+        si !busquedas.permitir(req.ip) => dar limite_respuesta(busquedas.espera(req.ip))
+        ...
+    }
+
+  La clave dice a quién se le cuenta: req.ip, el usuario o los dos juntos. La cuenta vive en
+  la memoria del programa y vuelve a cero al reiniciarlo. Si hay un proxy delante del
+  servidor, req.ip es la dirección del proxy, la misma para todos: inicia el servidor con
+  web.serve(puerto, rutas, { proxy: verdadero }) para que sea la de cada persona.
+###
+
+# El recuerdo de una clave que ya no cuenta se borra cada tantas claves nuevas.
+fijo _LIMPIAR_CADA = 1000
+
+estructura Limite {
+    maximo: int
+    ventana_ms: int
+    # Los momentos de cada uso, por clave.
+    _usos: map = {}
+    _nuevas: int = 0
+
+    # Cuenta un uso y dice si estaba permitido. Lo rechazado no cuenta.
+    accion permitir(self, clave: text, ahora: int = time.now()) -> bool {
+        si self.restantes(clave, ahora) == 0 => dar falso
+        self.anotar(clave, ahora)
+        dar verdadero
+    }
+
+    # Cuenta un uso sin preguntar, por ejemplo una clave equivocada.
+    accion anotar(self, clave: text, ahora: int = time.now()) {
+        si !contains(self._usos, clave) {
+            self._nuevas += 1
+            si self._nuevas >= _LIMPIAR_CADA { self.limpiar(ahora) }
+        }
+        fijo usos = self._vigentes(clave, ahora)
+        push(usos, ahora)
+        # Nunca hacen falta más que los últimos.
+        self._usos[clave] = cortar(usos, int(math.max(0, len(usos) - self.maximo)))
+    }
+
+    # Cuántos usos le quedan.
+    accion restantes(self, clave: text, ahora: int = time.now()) -> int =>
+        int(math.max(0, self.maximo - len(self._vigentes(clave, ahora))))
+
+    # Milisegundos hasta que pueda otra vez, o 0 si ya puede.
+    accion espera(self, clave: text, ahora: int = time.now()) -> int {
+        si self.restantes(clave, ahora) > 0 => dar 0
+        si self.maximo < 1 => dar self.ventana_ms
+        dar self._vigentes(clave, ahora)[0] + self.ventana_ms - ahora
+    }
+
+    # Empieza de cero con esa clave.
+    accion olvidar(self, clave: text) {
+        si contains(self._usos, clave) { quitar(self._usos, clave) }
+    }
+
+    # Borra las claves sin usos vigentes. Se hace solo de vez en cuando.
+    accion limpiar(self, ahora: int = time.now()) {
+        self._nuevas = 0
+        bucle clave en claves(self._usos) {
+            si len(self._vigentes(clave, ahora)) == 0 { quitar(self._usos, clave) }
+        }
+    }
+
+    accion _vigentes(self, clave: text, ahora: int) -> [int] =>
+        filter(self._usos[clave] ?? [], \m => ahora - m < self.ventana_ms)
+}
+
+# Hasta 'maximo' veces en cualquier período de 'ventana_ms' milisegundos.
+accion limite(maximo: int, ventana_ms: int) -> Limite {
+    si ventana_ms < 1 => fallar("La ventana de un límite debe durar al menos 1 milisegundo")
+    dar Limite { maximo: maximo, ventana_ms: ventana_ms }
+}
+
+# "3 minutos", "1 hora": para decirle a una persona cuánto falta. Redondea hacia arriba.
+accion limite_texto(espera_ms: int) -> text {
+    fijo segundos = int(math.max(1, (espera_ms + 999) / 1000))
+    fijo [cantidad, unidad] = si segundos < 60 { [segundos, "segundo"] }
+    sino si segundos <= 3540 { [(segundos + 59) / 60, "minuto"] }
+    sino { [(segundos + 3599) / 3600, "hora"] }
+    dar "{cantidad} {unidad}{si cantidad == 1 { "" } sino { "s" }}"
+}
+
+# La respuesta 429 de un servidor, con la cabecera que dice cuándo volver.
+accion limite_respuesta(espera_ms: int) -> map {
+    fijo respuesta = web.status(429, "Demasiadas peticiones. Espera {limite_texto(espera_ms)}.")
+    respuesta["headers"] = { "Retry-After": text((espera_ms + 999) / 1000) }
+    dar respuesta
+}

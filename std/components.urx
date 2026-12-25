@@ -3,19 +3,16 @@
 ###
 
 accion ui_alerta(tipo: text, mensaje: text) -> text {
-    dato color = "#22d3ee"
-    si tipo == "error" { color = "#f43f5e" }
-    si tipo == "ok" { color = "#10b981" }
-    si tipo == "warn" { color = "#f59e0b" }
-    dar "<div style=\"padding:12px 16px;border-radius:12px;border:1px solid {color};background:rgba(15,23,42,.6);margin-bottom:12px;font-size:14px;\"><strong style=\"color:{color};\">[{upper(tipo)}]</strong> {web.escape(mensaje)}</div>"
+    fijo color = segun tipo { "error" => "#f43f5e", "ok" => "#10b981", "warn" => "#f59e0b", _ => "#22d3ee" }
+    dar "<div style=\"padding:12px 16px;border-radius:12px;border:1px solid {color};background:rgba(15,23,42,.6);margin-bottom:12px;font-size:14px;\"><strong style=\"color:{color};\">[{web.escape(upper(tipo))}]</strong> {web.escape(mensaje)}</div>"
 }
 
+# Se abre con document.getElementById(id).style.display = 'grid'.
 accion ui_modal(id: text, titulo: text, cuerpo: text) -> text =>
-    "<div id=\"{id}\" style=\"display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);backdrop-filter:blur(6px);place-items:center;z-index:999;\"><div class=\"ux-glass\" style=\"max-width:520px;width:92%;\"><div style=\"display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;\"><strong>{web.escape(titulo)}</strong><button class=\"ux-btn ux-btn-ghost\" onclick=\"document.getElementById('{id}').style.display='none'\">✕</button></div><div>{cuerpo}</div></div></div>"
+    "<div id=\"{web.escape(id)}\" style=\"display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);backdrop-filter:blur(6px);place-items:center;z-index:999;\"><div class=\"ux-glass\" style=\"max-width:520px;width:92%;\"><div style=\"display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;\"><strong>{web.escape(titulo)}</strong><button class=\"ux-btn ux-btn-ghost\" onclick=\"this.parentElement.parentElement.parentElement.style.display='none'\">✕</button></div><div>{cuerpo}</div></div></div>"
 
-accion ui_precio_card(plan: text, precio: text, beneficios, destacado: bool) -> text {
-    dato borde = "var(--border)"
-    si destacado { borde = "var(--accent)" }
+accion ui_precio_card(plan: text, precio: text, beneficios: any, destacado: bool) -> text {
+    fijo borde = si destacado { "var(--accent)" } sino { "var(--border)" }
     dato lista = ""
     bucle b en beneficios {
         lista = lista + "<li style=\"margin:6px 0;color:var(--muted);\">✓ {web.escape(b)}</li>"

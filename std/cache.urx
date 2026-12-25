@@ -1,20 +1,38 @@
 ###
-  std/cache.urx — Caché en Memoria con Expiración TTL (estilo APCu/Redis ligero) en puro .urx
+  std/cache.urx — Caché en memoria: guarda resultados por un tiempo
+
+    fijo paginas = cache_nuevo()
+    fijo inicio = cache_recordar(paginas, "inicio", 60000, \ { dar armar_pagina() })
 ###
 
-accion cache_nuevo() => {}
+accion cache_nuevo() -> map => {}
 
-accion cache_poner(c, clave: text, valor, ttl_ms: int) {
-    c[clave] = {
-        valor: valor,
-        expira: time.now() + ttl_ms
-    }
+accion cache_poner(c: any, clave: text, valor: any, ttl_ms: int) {
+    # De vez en cuando olvida lo vencido, para que un programa que no se cierra no crezca.
+    si len(c) > 0 && len(c) % 256 == 0 && !contains(c, clave) { cache_limpiar(c) }
+    c[clave] = { valor: valor, expira: time.now() + ttl_ms }
     dar c
 }
 
-accion cache_obtener(c, clave: text, defecto) {
-    si !contains(c, clave) => dar defecto
-    fijo entrada = c[clave]
-    si time.now() > entrada.expira => dar defecto
-    dar entrada.valor
+accion _vigente(c: any, clave: text) -> bool => contains(c, clave) && time.now() < c[clave].expira
+
+accion cache_obtener(c: any, clave: text, defecto: any) => si _vigente(c, clave) { c[clave].valor } sino { defecto }
+
+# Lo guardado si sigue vigente; si no, lo calcula y lo guarda. Un error no se guarda.
+accion cache_recordar(c: any, clave: text, ttl_ms: int, calcular: any) {
+    si !_vigente(c, clave) { cache_poner(c, clave, calcular(), ttl_ms) }
+    dar c[clave].valor
+}
+
+accion cache_quitar(c: any, clave: text) {
+    si contains(c, clave) { quitar(c, clave) }
+    dar c
+}
+
+# Borra lo que ya venció.
+accion cache_limpiar(c: any) {
+    bucle clave en claves(c) {
+        si !_vigente(c, clave) { quitar(c, clave) }
+    }
+    dar c
 }

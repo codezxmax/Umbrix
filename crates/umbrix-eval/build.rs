@@ -1,5 +1,5 @@
-//! Embeds the standard library, so `umbrix` is a single file that always carries the
-//! version of `std` it was built with.
+//! Embeds the standard library and the JavaScript runtime, so `umbrix` is a single file
+//! that always carries the versions it was built with.
 
 use std::path::Path;
 use std::{env, fs};
@@ -20,7 +20,19 @@ fn main() {
             format!("    ({:?}, include_str!({:?})),\n", format!("std/{n}"), path)
         })
         .collect();
-    let code = format!("pub const STD: &[(&str, &str)] = &[\n{entries}];\n");
+    let js = Path::new("../umbrix-web/src");
+    let runtime: String = ["node.js", "runtime.js"]
+        .iter()
+        .map(|n| {
+            let path = js.join(n).canonicalize().unwrap();
+            println!("cargo:rerun-if-changed={}", path.display());
+            format!("    ({:?}, include_str!({:?})),\n", format!("js/{n}"), path)
+        })
+        .collect();
+    let code = format!(
+        "pub const STD: &[(&str, &str)] = &[\n{entries}];\n\
+         const JS: &[(&str, &str)] = &[\n{runtime}];\n"
+    );
     let out = Path::new(&env::var("OUT_DIR").unwrap()).join("embedded_std.rs");
     fs::write(out, code).unwrap();
 }

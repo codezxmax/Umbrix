@@ -1,0 +1,93 @@
+# std/grande, std/decimal, std/fraccion, std/estadistica y std/math. También se ejecuta en la
+# versión web: crates/umbrix-cli/tests/cli.rs comprueba que dé lo mismo.
+usar "std/test"
+usar "std/grande"
+usar "std/decimal"
+usar "std/fraccion"
+usar "std/estadistica"
+usar "std/math"
+
+accion textos(lista) => map(lista, \x => text(x))
+
+# ---------- Grande ----------
+fijo n = grande("123456789012345678901234567890")
+test_igual("grande: por y más", text(n * n + 1), "15241578753238836750495351562536198787501905199875019052101")
+test_igual("grande: divide como int", textos([grande(-7) / 2, grande(-7) % 3, grande(7) / -2]), ["-3", "-1", "-3"])
+test_igual("grande: se mezcla con int", [grande(5) == 5, grande(5) > 3, text(5 + grande(3)), text(grande(5) - 7), text(-grande(3))], [verdadero, verdadero, "8", "-2", "-3"])
+test_igual("grande: potencia con miles", "{grande(2).potencia(100):miles}", "1.267.650.600.228.229.401.496.703.205.376")
+test_igual("grande: factorial", text(factorial_grande(30)), "265252859812191058636308480000000")
+test_igual("grande: raíz y mcd", textos([(n * n + 5).raiz(), grande(48).mcd(-18), grande(0).raiz()]), [text(n), "6", "0"])
+test_igual("grande: ordenar y sumar", [textos(ordenar([grande(3), grande(-5), n, grande(0)])), text(sum([grande(1), 2, 4]))], [["-5", "0", "3", text(n)], "7"])
+test_igual("grande: formatos", "[{grande(-1234):>8}] [{grande(12):05}] [{grande(12):^6}] [{grande(12):.2}]", "[   -1234] [00012] [  12  ] [12.00]")
+test_igual("grande: límites de int", [grande(9223372036854775807).a_int(), text(grande(-9223372036854775807 - 1))], [9223372036854775807, "-9223372036854775808"])
+# Estas divisiones obligan a corregir la estimación del cociente.
+bucle caso en [
+    ["999999999000000000000000000000000000", "999999999000000000999999999"],
+    ["1000000000000000000000000000", "999999999999999999"],
+    ["-340282366920938463463374607431768211456", "18446744073709551616"]
+] {
+    fijo a = grande(caso[0])
+    fijo b = grande(caso[1])
+    fijo [cociente, resto] = a.dividir(b)
+    test_igual("grande: {caso[0]} / {caso[1]}", cociente * b + resto == a && resto.absoluto() < b.absoluto(), verdadero)
+}
+test_falla("grande: texto malo", \() => grande("12a"), "no es un número entero")
+test_falla("grande: no cabe", \() => n.a_int(), "no cabe en un 'int'")
+test_falla("grande: entre cero", \() => n / 0, "División por cero")
+
+# ---------- Decimal ----------
+fijo total = decimal("19990.50") * 3 + decimal("0.10")
+test_igual("decimal: cuenta exacta", [text(total), "{total:miles.2}", text(decimal("0.1") + decimal("0.2"))], ["59971.60", "59.971,60", "0.3"])
+test_igual("decimal: dividir", textos([decimal(1) / 3, decimal("10.00") / 4, decimal(1) / 8, decimal(2).dividir(3, 4)]), ["0.3333333333333333333333333333", "2.50", "0.125", "0.6667"])
+fijo casos = ["2.5", "3.5", "-2.5", "2.1", "-2.1"]
+bucle modo, esperado en {
+    Comercial: ["3", "4", "-3", "2", "-2"], Bancario: ["2", "4", "-2", "2", "-2"], Hacia_cero: ["2", "3", "-2", "2", "-2"],
+    Desde_cero: ["3", "4", "-3", "3", "-3"], Piso: ["2", "3", "-3", "2", "-3"], Techo: ["3", "4", "-2", "3", "-2"]
+} {
+    test_igual("decimal: redondeo {modo}", map(casos, \c => text(decimal(c).redondear(0, Redondeo[modo]))), esperado)
+}
+test_igual("decimal: redondear centenas", text(decimal("1250").redondear(-2)), "1300")
+test_igual("decimal: repartir cuadra", [textos(decimal("100.00").repartir(3)), textos(decimal("0.05").repartir([50, 30, 20])), textos(decimal("-1.00").repartir(3))], [["33.34", "33.33", "33.33"], ["0.03", "0.01", "0.01"], ["-0.34", "-0.33", "-0.33"]])
+test_igual("decimal: comparar", [decimal("1.50") == decimal("1.5"), decimal("1.50") < 2, decimal(3) == 3, decimal("0.1") == 0.1], [verdadero, verdadero, verdadero, falso])
+test_igual("decimal: formatos", "{decimal("0.256"):.1%} {decimal("-0.005"):.2} {decimal("7"):>6.1}", "25.6% -0.01    7.0")
+test_igual("decimal: leer montos en español", map(["$ 1.234.567,50", "12,5", "-1.000", "1234567"], \t => text(decimal_leer(t))), ["1234567.50", "12.5", "-1000", "1234567"])
+bucle malo en ["12.5", "1,2,3", "", "1.23,4", "abc"] {
+    test_falla("decimal: leer '{malo}'", \() => decimal_leer(malo), "no es un monto")
+}
+test_falla("decimal: no se mezcla con float", \() => decimal("1.1") + 0.1, "escribe decimal(\"0.1\")")
+test_igual("decimal: partes", [decimal("-0.05").a_int(), decimal("12.99").a_int(), decimal("1.5").a_float(), text(decimal("5.5") % 2), text(decimal("2.500").sin_ceros())], [0, 12, 1.5, "1.5", "2.5"])
+
+# ---------- Fraccion ----------
+fijo receta = fraccion(3, 4) + fraccion("1/3")
+test_igual("fraccion: sumar", [text(receta), receta.a_mixta(), fraccion("-7/3").a_mixta()], ["13/12", "1 1/12", "-2 1/3"])
+test_igual("fraccion: simplifica", textos([fraccion("0.125"), fraccion(6, -8), fraccion(4, 2), fraccion(2, 3).potencia(-2)]), ["1/8", "-3/4", "2", "9/4"])
+test_igual("fraccion: comparar", [fraccion(1, 2) == fraccion("0.5"), fraccion(1, 3) < fraccion(1, 2), 1 + fraccion(1, 2) > 1], [verdadero, verdadero, verdadero])
+test_falla("fraccion: 0 abajo", \() => fraccion("1/0"), "0 abajo")
+
+# ---------- Estadística ----------
+fijo notas = [5.5, 6.0, 4.8, 7.0, 5.5]
+test_igual("estadistica: medidas", "{media(notas):.2} {mediana(notas)} {desviacion(notas):.4} {varianza(notas, poblacion: verdadero):.4}", "5.76 5.5 0.8142 0.5304")
+test_igual("estadistica: percentiles", [percentil(notas, 90), cuartiles([1, 2, 3, 4, 5]), mediana([3, 1, 2, 10])], [6.6, [2, 3, 4], 2.5])
+test_igual("estadistica: modas", [moda(notas), modas(["a", "b", "a", "b"])], [5.5, ["a", "b"]])
+test_igual("estadistica: suma sin error", suma_exacta(map(0..10, \_i => 0.1)), 1.0)
+test_igual("estadistica: relación", [correlacion([1, 2, 3], [6, 4, 2]), recta_tendencia([1, 2, 3], [3, 5, 7])], [-1, { pendiente: 2, inicio: 1 }])
+test_igual("estadistica: ponderada", media_ponderada([4, 7], [30, 70]), 6.1)
+test_falla("estadistica: sin datos", \() => media([]), "lista vacía")
+
+# ---------- Math ----------
+test_igual("math: divisores", [mcd(48, -18), mcm(4, 6), mcm(0, 3)], [6, 12, 0])
+test_igual("math: primos", filter(0..50, es_primo), [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47])
+test_igual("math: factorial", factorial(20), 2432902008176640000)
+test_falla("math: factorial grande", \() => factorial(21), "factorial_grande()")
+test_igual("math: mezclar conserva", ordenar(mezclar([3, 1, 2])), [1, 2, 3])
+test_falla("math: elegir de nada", \() => elegir([]), "lista vacía")
+
+# ---------- Ceros al final ----------
+test_igual("sin_ceros", map(["2.500", "0.000", "100", "-1.0", "1.05", "10.10"], \n => text(decimal(n).sin_ceros())), ["2.5", "0", "100", "-1", "1.05", "10.1"])
+test_igual("sin_ceros deja los pedidos", map(["2.500", "0.000", "3.1", "7.10000"], \n => text(decimal(n).sin_ceros(2))), ["2.50", "0.00", "3.1", "7.10"])
+fijo ceros = join(map(0..20000, \_i => "0"), "")
+fijo desde = time.now()
+test_igual("sin_ceros quita muchos de una vez", text(decimal("1.5" + ceros).sin_ceros()), "1.5")
+test_igual("y no hace esperar", time.now() - desde < 3000, verdadero)
+
+test_resumen()

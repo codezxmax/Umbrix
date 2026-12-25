@@ -1,0 +1,37 @@
+###
+  Las tareas y lo que se puede hacer con ellas. Aquí nada se muestra en pantalla: así es
+  fácil de probar.
+###
+
+estructura Tarea {
+    texto: text
+    hecha: bool = falso
+}
+
+# Una lista nueva, con la tarea al final.
+accion agregar(tareas: [Tarea], texto: text) -> [Tarea] {
+    si trim(texto) == "" { fallar("la tarea está vacía") }
+    dar [...tareas, Tarea { texto: trim(texto) }]
+}
+
+# Una lista nueva, con la tarea de ese número marcada como hecha. Se cuenta desde 1.
+accion completar(tareas: [Tarea], numero: int) -> [Tarea] {
+    si numero < 1 || numero > len(tareas) { fallar("no hay una tarea con ese número") }
+    dato nuevas: [Tarea] = []
+    bucle i, tarea en tareas {
+        push(nuevas, si i + 1 == numero { Tarea { texto: tarea.texto, hecha: verdadero } } sino { tarea })
+    }
+    dar nuevas
+}
+
+accion resumen(tareas: [Tarea]) -> text {
+    fijo hechas = len(filter(tareas, \t => t.hecha))
+    dar "{hechas} de {len(tareas)} hechas"
+}
+
+accion leer_tareas(ruta: text) -> [Tarea] {
+    si !fs.exists(ruta) { dar [] }
+    dar map(json.parse(fs.read(ruta)), \t => Tarea { texto: t.texto, hecha: t.hecha })
+}
+
+accion guardar_tareas(ruta: text, tareas: [Tarea]) => fs.write(ruta, json.stringify(tareas))

@@ -11,7 +11,7 @@ usar "std/html"
 # Enteros y decimales son tipos distintos
 decir "{7 / 2} {7.0 / 2} {-7 / 2} {-7 % 3} {7.5 % 2.0}"
 decir "{type_of(1)} {type_of(1.0)} {1 == 1.0} {2 + 0.5}"
-decir "{9223372036854775807 + 1} {4000000000 * 4000000000}"
+decir "{intentar(\() => 9223372036854775807 + 1).ok} {4000000000 * 2000000000}"
 decir "{1000000.0 * 1000000.0 * 1000000.0 * 1000000.0} {1.0 / 10000000.0} {0.1 + 0.2} {20.0}"
 decir [int(3.9), int("-12") + 1, float("2.5"), int(verdadero)]
 
@@ -75,7 +75,7 @@ push(misma, 9)
 decir m
 decir [len(m), contains(m, "c"), m["z"] ?? "sin z", m.zz si_falla "sin zz"]
 fijo { b, falta } = m
-fijo [p1, p2, p3] = [1, 2]
+fijo [p1, p2, p3] = [1, 2, nulo]
 decir "{b} {falta} {p1} {p2} {p3}"
 estructura Punto {
     x: int,

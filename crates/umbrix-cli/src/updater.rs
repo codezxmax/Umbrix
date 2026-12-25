@@ -225,7 +225,7 @@ fn field(value: &Value, name: &str) -> Option<Value> {
 
 fn text_field(value: &Value, name: &str) -> Option<String> {
     match field(value, name) {
-        Some(Value::Text(s)) => Some(s),
+        Some(Value::Text(s)) => Some(s.into()),
         _ => None,
     }
 }

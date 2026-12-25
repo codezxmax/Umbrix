@@ -1,0 +1,20 @@
+usar "std/test"
+usar "../src/tareas"
+
+fijo una = agregar([], "  Comprar pan ")
+fijo dos = agregar(una, "Estudiar")
+test_igual("se agregan al final", map(dos, \t => t.texto), ["Comprar pan", "Estudiar"])
+test_igual("la lista anterior no cambia", len(una), 1)
+test_igual("una tarea vacía no sirve", intentar(\() => agregar([], " ")).error, "la tarea está vacía")
+
+fijo listas = completar(dos, 2)
+test_igual("se marca la que se pide", map(listas, \t => t.hecha), [falso, verdadero])
+test_igual("el resumen cuenta las hechas", resumen(listas), "1 de 2 hechas")
+test_verdad("los números que no existen fallan", !intentar(\() => completar(dos, 3)).ok)
+
+fijo archivo = "prueba_{crypto.uuid()}.json"
+guardar_tareas(archivo, listas)
+test_igual("lo guardado se recupera", leer_tareas(archivo), listas)
+fs.remove(archivo)
+
+test_resumen()

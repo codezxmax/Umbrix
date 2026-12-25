@@ -1,7 +1,0 @@
-[package]
-name = "umbrix-vm"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-umbrix-ast = { path = "../umbrix-ast" }

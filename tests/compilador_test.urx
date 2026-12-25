@@ -1,0 +1,73 @@
+# Los pasos del compilador escrito en Umbrix (compiler/), uno por uno. Que el resultado
+# completo sea el mismo que el del compilador en Rust lo prueba crates/umbrix-cli/tests/cli.rs.
+usar "std/test"
+usar "../compiler/generador"
+usar "../compiler/sintaxis"
+
+fijo inicio = Lugar { desde: 0, hasta: 0, linea: 1, columna: 1 }
+
+# ---------- Léxico ----------
+accion fichas(codigo: text) => map(leer_fichas(codigo, inicio).fichas, \ficha => ficha.clase)
+accion errores(codigo: text) => map(analizar(codigo).errores, \e => "{e.lugar.linea}:{e.lugar.columna} {e.mensaje}")
+
+test_igual("las palabras quedan en español", fichas("def x = 10"),
+    [ClaseFicha.Signo("fijo"), ClaseFicha.Nombre("x"), ClaseFicha.Signo("="), ClaseFicha.Entero(10), ClaseFicha.Fin])
+test_igual("tras un punto o antes de ':' son nombres", cortar(fichas("a.en ?.usar \{ dato : 1"), 2, 6),
+    [ClaseFicha.Nombre("en"), ClaseFicha.Signo("?."), ClaseFicha.Nombre("usar"), ClaseFicha.Signo("\{")])
+test_igual("números", cortar(fichas("0xFF 0b1_01 1_000 2.5e-3 7..9"), 0, 5),
+    [ClaseFicha.Entero(255), ClaseFicha.Entero(5), ClaseFicha.Entero(1000), ClaseFicha.Decimal(0.0025), ClaseFicha.Entero(7)])
+test_igual("los signos más largos primero", cortar(fichas("...a..=b..c|>d||e"), 0, 9) |> filter(\f => f.valor != nulo) |> map(\f => f.valor),
+    ["...", "a", "..=", "b", "..", "c", "|>", "d", "||"])
+test_igual("letras de otros alfabetos", fichas("ñandú 名前"),
+    [ClaseFicha.Nombre("ñandú"), ClaseFicha.Nombre("名前"), ClaseFicha.Fin])
+test_igual("interpolaciones con textos y formato", fichas("\"a \{ m[\"k:1\"] :.2\}\"")[0].piezas |> map(\p => p.codigo ?? p.texto),
+    ["a ", " m[\"k:1\"] "])
+test_igual("la sangría no es parte del texto", fichas("\"\"\"\n    uno\n      dos\n    \"\"\"")[0].valor, "uno\n  dos")
+test_igual("errores de léxico", errores("fijo a = 12ab\nfijo b = 1 & 2"),
+    ["1:10 Número inválido '12ab'", "2:12 Carácter inesperado '&'"])
+
+# ---------- Sintaxis ----------
+# La forma de una expresión, con todos sus paréntesis.
+accion forma(e: Expr) -> text => segun e.clase {
+    ClaseExpr.Entero(n) => text(n)
+    ClaseExpr.Nombre(n) => n
+    ClaseExpr.Unaria(signo, a) => "{signo}{forma(a)}"
+    ClaseExpr.Binaria(a, signo, b) => "({forma(a)} {signo} {forma(b)})"
+    ClaseExpr.Rescate(a, b) => "({forma(a)} ?? {forma(b)})"
+    ClaseExpr.Llamada(f, argumentos) => "{forma(f)}({join(map(argumentos, forma), ", ")})"
+    ClaseExpr.Campo(a, nombre) => "{forma(a)}.{nombre}"
+    ClaseExpr.Hueco => "_"
+    _ => "?"
+}
+accion leer(codigo: text) -> text => forma(analizar(codigo).ordenes[0].clase.valor)
+
+test_igual("multiplicar va antes que sumar", leer("1 + 2 * 3 - 4"), "((1 + (2 * 3)) - 4)")
+test_igual("comparar va antes que unir condiciones", leer("a < 1 && b || c"), "(((a < 1) && b) || c)")
+test_igual("el signo pertenece a lo que sigue", leer("-a.b * 2"), "(-a.b * 2)")
+test_igual("el pipeline pone el valor", leer("1 |> f(2, _) |> g"), "g(f(2, 1))")
+test_igual("el respaldo es lo último", leer("f(1) ?? 2 + 3"), "(f(1) ?? (2 + 3))")
+test_igual("un rango con su fin", leer("1..=n"), "(1 .. (n + 1))")
+test_igual("una llamada empieza en su línea", len(analizar("a\n(b)").ordenes), 2)
+test_igual("se informan varios errores", errores("fijo = 1\ndecir 1\nsi x \{"),
+    ["1:6 Se esperaba un nombre para la variable, pero se encontró '='",
+        "3:7 Se esperaba '\}', pero se encontró 'fin de archivo'"])
+test_igual("el error de una interpolación señala su lugar", errores("decir \"\"\"\n  ñ \{1 +\}\n  \"\"\""),
+    ["2:9 Expresión inesperada 'fin de archivo'"])
+test_igual("alternativas que nombran otra cosa", errores("segun x \{ [a, 1] | [1, b] => 1 \}"),
+    ["1:11 Las alternativas separadas por '|' deben nombrar los mismos valores"])
+
+fijo codigo_con_error = "fijo año = 1\ndecir año +"
+test_igual("un aviso muestra su línea", mostrar_aviso(analizar(codigo_con_error).errores[0], "a.urx", codigo_con_error),
+    "Error de sintaxis: Expresión inesperada 'fin de archivo'\n  --> a.urx:2:12\n    |\n  2 | decir año +\n    |            ^")
+
+# ---------- Generador ----------
+accion js(codigo: text) -> text => split(generar_js(analizar(codigo).ordenes), "async function () \{\n")[1]
+
+test_igual("una orden", js("decir 1 + 2.0"), "  __say(__add(1n, 2.0));\n\});\n")
+test_igual("las acciones van primero", contains(split(js("f()\naccion f() => 1"), "\n")[0], "__def($0, \"f\""), verdadero)
+test_igual("los textos no cierran la página", js("decir \"</script>\\n\\\"\""),
+    "  __say(\"\\u003c/script>\\n\\\"\");\n\});\n")
+test_igual("lo que Node no tiene", no_disponibles(analizar("sqlite.exec(\"a\", \"b\")\nfs.read(\"x\")\npuente js \"1\"").ordenes),
+    ["sqlite.exec", "puente js"])
+
+test_resumen()

@@ -1,0 +1,248 @@
+###
+  Módulos: encuentra lo que hay detrás de cada 'usar "..."' y une todo en un solo programa.
+###
+
+usar "enlace"
+usar "sintaxis"
+
+estructura Fuente { nombre: text, texto: text }
+
+estructura Proyecto {
+    # El programa, con sus módulos en el lugar de cada importación.
+    ordenes: [Orden] = [],
+    avisos: [Aviso] = [],
+    # Los archivos leídos, por su número.
+    fuentes: [Fuente]
+}
+
+accion cargar(nombre: text) -> Proyecto {
+    fijo texto = fs.read(nombre)
+    fijo cargador = _Cargador { fuentes: [Fuente { nombre: nombre, texto: texto }] }
+    cargador.numeros[_absoluta(nombre)] = 0
+    cargador.leer(0, _carpeta_de(nombre))
+    # Los nombres del programa se revisan antes que los de sus módulos.
+    fijo archivos = [...cargador.archivos]
+    si len(cargador.avisos) == 0 {
+        fijo principal = pop(archivos)
+        cargador.avisos = enlazar([principal, ...archivos])
+    }
+    fijo proyecto = Proyecto { avisos: cargador.avisos, fuentes: cargador.fuentes }
+    si len(proyecto.avisos) == 0 { proyecto.ordenes = _podar(_unir(cargador.archivos)) }
+    dar proyecto
+}
+
+estructura _Cargador {
+    fuentes: [Fuente],
+    # El número de cada archivo, por su ruta completa.
+    numeros: map = {},
+    # Cada uno después de los que importa.
+    archivos: [Archivo] = [],
+    avisos: [Aviso] = []
+
+    # Lee un archivo y los que importa, que se buscan desde 'carpeta'.
+    accion leer(self, numero: int, carpeta: text) {
+        fijo programa = analizar(self.fuentes[numero].texto, numero)
+        si len(programa.errores) > 0 {
+            self.avisos = [...self.avisos, ...programa.errores]
+            dar
+        }
+        fijo usos = map(programa.ordenes, _usos_en)
+        bucle grupo en usos {
+            bucle uso en grupo { self.seguir_uso(uso, carpeta) }
+        }
+        push(self.archivos, Archivo { numero: numero, ordenes: programa.ordenes, usos: usos })
+    }
+
+    accion seguir_uso(self, uso: Uso, carpeta: text) {
+        fijo ruta = _buscar(uso.ruta, carpeta)
+        si ruta == nulo {
+            fijo libreria = si starts_with(uso.ruta, "std/") { " de la librería estándar" } sino { "" }
+            push(self.avisos, _error_de_modulo("No se encontró el módulo '{uso.ruta}'{libreria}", uso.lugar))
+            dar
+        }
+        si !contains(self.numeros, ruta) {
+            fijo lectura = intentar(\ { dar _leer(ruta) })
+            si !lectura.ok {
+                push(self.avisos, _error_de_modulo("No se pudo leer el módulo '{uso.ruta}': {lectura.error}", uso.lugar))
+                dar
+            }
+            self.numeros[ruta] = len(self.fuentes)
+            push(self.fuentes, Fuente { nombre: ruta, texto: lectura.valor })
+            self.leer(self.numeros[ruta], path.parent(ruta))
+        }
+        uso.destino = self.numeros[ruta]
+    }
+}
+
+accion _error_de_modulo(mensaje: text, lugar: Lugar) -> Aviso =>
+    Aviso { clase: "Error de sintaxis", mensaje: mensaje, lugar: lugar }
+
+# Cada 'usar' de una orden, también los que hay dentro de sus bloques.
+accion _usos_en(orden: Orden) -> [Uso] {
+    fijo usos: [Uso] = []
+    recorrer([orden], \nodo {
+        segun nodo.clase {
+            ClaseOrden.Usar(ruta, alias) =>
+                push(usos, Uso { ruta: ruta, alias: alias, lugar: nodo.lugar, destino: 0 })
+            _ => {}
+        }
+    })
+    dar usos
+}
+
+# ---------- Rutas ----------
+
+# Carpeta de los archivos que vienen dentro de Umbrix y no están en el disco.
+fijo _INCLUIDOS = "<umbrix>"
+
+accion _leer(ruta: text) -> text => si starts_with(ruta, _INCLUIDOS) {
+    umbrix.recurso(cortar(ruta, len(_INCLUIDOS) + 1))
+} sino {
+    fs.read(ruta)
+}
+
+accion _carpeta_de(archivo: text) -> text => _absoluta(archivo) |> path.parent
+
+# La ruta desde la raíz, sin '.' ni '..'.
+accion _absoluta(ruta: text) -> text {
+    # Windows separa con '\', y a veces escribe '\\?\C:\...'.
+    fijo limpia = si os.name() == "windows" { replace(ruta, "\\", "/") |> replace("//?/", "") } sino { ruta }
+    fijo desde_la_raiz = starts_with(limpia, "/") || cortar(limpia, 1, 3) == ":/"
+    fijo completa = si desde_la_raiz { limpia } sino { "{os.cwd()}/{limpia}" }
+    fijo partes: [text] = []
+    bucle parte en split(completa, "/") {
+        segun parte {
+            "" | "." => {}
+            ".." => si len(partes) > 0 { pop(partes) }
+            _ => push(partes, parte)
+        }
+    }
+    fijo raiz = si starts_with(completa, "/") { "/" } sino { "" }
+    dar raiz + join(partes, "/")
+}
+
+accion _es_archivo(ruta: text) -> bool => fs.stat(ruta).is_file
+
+# La primera de las rutas que es un archivo.
+accion _primer_archivo(rutas: [text]) -> text? {
+    bucle ruta en rutas {
+        si _es_archivo(ruta) { dar _absoluta(ruta) }
+    }
+    dar nulo
+}
+
+# Dónde puede haber una carpeta de paquetes: desde la carpeta del archivo hacia arriba.
+accion _raices(carpeta: text) -> [text] {
+    fijo raices = []
+    # Los módulos que vienen dentro de Umbrix no están en ninguna.
+    dato actual = si contains(carpeta, _INCLUIDOS) { "" } sino { carpeta }
+    bucle mientras actual != "" {
+        push(raices, actual)
+        actual = path.parent(actual)
+    }
+    dar raices
+}
+
+# El archivo de 'usar "ruta"' escrito en uno que está en 'carpeta'.
+accion _buscar(ruta: text, carpeta: text) -> text? {
+    fijo archivo = si path.ext(ruta) == "" { "{ruta}.urx" } sino { ruta }
+    si starts_with(ruta, "std/") { dar _buscar_en_la_libreria(archivo, carpeta) }
+    fijo local = _primer_archivo([path.join(carpeta, archivo)])
+    si local != nulo { dar local }
+    bucle raiz en _raices(carpeta) {
+        fijo paquetes = "{raiz}/.umbrix_modules"
+        fijo paquete = "{paquetes}/{ruta}"
+        fijo dentro = _primer_archivo(["{paquetes}/{archivo}", ..._entradas_de(paquete, ruta)])
+        si dentro != nulo { dar dentro }
+    }
+    dar nulo
+}
+
+# La librería que viene con Umbrix va antes que la instalada, que puede ser de otra versión.
+accion _buscar_en_la_libreria(archivo: text, carpeta: text) -> text? {
+    # La del proyecto, o la de Umbrix mismo para quien trabaja en él.
+    fijo proyecto = filter(_raices(carpeta), \raiz => _es_archivo("{raiz}/umbrix.toml") || _es_archivo("{raiz}/crates/umbrix-eval/Cargo.toml"))
+    fijo en_disco = _primer_archivo(map(cortar(proyecto, 0, 1), \raiz => "{raiz}/{archivo}"))
+    si en_disco != nulo { dar en_disco }
+    si contains(umbrix.recursos(), archivo) { dar "{_INCLUIDOS}/{archivo}" }
+    fijo personal = os.env("USERPROFILE") ?? os.env("HOME") ?? nulo
+    dar si personal == nulo { nulo } sino { _primer_archivo(["{personal}/.umbrix/{archivo}"]) }
+}
+
+# Los archivos por los que puede empezar un paquete. El que declara no puede ser de otra parte.
+accion _entradas_de(paquete: text, nombre: text) -> [text] {
+    fijo declaradas = lineas(fs.read("{paquete}/umbrix.toml") ?? "")
+        |> map(\linea => split(linea, "="))
+        |> filter(\partes => len(partes) > 1 && trim(partes[0]) == "entry")
+        |> map(\partes => trim(partes[1]) |> replace("\"", ""))
+        |> filter(\entrada => !starts_with(entrada, "/") && !contains(split(entrada, "/"), ".."))
+    fijo entradas = ["lib.urx", "src/lib.urx", "{nombre}.urx", ...declaradas, "src/main.urx"]
+    dar map(entradas, \entrada => "{paquete}/{entrada}")
+}
+
+# ---------- Un solo programa ----------
+
+# Reemplaza cada importación por el contenido del módulo, la primera vez que aparece.
+accion _unir(archivos: [Archivo]) -> [Orden] {
+    fijo por_numero = {}
+    bucle archivo en archivos { por_numero[text(archivo.numero)] = archivo }
+    fijo ordenes: [Orden] = []
+    fijo puestos = {}
+    accion poner(numero: int) {
+        si contains(puestos, text(numero)) { dar }
+        puestos[text(numero)] = verdadero
+        fijo archivo = por_numero[text(numero)]
+        bucle i, orden en archivo.ordenes {
+            # Un 'usar' dentro de un bloque tiene efecto antes de la orden que lo contiene.
+            bucle uso en archivo.usos[i] { poner(uso.destino) }
+            si !_es_usar(orden) { push(ordenes, orden) }
+        }
+    }
+    poner(0)
+    dar ordenes
+}
+
+accion _es_usar(orden: Orden) -> bool => segun orden.clase {
+    ClaseOrden.Usar => verdadero
+    _ => falso
+}
+
+# Quita las acciones que nadie usa, para que importar un módulo solo traiga lo necesario.
+accion _podar(ordenes: [Orden]) -> [Orden] {
+    fijo acciones = {}
+    fijo pendientes: [text] = []
+    bucle orden en ordenes {
+        fijo nombre = _nombre_de_accion(orden)
+        si nombre == nulo {
+            _agregar_nombres(pendientes, orden)
+        } sino {
+            si !contains(acciones, nombre) { acciones[nombre] = [] }
+            push(acciones[nombre], orden)
+        }
+    }
+    fijo usados = {}
+    bucle mientras len(pendientes) > 0 {
+        fijo nombre = pop(pendientes)
+        si contains(usados, nombre) { seguir }
+        usados[nombre] = verdadero
+        bucle orden en acciones[nombre] ?? [] { _agregar_nombres(pendientes, orden) }
+    }
+    dar filter(ordenes, \orden {
+        fijo nombre = _nombre_de_accion(orden)
+        dar nombre == nulo || contains(usados, nombre)
+    })
+}
+
+accion _nombre_de_accion(orden: Orden) -> text? => segun orden.clase {
+    ClaseOrden.Accion(funcion) => funcion.nombre
+    _ => nulo
+}
+
+accion _agregar_nombres(nombres: [text], orden: Orden) {
+    recorrer([orden], \nodo {
+        segun nodo.clase {
+            ClaseExpr.Nombre(nombre) => push(nombres, nombre)
+            _ => {}
+        }
+    })
+}

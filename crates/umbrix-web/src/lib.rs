@@ -1,9 +1,10 @@
-//! Compiler from Umbrix to a web page. The `umbrix` program uses it for `build --web`,
-//! and the online editor runs this same crate inside the browser as WebAssembly.
+//! Compiler from Umbrix to JavaScript: a web page for `build --web` or a program for Node
+//! with `build --node`. The online editor runs this same crate inside the browser as
+//! WebAssembly.
 
 mod webgen;
 
-pub use webgen::{build_page, Page};
+pub use webgen::{build_page, build_script, Page, Script};
 
 use std::path::Path;
 use umbrix_ast::visit::prune_unused_acts;
@@ -27,27 +28,22 @@ pub fn compile(code: &str, title: &str) -> Result<Page, String> {
         .collect();
     TypeChecker::check_project(&project.main, &modules, false)
         .map_err(|errs| show(&project.sources, &errs))?;
-    let program = project
-        .flatten()
-        .map_err(|e| show(&project.sources, &[e]))?;
-    Ok(build_page(&prune_unused_acts(&program), title))
+    Ok(build_page(&prune_unused_acts(&project.flatten()), title))
 }
 
 /// Same as `compile`, answering in JSON: `{ html, avisos }` or `{ error }`.
 fn compile_to_json(code: &str) -> String {
     let texts = |items: Vec<String>| {
-        let items = items.into_iter().map(Value::Text).collect();
-        Value::List(std::rc::Rc::new(std::cell::RefCell::new(items)))
+        Value::list(items.into_iter().map(Value::text).collect())
     };
     let answer = match compile(code, "Umbrix") {
         Ok(page) => ValueMap::from([
-            ("html".to_string(), Value::Text(page.html)),
-            ("avisos".to_string(), texts(page.unavailable)),
+            ("html", Value::text(page.html)),
+            ("avisos", texts(page.unavailable)),
         ]),
-        Err(message) => ValueMap::from([("error".to_string(), Value::Text(message))]),
+        Err(message) => ValueMap::from([("error", Value::text(message))]),
     };
-    let answer = Value::Map(std::rc::Rc::new(std::cell::RefCell::new(answer)));
-    to_json(&answer, Default::default()).unwrap_or_default()
+    to_json(&Value::map(answer), Default::default()).unwrap_or_default()
 }
 
 /// Reserves `len` bytes for the page to write the code in.
@@ -104,7 +100,7 @@ mod tests {
             std::ptr::copy_nonoverlapping(out, size.as_mut_ptr(), 4);
             let size = u32::from_le_bytes(size) as usize;
             let json = std::slice::from_raw_parts(out.add(4), size);
-            assert!(std::str::from_utf8(json).unwrap().starts_with("{\"avisos\":[]"));
+            assert!(std::str::from_utf8(json).unwrap().ends_with("\"avisos\":[]}"));
             umbrix_free(out, size + 4);
         }
     }

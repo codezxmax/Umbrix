@@ -1,0 +1,101 @@
+###
+  std/fraccion.urx — Fracciones exactas
+
+    fijo receta = fraccion(3, 4) + fraccion("1/3")
+    decir receta                      # 13/12
+    decir receta.a_mixta()            # 1 1/12
+    decir fraccion("0.125")           # 1/8
+
+  Siempre quedan simplificadas y con el signo arriba. Se mezclan con int.
+###
+
+usar "std/grande"
+
+estructura Fraccion {
+    arriba: Grande
+    abajo: Grande
+
+    accion mas(self, otra: any) -> Fraccion {
+        fijo b = fraccion(otra)
+        dar _simplificar(self.arriba * b.abajo + b.arriba * self.abajo, self.abajo * b.abajo)
+    }
+
+    accion menos(self, otra: any) -> Fraccion => self.mas(fraccion(otra).negar())
+
+    accion por(self, otra: any) -> Fraccion {
+        fijo b = fraccion(otra)
+        dar _simplificar(self.arriba * b.arriba, self.abajo * b.abajo)
+    }
+
+    accion entre(self, otra: any) -> Fraccion => self.por(fraccion(otra).inversa())
+
+    accion inversa(self) -> Fraccion {
+        si self.arriba.es_cero() => fallar("División por cero")
+        dar _simplificar(self.abajo, self.arriba)
+    }
+
+    accion negar(self) -> Fraccion => Fraccion { arriba: -self.arriba, abajo: self.abajo }
+    accion absoluto(self) -> Fraccion => Fraccion { arriba: self.arriba.absoluto(), abajo: self.abajo }
+
+    accion potencia(self, exponente: int) -> Fraccion {
+        si exponente < 0 => dar self.inversa().potencia(0 - exponente)
+        dar Fraccion { arriba: self.arriba.potencia(exponente), abajo: self.abajo.potencia(exponente) }
+    }
+
+    accion comparar(self, otra: any) -> int {
+        fijo b = fraccion(otra)
+        dar (self.arriba * b.abajo).comparar(b.arriba * self.abajo)
+    }
+
+    accion igual(self, otra: any) -> bool => segun type_of(otra) {
+        "Fraccion" | "Grande" | "int" => self.comparar(otra) == 0
+        _ => falso
+    }
+
+    # La parte entera, sin redondear.
+    accion entera(self) -> Grande => self.arriba / self.abajo
+
+    accion a_float(self) -> float => self.arriba.a_float() / self.abajo.a_float()
+
+    accion a_texto(self) -> text =>
+        si self.abajo == 1 { text(self.arriba) } sino { "{self.arriba}/{self.abajo}" }
+
+    # 7/3 se escribe "2 1/3".
+    accion a_mixta(self) -> text {
+        fijo [entera, queda] = self.arriba.dividir(self.abajo)
+        si queda.es_cero() || entera.es_cero() => dar self.a_texto()
+        dar "{entera} {queda.absoluto()}/{self.abajo}"
+    }
+}
+
+# fraccion(3, 4), fraccion("3/4"), fraccion("0.75") o fraccion(3).
+accion fraccion(arriba: any, abajo: any = 1) -> Fraccion {
+    fijo a = _leer_fraccion(arriba)
+    si type_of(abajo) == "int" && abajo == 1 => dar a
+    dar a / _leer_fraccion(abajo)
+}
+
+accion _leer_fraccion(valor: any) -> Fraccion {
+    segun type_of(valor) {
+        "Fraccion" => dar valor
+        "int" | "Grande" => dar Fraccion { arriba: grande(valor), abajo: grande(1) }
+        "float" => dar _leer_fraccion(text(valor))
+        "text" => nulo
+        _ => fallar("No se puede convertir '{type_of(valor)}' en fracción")
+    }
+    fijo partes = split(valor, "/")
+    si len(partes) == 2 {
+        fijo abajo = grande(partes[1])
+        si abajo.es_cero() => fallar("Una fracción no puede tener 0 abajo")
+        dar _simplificar(grande(partes[0]), abajo)
+    }
+    # Un decimal: 0.75 es 75/100.
+    fijo decimales = split(trim(valor), ".")[1] ?? ""
+    dar _simplificar(grande(replace(valor, ".", "")), grande(10).potencia(len(decimales)))
+}
+
+accion _simplificar(arriba: Grande, abajo: Grande) -> Fraccion {
+    fijo comun = arriba.mcd(abajo)
+    fijo divisor = si abajo.negativo { -comun } sino { comun }
+    dar Fraccion { arriba: arriba / divisor, abajo: abajo / divisor }
+}

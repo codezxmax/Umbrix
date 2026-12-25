@@ -1,42 +1,79 @@
 ###
-  std/session.urx — Sesiones Web Persistentes y Tokens CSRF (estilo PHP/Laravel) en puro .urx
-  Para enviar el token al navegador en una cookie usa con_cookie (std/web) y léelo en req.cookies.
+  std/session.urx — Sesiones web guardadas en un archivo y protección CSRF
+
+    # Al entrar
+    fijo s = session_crear(SESIONES, usuario, "admin")
+    dar con_cookie(redirigir("/"), "sesion", s.token)          # con_cookie está en std/web
+
+    # En cada petición
+    fijo leida = session_leer(SESIONES, req.cookies["sesion"] ?? "")
+    si !leida.ok => dar redirigir("/entrar")
+
+    # En cada formulario que cambia algo, y al recibirlo
+    "<form method=\"post\">{csrf_campo(token)}...</form>"
+    si !csrf_valido(req, token) => dar web.status(403, "Vuelve a abrir la página e inténtalo de nuevo")
+
+  El archivo guarda solo la huella de cada token: quien lo lea no puede usar las sesiones.
 ###
 
 usar "std/db"
-usar "std/crypto"
 
 # Una sesión deja de valer 24 horas después de crearse.
 fijo SESSION_DURACION_MS = 86400000
 
-accion __session_vigente(s) -> bool => time.now() - s.creado < SESSION_DURACION_MS
+accion _vigente(s: any) -> bool => time.now() - s.creado < SESSION_DURACION_MS
 
+accion _huella(token: text) -> text => "sha256$" + crypto.sha256(token)
+
+# Hasta Umbrix 1.3 se guardaba el token mismo. Esas sesiones valen hasta que venzan.
+accion _es_de(s: any, token: text) -> bool =>
+    s.token == _huella(token) || (!starts_with(s.token, "sha256$") && _huella(s.token) == _huella(token))
+
+accion session_crear(ruta_db: text, usuario: text, rol: text) -> map {
+    fijo token = "uxs_" + crypto.random_hex(32)
+    fijo nueva = { token: _huella(token), usuario: usuario, rol: rol, creado: time.now() }
+    # Aprovecha para olvidar las vencidas, así el archivo no crece sin límite.
+    db_cambiar(ruta_db, \db { db.registros = [...filter(db.registros, _vigente), nueva] })
+    dar { ok: verdadero, token: token, usuario: usuario, rol: rol }
+}
+
+# Da { ok, sesion: { token, usuario, rol, creado } } o { ok: falso, error }.
+accion session_leer(ruta_db: text, token: text) -> map {
+    fijo encontrada = filter(db_abrir(ruta_db).registros, \s => _es_de(s, token) && _vigente(s))[0] ?? nulo
+    si encontrada == nulo => dar { ok: falso, error: "Sesión no válida o expirada" }
+    dar { ok: verdadero, sesion: { ...encontrada, token: token } }
+}
+
+accion session_destruir(ruta_db: text, token: text) -> bool {
+    db_cambiar(ruta_db, \db { db.registros = filter(db.registros, \s => !_es_de(s, token)) })
+    dar verdadero
+}
+
+# Cierra la sesión de una persona en todos sus equipos, por ejemplo al cambiar su clave.
+accion session_destruir_todas(ruta_db: text, usuario: text) {
+    db_cambiar(ruta_db, \db { db.registros = filter(db.registros, \s => s.usuario != usuario) })
+}
+
+# ---------- CSRF: que otra página no pueda enviar formularios en nombre de la persona ----------
+
+# Un código al azar, para guardarlo donde haga falta. Con sesiones basta csrf_token().
 accion csrf_nuevo() -> text => crypto.random_hex(32)
 
-accion session_crear(ruta_db: text, usuario: text, rol: text) {
-    fijo db = db_abrir(ruta_db)
-    fijo token = "uxs_" + crypto.random_hex(32)
-    # Aprovecha para olvidar las vencidas, así el archivo no crece sin límite.
-    db.registros = filter(db.registros, __session_vigente)
-    db_insertar(db, {
-        token: token,
-        usuario: usuario,
-        rol: rol,
-        creado: time.now()
-    })
-    dar { ok: true, token: token, usuario: usuario, rol: rol }
-}
+# El código de una sesión. Se calcula a partir de su token, así no hay nada más que guardar,
+# y con él no se puede averiguar el token.
+accion csrf_token(token_sesion: text) -> text => crypto.sha256("umbrix-csrf:" + token_sesion)
 
-accion session_leer(ruta_db: text, token: text) {
-    fijo db = db_abrir(ruta_db)
-    fijo encontradas = filter(db.registros, \s => s.token == token && __session_vigente(s))
-    si len(encontradas) > 0 => dar { ok: true, sesion: encontradas[0] }
-    dar { ok: false, error: "Sesión no válida o expirada" }
-}
+# El campo oculto que va dentro de cada formulario.
+accion csrf_campo(token_sesion: text) -> text =>
+    "<input type=\"hidden\" name=\"_csrf\" value=\"{csrf_token(token_sesion)}\">"
 
-accion session_destruir(ruta_db: text, token: text) {
-    fijo db = db_abrir(ruta_db)
-    db.registros = filter(db.registros, \s => s.token != token)
-    db_guardar(db)
-    dar true
+# Si la petición trae el código de su sesión, en el campo _csrf de un formulario o de un JSON,
+# o en la cabecera X-CSRF-Token que agregue el JavaScript de la página.
+accion csrf_valido(req: any, token_sesion: text) -> bool {
+    si token_sesion == "" => dar falso
+    fijo es_json = contains(lower(text(req.headers["content-type"] ?? "")), "json")
+    fijo datos = si es_json { json.parse(req.body) ?? {} } sino { web.form(req.body) }
+    fijo recibido = text(req.headers["x-csrf-token"] ?? datos["_csrf"] ?? "")
+    # Se comparan las huellas para que el tiempo que tarda no diga cuánto coincide.
+    dar crypto.sha256(recibido) == crypto.sha256(csrf_token(token_sesion))
 }

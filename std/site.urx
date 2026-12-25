@@ -3,21 +3,26 @@
   Exporta sitios completos HTML + CSS listos para desplegar en Vercel, Netlify o Cloudflare.
 ###
 
-use "std/ui"
+usar "std/ui"
 
-act site_exportar(carpeta_salida: text, nombre_sitio: text, paginas) {
+accion site_exportar(carpeta_salida: text, nombre_sitio: text, paginas: any) {
     fs.mkdir(carpeta_salida)
-    var generados = []
-    loop pag in paginas {
-        def archivo = path.join(carpeta_salida, pag.archivo)
-        def html = ui_pagina(
+    fijo generados = []
+    bucle pag en paginas {
+        # "blog/primera.html" crea la subcarpeta, pero ninguna página sale del sitio.
+        si contains(split(replace(pag.archivo, "\\", "/"), "/"), "..") || starts_with(pag.archivo, "/") || contains(pag.archivo, ":") {
+            fallar("La página '{pag.archivo}' quedaría fuera de la carpeta del sitio")
+        }
+        fijo archivo = path.join(carpeta_salida, pag.archivo)
+        fs.mkdir(path.parent(archivo))
+        fijo html = ui_pagina(
             "{pag.titulo} · {nombre_sitio}",
-            ui_navbar(nombre_sitio, pag.subtitulo or "Generado con Umbrix (.urx)", ui_badge("Umbrix Site"))
-            + pag.contenido,
-            pag.script or ""
+            ui_navbar(nombre_sitio, pag.subtitulo ?? "Generado con Umbrix (.urx)", ui_badge("Umbrix Site"))
+                + pag.contenido,
+            pag.script ?? ""
         )
         fs.write(archivo, html)
         push(generados, archivo)
     }
-    give generados
+    dar generados
 }

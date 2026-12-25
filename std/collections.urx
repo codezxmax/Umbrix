@@ -1,60 +1,218 @@
 ###
-  std/collections.urx — Operaciones funcionales sobre listas en puro Umbrix (.urx)
+  std/collections.urx — Trabajar con listas: tomar partes, buscar, agrupar y combinar
+
+    trozos([1, 2, 3, 4, 5], 2)                  # [[1, 2], [3, 4], [5]]
+    emparejar(["a", "b"], [1, 2])               # [[a, 1], [b, 2]]
+    agrupar_con(personas, \p => p.ciudad)       # { Talca: [...], Curicó: [...] }
+
+  Todas dan una lista nueva: la original no cambia.
 ###
 
-act primero(lista) => lista[0] or 0
-act ultimo(lista) => lista[len(lista) - 1] or 0
+# ---------- Partes de una lista ----------
 
-act tomar(lista, n: int) {
-    var out = []
-    var i = 0
-    loop item in lista {
-        when i >= n => stop
-        push(out, item)
-        i = i + 1
+# El primer elemento, o el respaldo si está vacía.
+accion primero(lista: [any], respaldo: any = 0) => si len(lista) > 0 { lista[0] } sino { respaldo }
+accion ultimo(lista: [any], respaldo: any = 0) => si len(lista) > 0 { lista[len(lista) - 1] } sino { respaldo }
+
+accion tomar(lista: [any], n: int) -> [any] => cortar(lista, 0, int(math.max(0, n)))
+accion saltar(lista: [any], n: int) -> [any] => cortar(lista, int(math.max(0, n)))
+
+# Los elementos hasta el primero que no cumple.
+accion tomar_mientras(lista: [any], condicion: accion(any) -> bool) -> [any] {
+    bucle i, x en lista {
+        si !condicion(x) => dar cortar(lista, 0, i)
     }
-    give out
+    dar cortar(lista, 0)
 }
 
-act saltar(lista, n: int) {
-    var out = []
-    var i = 0
-    loop item in lista {
-        when i >= n {
-            push(out, item)
+# Lo que tomar_mientras() deja fuera.
+accion saltar_mientras(lista: [any], condicion: accion(any) -> bool) -> [any] =>
+    cortar(lista, len(tomar_mientras(lista, condicion)))
+
+# Listas de hasta 'tamano' elementos: la última puede ser más corta.
+accion trozos(lista: [any], tamano: int) -> [[any]] {
+    si tamano < 1 => fallar("El tamaño de los trozos debe ser al menos 1")
+    dar map(rango(0, len(lista), tamano), \i => cortar(lista, i, i + tamano))
+}
+
+# Cada grupo de elementos seguidos: ventanas([1, 2, 3], 2) da [[1, 2], [2, 3]].
+accion ventanas(lista: [any], tamano: int) -> [[any]] {
+    si tamano < 1 => fallar("El tamaño de las ventanas debe ser al menos 1")
+    dar map(0..len(lista) - tamano + 1, \i => cortar(lista, i, i + tamano))
+}
+
+# [los que cumplen, los que no]
+accion partir(lista: [any], condicion: accion(any) -> bool) -> [[any]] {
+    fijo cumplen = []
+    fijo otros = []
+    bucle x en lista {
+        si condicion(x) { push(cumplen, x) } sino { push(otros, x) }
+    }
+    dar [cumplen, otros]
+}
+
+# Pasa los primeros n al final. Con n negativo, los últimos al inicio.
+accion rotar(lista: [any], n: int = 1) -> [any] {
+    si len(lista) == 0 => dar []
+    fijo corte = ((n % len(lista)) + len(lista)) % len(lista)
+    dar [...cortar(lista, corte), ...cortar(lista, 0, corte)]
+}
+
+# ---------- Buscar y contar ----------
+
+# El primero que cumple, o el respaldo si no hay ninguno.
+accion encontrar(lista: [any], condicion: accion(any) -> bool, respaldo: any = nulo) {
+    fijo i = indice_de(lista, condicion)
+    dar si i >= 0 { lista[i] } sino { respaldo }
+}
+
+# La posición del primero que cumple, o -1.
+accion indice_de(lista: [any], condicion: accion(any) -> bool) -> int {
+    bucle i, x en lista {
+        si condicion(x) => dar i
+    }
+    dar -1
+}
+
+accion contar_si(lista: [any], condicion: accion(any) -> bool) -> int => len(filter(lista, condicion))
+accion alguno(lista: [any], condicion: accion(any) -> bool) -> bool => indice_de(lista, condicion) >= 0
+accion todos(lista: [any], condicion: accion(any) -> bool) -> bool => !alguno(lista, \x => !condicion(x))
+
+accion minimo(lista: [any]) => _extremo(lista, \x => x, \a, b => a < b)
+accion maximo(lista: [any]) => _extremo(lista, \x => x, \a, b => a > b)
+
+# El elemento con el menor valor: minimo_por(productos, \p => p.precio)
+accion minimo_por(lista: [any], valor: any) => _extremo(lista, valor, \a, b => a < b)
+accion maximo_por(lista: [any], valor: any) => _extremo(lista, valor, \a, b => a > b)
+
+accion _extremo(lista: [any], valor: any, gana: any) {
+    si len(lista) == 0 => fallar("Una lista vacía no tiene mínimo ni máximo")
+    dato mejor = lista[0]
+    dato marca = valor(mejor)
+    bucle x en cortar(lista, 1) {
+        fijo actual = valor(x)
+        si gana(actual, marca) {
+            mejor = x
+            marca = actual
         }
-        i = i + 1
     }
-    give out
+    dar mejor
 }
 
-act contar_si(lista, predicado) {
-    def filtrados = filter(lista, predicado)
-    give len(filtrados)
-}
-
-act alguno(lista, predicado) => contar_si(lista, predicado) > 0
-act todos(lista, predicado) => contar_si(lista, predicado) == len(lista)
-
-act aplanar(listas) {
-    var out = []
-    loop sub in listas {
-        loop item in sub {
-            push(out, item)
+# Cuántas veces está cada elemento, del más repetido al menos: [{ valor, veces }, ...]
+accion frecuencias(lista: [any]) -> [any] {
+    fijo conteo = []
+    fijo vistos = []
+    bucle x en lista {
+        fijo i = posicion(vistos, x)
+        si i >= 0 {
+            conteo[i].veces += 1
+        } sino {
+            push(vistos, x)
+            push(conteo, { valor: x, veces: 1 })
         }
     }
-    give out
+    dar ordenar_por(conteo, \c => 0 - c.veces)
+}
+
+# ---------- Agrupar y transformar ----------
+
+accion aplanar(listas: [any]) -> [any] {
+    fijo todo = []
+    bucle sub en listas {
+        bucle x en sub { push(todo, x) }
+    }
+    dar todo
 }
 
 # Quita los repetidos y conserva el orden.
-act unicos(lista) {
-    var out = []
-    loop item in lista {
-        when !contains(out, item) => push(out, item)
+accion unicos(lista: [any]) -> [any] {
+    fijo vistos = []
+    bucle x en lista {
+        si !contains(vistos, x) { push(vistos, x) }
     }
-    give out
+    dar vistos
+}
+
+# Un mapa con la lista de elementos de cada grupo. La acción dice el grupo de cada uno.
+accion agrupar_con(lista: [any], grupo: any) -> map {
+    fijo grupos = {}
+    bucle x en lista {
+        fijo nombre = text(grupo(x))
+        si !contains(grupos, nombre) { grupos[nombre] = [] }
+        push(grupos[nombre], x)
+    }
+    dar grupos
+}
+
+# Los resultados parciales de reducir(): acumular([1, 2, 3], 0, \a, b => a + b) da [1, 3, 6].
+accion acumular(lista: [any], inicial: any, accion_acumula: any) -> [any] {
+    dato total = inicial
+    fijo pasos = []
+    bucle x en lista {
+        total = accion_acumula(total, x)
+        push(pasos, total)
+    }
+    dar pasos
+}
+
+# [[0, "a"], [1, "b"]]. Para solo recorrer basta: bucle i, x en lista { ... }
+accion enumerar(lista: [any], desde: int = 0) -> [[any]] {
+    fijo pares = []
+    bucle i, x en lista { push(pares, [desde + i, x]) }
+    dar pares
+}
+
+# ---------- Combinar ----------
+
+# Junta los elementos de igual posición, hasta donde alcance la lista más corta.
+accion emparejar(a: [any], b: [any]) -> [[any]] =>
+    map(0..int(math.min(len(a), len(b))), \i => [a[i], b[i]])
+
+# Un elemento de cada lista por turno: intercalar([1, 2, 3], ["a"]) da [1, a, 2, 3].
+accion intercalar(a: [any], b: [any]) -> [any] {
+    fijo todo = []
+    bucle i en 0..int(math.max(len(a), len(b))) {
+        si i < len(a) { push(todo, a[i]) }
+        si i < len(b) { push(todo, b[i]) }
+    }
+    dar todo
+}
+
+# Cada elemento de una lista con cada uno de la otra.
+accion cruzar(a: [any], b: [any]) -> [[any]] {
+    fijo pares = []
+    bucle x en a {
+        bucle y en b { push(pares, [x, y]) }
+    }
+    dar pares
+}
+
+# Todas las formas de elegir n elementos, sin importar el orden.
+accion combinaciones(lista: [any], n: int) -> [[any]] {
+    si n <= 0 => dar [[]]
+    fijo todas = []
+    bucle i, x en lista {
+        bucle resto en combinaciones(cortar(lista, i + 1), n - 1) { push(todas, [x, ...resto]) }
+    }
+    dar todas
+}
+
+# Todas las formas de ordenar la lista. Crecen muy rápido: con 10 elementos son 3.628.800.
+accion permutaciones(lista: [any]) -> [[any]] {
+    si len(lista) == 0 => dar [[]]
+    fijo todas = []
+    bucle i, x en lista {
+        fijo otros = [...cortar(lista, 0, i), ...cortar(lista, i + 1)]
+        bucle resto en permutaciones(otros) { push(todas, [x, ...resto]) }
+    }
+    dar todas
 }
 
 # Como map, pero cada elemento se procesa en su propia tarea. Útil para descargas u otros
-# trabajos que esperan; cada tarea trabaja sobre una copia de las variables.
-act mapear_paralelo(lista, accion_item) => map(lista, \x => spawn { give accion_item(x) }) |> wait
+# trabajos que esperan; cada tarea trabaja sobre una copia de las variables. Para no saturar
+# el equipo, como máximo trabajan 'a_la_vez' tareas.
+accion mapear_paralelo(lista: [any], accion_item: any, a_la_vez: int = 32) -> [any] =>
+    trozos(lista, a_la_vez)
+    |> map(\grupo => esperar(map(grupo, \x => paralelo { dar accion_item(x) })))
+    |> aplanar

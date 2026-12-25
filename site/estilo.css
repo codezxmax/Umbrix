@@ -73,14 +73,20 @@ select { font: inherit; color: inherit; background: var(--hoja); border: 1px sol
 .capas pre { pointer-events: none; min-width: 100%; }
 .capas textarea { width: 100%; height: 100%; border: 0; resize: none; overflow: hidden; background: transparent; color: transparent; caret-color: var(--tinta); white-space: pre; outline-offset: -3px; }
 .capas textarea::selection { background: #a9c2ff; color: transparent; }
+.resultado { background: var(--cielo); display: flex; flex-direction: column; }
+.resultado .salida { flex: 1; }
+.dibujo:empty { display: none; }
+.dibujo { padding: 1.1rem 1.25rem .5rem; }
+.dibujo canvas { display: block; max-width: 100%; height: auto; border-radius: 4px; touch-action: none; }
 .salida { background: var(--cielo); overflow: auto; max-height: 36rem; white-space: pre-wrap; overflow-wrap: anywhere; }
-.salida .error { color: var(--mal); }
+.salida .error { color: var(--mal); white-space: pre; }
 .salida .vacia { color: var(--gris); }
 .atajos { background: var(--hoja); border-top: 1px solid var(--linea); border-radius: 0 0 10px 10px; margin: 0; padding: .6rem 1.25rem; font-size: .9rem; color: var(--gris); }
 
 .pal { color: var(--ultramar); font-weight: 700; }
 .txt { color: #0c6b4f; }
 .num { color: #a13c06; }
+.tipo { color: #7a2a8c; }
 .com { color: #66719a; }
 .cambio { animation: cambio 1.1s ease-out; border-radius: 3px; }
 @keyframes cambio { from { background: #ffd666; } to { background: transparent; } }
@@ -113,7 +119,29 @@ footer p { max-width: 1240px; margin: 0 auto; }
 /* Va al final porque la propiedad 'font' la restablece: "fi" debe ocupar dos letras. */
 code, .capas pre, .capas textarea, .salida, .orden, .mensaje { font-variant-ligatures: none; }
 
+/* Curso */
+.curso { max-width: 1240px; margin: 0 auto; padding: clamp(1.5rem, 4vw, 3rem) var(--margen) 4rem; display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: 2rem clamp(2rem, 4vw, 4rem); }
+.temas { list-style: none; margin: 0; padding: 0; counter-reset: tema; }
+.temas button { width: 100%; text-align: left; background: none; color: var(--tinta); font-weight: 400; padding: .42rem .7rem; display: flex; gap: .7rem; }
+.temas button::before { counter-increment: tema; content: counter(tema); min-width: 1.4em; color: var(--gris); font-variant-numeric: tabular-nums; }
+.temas button:hover { background: var(--cielo); }
+.temas .hecha::before { content: "✓"; color: #0c6b4f; font-weight: 700; }
+.temas [aria-current] { background: var(--cielo); font-weight: 700; }
+.leccion h1 { font-size: clamp(1.8rem, 1.3rem + 2vw, 2.7rem); color: inherit; margin: 0 0 1rem; max-width: none; }
+.leccion p { max-width: 65ch; }
+.leccion .hojas { grid-template-columns: minmax(0, 1fr); min-height: 0; border: 1px solid var(--linea); border-radius: 10px; overflow: hidden; margin: 1.4rem 0 1rem; }
+.leccion .codigo { border: 0; min-height: 13rem; max-height: none; }
+.leccion .salida { min-height: 5rem; }
+.acciones { display: flex; flex-wrap: wrap; gap: .7rem; align-items: center; }
+.aviso { margin-top: 1.2rem; padding: 1rem 1.3rem; border-radius: 8px; background: var(--cielo); }
+.aviso p:last-child { margin: 0; }
+.aviso.bien { background: #dcf3ea; color: #08422f; }
+.aviso pre { margin: .3rem 0 .8rem; font: 450 .95rem/1.6 var(--texto-cod); white-space: pre-wrap; }
+
 @media (max-width: 860px) {
+  .curso { grid-template-columns: minmax(0, 1fr); }
+  .temas { display: flex; overflow-x: auto; gap: .3rem; padding-bottom: .5rem; }
+  .temas button { white-space: nowrap; }
   .dos, .ayuda, .app, .hojas { grid-template-columns: minmax(0, 1fr); }
   .hojas { min-height: 0; }
   .codigo { max-height: 60vh; }

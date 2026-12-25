@@ -3,72 +3,60 @@
   Vectores, producto punto, funciones de activación (ReLU, Sigmoid) y descenso de gradiente.
 ###
 
-act vec_suma(a, b) {
-    var out = []
-    var i = 0
-    loop while i < len(a) {
-        push(out, float(a[i]) + float(b[i]))
-        i = i + 1
-    }
-    give out
+accion _mismo_largo(a: any, b: any) {
+    si len(a) != len(b) => fallar("Los vectores tienen {len(a)} y {len(b)} elementos")
 }
 
-act vec_escala(v, k: float) => map(v, \x => float(x) * k)
-
-act dot(a, b) -> float {
-    var acc = 0.0
-    var i = 0
-    loop while i < len(a) {
-        acc = acc + float(a[i]) * float(b[i])
-        i = i + 1
-    }
-    give acc
+accion vec_suma(a: any, b: any) -> [float] {
+    _mismo_largo(a, b)
+    dar map(0..len(a), \i => float(a[i]) + float(b[i]))
 }
 
-act relu(x: float) -> float {
-    when x > 0.0 => give x
-    give 0.0
+accion vec_escala(v: any, k: float) -> [float] => map(v, \x => float(x) * k)
+
+accion dot(a: any, b: any) -> float {
+    _mismo_largo(a, b)
+    dato total = 0.0
+    bucle i, x en a { total += float(x) * float(b[i]) }
+    dar total
 }
 
-act sigmoid(x: float) -> float => 1.0 / (1.0 + math.pow(math.e, -x))
+accion relu(x: float) -> float => si x > 0.0 { x } sino { 0.0 }
 
-act mse(predicciones, reales) -> float {
-    var acc = 0.0
-    var i = 0
-    def n = len(predicciones)
-    when n == 0 => give 0.0
-    loop while i < n {
-        def diff = float(predicciones[i]) - float(reales[i])
-        acc = acc + diff * diff
-        i = i + 1
+accion sigmoid(x: float) -> float => 1.0 / (1.0 + math.exp(-x))
+
+# Error cuadrático medio: qué tan lejos quedaron las predicciones.
+accion mse(predicciones: any, reales: any) -> float {
+    _mismo_largo(predicciones, reales)
+    si len(reales) == 0 => dar 0.0
+    dato total = 0.0
+    bucle i, p en predicciones {
+        fijo diferencia = float(p) - float(reales[i])
+        total += diferencia * diferencia
     }
-    give acc / float(n)
+    dar total / float(len(reales))
 }
 
 # Entrena una neurona lineal y = w*x + b usando descenso de gradiente puro en .urx!
-act entrenar_lineal(xs, ys, lr: float, epocas: int) {
-    var w = 0.0
-    var b = 0.0
-    def n = float(len(xs))
-
-    loop epocas {
-        var dw = 0.0
-        var db = 0.0
-        var i = 0
-        loop while i < len(xs) {
-            def x = float(xs[i])
-            def y = float(ys[i])
-            def pred = w * x + b
-            def err = pred - y
-            dw = dw + (2.0 * err * x) / n
-            db = db + (2.0 * err) / n
-            i = i + 1
+accion entrenar_lineal(xs: any, ys: any, lr: float, epocas: int) -> map {
+    _mismo_largo(xs, ys)
+    si len(xs) == 0 => fallar("No hay datos con que entrenar")
+    fijo n = float(len(xs))
+    dato w = 0.0
+    dato b = 0.0
+    bucle epocas {
+        dato dw = 0.0
+        dato db = 0.0
+        bucle i, dato_x en xs {
+            fijo x = float(dato_x)
+            fijo sobra = w * x + b - float(ys[i])
+            dw += 2.0 * sobra * x / n
+            db += 2.0 * sobra / n
         }
-        w = w - lr * dw
-        b = b - lr * db
+        w -= lr * dw
+        b -= lr * db
     }
-
-    give { w: w, b: b }
+    dar { w: w, b: b }
 }
 
-act predecir_lineal(modelo_ml, x: float) -> float => modelo_ml.w * x + modelo_ml.b
+accion predecir_lineal(modelo_ml: any, x: float) -> float => modelo_ml.w * x + modelo_ml.b

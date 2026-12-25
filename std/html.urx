@@ -4,28 +4,28 @@
 ###
 
 # Convierte texto cualquiera (por ejemplo, lo que escribió un usuario) en HTML inofensivo.
-act escapar_html(texto: text) -> text => web.escape(texto)
+accion escapar_html(texto: text) -> text => web.escape(texto)
 
-act tag(nombre: text, attrs: text, contenido: text) -> text {
-    when len(attrs) > 0 => give "<{nombre} {attrs}>{contenido}</{nombre}>"
-    give "<{nombre}>{contenido}</{nombre}>"
+accion tag(nombre: text, attrs: text, contenido: text) -> text {
+    si len(attrs) > 0 => dar "<{nombre} {attrs}>{contenido}</{nombre}>"
+    dar "<{nombre}>{contenido}</{nombre}>"
 }
 
-act div(clase: text, contenido: text) -> text => tag("div", "class=\"{clase}\"", contenido)
+accion div(clase: text, contenido: text) -> text => tag("div", "class=\"{web.escape(clase)}\"", contenido)
 
 # Estas reciben texto normal y lo escapan. Para anidar etiquetas usa tag() o div().
-act h1(texto: text) -> text => tag("h1", "", web.escape(texto))
-act h2(texto: text) -> text => tag("h2", "", web.escape(texto))
-act p(texto: text) -> text => tag("p", "", web.escape(texto))
-act badge(texto: text) -> text => tag("span", "class=\"ux-badge\"", web.escape(texto))
-act card(titulo: text, cuerpo: text) -> text => div("ux-card", h2(titulo) + div("ux-body", cuerpo))
+accion h1(texto: text) -> text => tag("h1", "", web.escape(texto))
+accion h2(texto: text) -> text => tag("h2", "", web.escape(texto))
+accion p(texto: text) -> text => tag("p", "", web.escape(texto))
+accion badge(texto: text) -> text => tag("span", "class=\"ux-badge\"", web.escape(texto))
+accion card(titulo: text, cuerpo: text) -> text => div("ux-card", h2(titulo) + div("ux-body", cuerpo))
 
-act layout_oscuro(titulo: text, cuerpo: text) -> text {
-    def css = "body\{font-family:system-ui;background:#0b0f19;color:#e6edf7;margin:0;padding:32px;\}"
+accion layout_oscuro(titulo: text, cuerpo: text) -> text {
+    fijo css = "body\{font-family:system-ui;background:#0b0f19;color:#e6edf7;margin:0;padding:32px;\}"
         + ".ux-wrap\{max-width:960px;margin:0 auto;\}"
         + ".ux-card\{background:#121827;border:1px solid #232d45;border-radius:14px;padding:20px;margin-bottom:16px;\}"
         + ".ux-badge\{display:inline-block;padding:4px 10px;border-radius:999px;background:#7c5cff33;color:#c7b8ff;font-size:12px;\}"
-    def head = tag("head", "", "<meta charset=\"UTF-8\">" + tag("title", "", web.escape(titulo)) + tag("style", "", css))
-    def body = tag("body", "", div("ux-wrap", cuerpo))
-    give "<!DOCTYPE html>" + tag("html", "lang=\"es\"", head + body)
+    fijo head = tag("head", "", "<meta charset=\"UTF-8\">" + tag("title", "", web.escape(titulo)) + tag("style", "", css))
+    fijo body = tag("body", "", div("ux-wrap", cuerpo))
+    dar "<!DOCTYPE html>" + tag("html", "lang=\"es\"", head + body)
 }

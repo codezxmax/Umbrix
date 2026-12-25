@@ -1,0 +1,67 @@
+###
+  Avisos del compilador: qué está mal, en qué lugar del código y cómo arreglarlo.
+###
+
+usar "std/text"
+
+# Un trozo del código: desde qué letra hasta cuál, y en qué línea y columna empieza.
+# Dos lugares se suman: 'a.lugar + b.lugar' abarca de uno a otro.
+estructura Lugar {
+    desde: int,
+    hasta: int,
+    linea: int,
+    columna: int,
+    # Número del archivo dentro del proyecto. El 0 es el programa.
+    archivo: int = 0,
+    accion mas(self, otro: Lugar) -> Lugar => Lugar {
+        desde: math.min(self.desde, otro.desde),
+        hasta: math.max(self.hasta, otro.hasta),
+        linea: self.linea,
+        columna: self.columna,
+        archivo: self.archivo
+    }
+}
+
+estructura Aviso {
+    clase: text,
+    mensaje: text,
+    lugar: Lugar,
+    ayuda: text? = nulo
+}
+
+# 'fallar' solo lleva un texto, así que el aviso completo espera aquí a quien lo rescate.
+dato _pendiente: Aviso? = nulo
+
+accion lanzar(aviso: Aviso) {
+    _pendiente = aviso
+    fallar(aviso.mensaje)
+}
+
+accion error_de_sintaxis(mensaje: text, lugar: Lugar, ayuda: text? = nulo) =>
+    lanzar(Aviso { clase: "Error de sintaxis", mensaje: mensaje, lugar: lugar, ayuda: ayuda })
+
+# El aviso que acaba de lanzarse. Un error de otro tipo sigue su camino.
+accion recoger(motivo: text) -> Aviso {
+    fijo aviso = _pendiente
+    si aviso == nulo { fallar(motivo) }
+    _pendiente = nulo
+    dar aviso
+}
+
+# El aviso con la línea del código y una marca debajo de lo que falla.
+accion mostrar_aviso(aviso: Aviso, archivo: text, codigo: text) -> text {
+    fijo { linea, columna, desde, hasta } = aviso.lugar
+    fijo partes = ["{aviso.clase}: {aviso.mensaje}", "  --> {archivo}:{linea}:{columna}"]
+    fijo renglones = lineas(codigo)
+    si linea < len(renglones) || (linea == len(renglones) && renglones[linea - 1] != "") {
+        fijo renglon = replace(renglones[linea - 1], "\r", "")
+        fijo margen = repetir(" ", len(text(linea)))
+        fijo caben = math.max(len(renglon) - columna + 1, 1)
+        fijo marca = repetir("^", math.min(math.max(hasta - desde, 1), caben))
+        push(partes, "  {margen} |")
+        push(partes, "  {linea} | {renglon}")
+        push(partes, "  {margen} | {repetir(" ", columna - 1)}{marca}")
+    }
+    si aviso.ayuda != nulo { push(partes, "  ayuda: {aviso.ayuda}") }
+    dar join(partes, "\n")
+}
