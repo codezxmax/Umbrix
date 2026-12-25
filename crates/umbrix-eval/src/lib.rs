@@ -938,6 +938,15 @@ impl Interpreter {
             // Split path and query string
             let (path, query_map) = parse_path_and_query(&raw_target);
 
+            // Handle CORS preflight OPTIONS automatically for SPA/mobile frontends
+            if method == "OPTIONS" {
+                let preflight = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let mut writer = stream;
+                let _ = writer.write_all(preflight.as_bytes());
+                let _ = writer.flush();
+                continue;
+            }
+
             let mut req_map = HashMap::new();
             req_map.insert("method".to_string(), Value::Text(method.clone()));
             req_map.insert("path".to_string(), Value::Text(path.clone()));

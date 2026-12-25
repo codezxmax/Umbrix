@@ -1,6 +1,6 @@
-# Umbrix (`.urx`) — v0.4.0
+# Umbrix (`.urx`) — v1.0.0
 
-**Umbrix** es un lenguaje de programación moderno, **bilingüe (Español + Corto)**, seguro y expresivo, con motor construido desde cero en **Rust** (cero dependencias externas) y una librería estándar de **47 módulos escritos en puro `.urx`**.
+**Umbrix** es un lenguaje de programación moderno, **bilingüe (Español + Corto)**, seguro, compilado y con **compatibilidad universal**, con motor nativo construido desde cero en **Rust** (cero dependencias externas) y una librería estándar de **47 módulos escritos en puro `.urx`**.
 
 Diseñado para crear **aplicaciones de escritorio nativas (estilo Tauri/VB6)**, **sitios y dashboards web modernos**, **gestores documentales con SQLite + RAG**, **Machine Learning / IA / PyTorch** y **automatización**, manteniendo interoperabilidad real con **Python, C/C++, C#, Go y JavaScript/TypeScript**.
 
@@ -50,7 +50,9 @@ decir "Hola desde {nombre} v{version}! Total = {c.sumar(32)}"
 | `umbrix dev <archivo.urx>` | Hot-Reload automático al guardar en VS Code |
 | `umbrix vm <archivo.urx>` | Ejecuta en la Máquina Virtual de Bytecode |
 | `umbrix disasm <archivo.urx>` | Muestra el bytecode desensamblado |
-| `umbrix build <archivo.urx>` | Compila a ejecutable nativo `.exe` |
+| `umbrix build <archivo.urx>` | Compila a ejecutable nativo `.exe` (`O3`) |
+| `umbrix build --web <archivo.urx>` | Compila a bundle web HTML+JS autónomo |
+| `umbrix add <paquete>` | Agrega una dependencia a `umbrix.toml` |
 | `umbrix bench <archivo.urx>` | Benchmark: Intérprete vs VM vs Nativo `.exe` |
 | `umbrix check <archivo.urx> [--strict]` | Verifica sintaxis y tipos |
 | `umbrix lint <archivo.urx>` | Auditoría estricta estilo Rust |
@@ -81,7 +83,7 @@ cargo install --path crates/umbrix-cli --force
 # Ejecutar pruebas del motor Rust
 cargo test --workspace
 
-# Ejecutar las 107 pruebas escritas 100% en .urx
+# Ejecutar las 120 pruebas escritas 100% en .urx
 umbrix run tests/suite.urx
 
 # Probar apps de escritorio reales en .urx

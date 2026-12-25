@@ -348,4 +348,10 @@ def sse_resp = web.sse(["Hola ", "Umbrix ", "SSE!"])
 test_contiene("web.sse content_type", sse_resp.content_type, "text/event-stream")
 test_contiene("web.sse data chunk", sse_resp.body, "data: Umbrix ")
 
+# 41. v1.0.0 Compatibilidad Universal (std/interop.urx)
+def runtimes = compat_detectar()
+test_verdad("compat detecta Rust", runtimes.rust)
+test_verdad("compat detecta Python", runtimes.python)
+test_verdad("compat detecta Node.js", runtimes.node)
+
 test_resumen()

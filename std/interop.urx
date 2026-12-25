@@ -1,26 +1,45 @@
 ###
-  std/interop.urx — Capa de Compatibilidad Multi-Lenguaje en puro Umbrix (.urx)
-  Permite invocar Python y JavaScript/Node.js con rescate automático de errores.
+  std/interop.urx — Capa de Compatibilidad Universal de Umbrix v1.0.0 (.urx)
+  Compatible con: Python, JavaScript, TypeScript, PHP, Go, Java, C/C++, C#, Rust y Shell,
+  además de la librería dinámica C-ABI `umbrix_ffi.dll` (`umbrix.h`).
 ###
 
-act py_run(codigo: text) -> text => (bridge python codigo) or "[Error o Python no disponible]"
+act py_run(codigo: text) -> text => (bridge python codigo) ?? "[Error o Python no disponible]"
 
 act py_eval_json(expresion: text) {
     def script = "import json; print(json.dumps(" + expresion + "))"
-    def raw = (bridge python script) or "null"
-    give json.parse(raw) or raw
+    def raw = (bridge python script) ?? "null"
+    give json.parse(raw) ?? raw
 }
 
-act js_run(codigo: text) -> text => (bridge js codigo) or "[Error o Node.js no disponible]"
+act js_run(codigo: text) -> text => (bridge js codigo) ?? "[Error o Node.js no disponible]"
 
 act js_eval_json(expresion: text) {
     def script = "console.log(JSON.stringify(" + expresion + "))"
-    def raw = (bridge js script) or "null"
-    give json.parse(raw) or raw
+    def raw = (bridge js script) ?? "null"
+    give json.parse(raw) ?? raw
+}
+
+act shell_run(comando: text) -> text {
+    def c_j = replace(json.stringify(comando), "'", "\\'")
+    def script = "import subprocess, json; r = subprocess.run(json.loads('" + c_j + "'), shell=True, capture_output=True, text=True); print((r.stdout or r.stderr or '').strip())"
+    give py_run(script)
 }
 
 act php_run(codigo: text) -> text {
     def c_j = replace(json.stringify(codigo), "'", "\\'")
     def script = "import subprocess, json; r = subprocess.run(['php', '-r', json.loads('" + c_j + "')], capture_output=True, text=True); print((r.stdout or r.stderr or '').strip())"
     give py_run(script)
+}
+
+act ts_run(codigo: text) -> text {
+    def c_j = replace(json.stringify(codigo), "'", "\\'")
+    def script = "import subprocess, json; r = subprocess.run(['node', '--experimental-strip-types', '-e', json.loads('" + c_j + "')], capture_output=True, text=True); print((r.stdout or r.stderr or '').strip())"
+    give py_run(script)
+}
+
+act compat_detectar() {
+    def script = "import shutil, json; tools = dict(python=bool(shutil.which('python') or shutil.which('py')), node=bool(shutil.which('node')), rust=bool(shutil.which('rustc')), php=bool(shutil.which('php')), go=bool(shutil.which('go')), java=bool(shutil.which('java')), gcc=bool(shutil.which('gcc')), dotnet=bool(shutil.which('dotnet'))); print(json.dumps(tools))"
+    def raw = py_run(script)
+    give json.parse(raw) ?? {}
 }

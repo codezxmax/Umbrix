@@ -53,6 +53,27 @@ fn main() {
             }
         }
         "build" => {
+            if args.get(1).map(|s| s.as_str()) == Some("--web") {
+                let Some(path) = args.get(2) else {
+                    eprintln!("Uso: umbrix build --web <archivo.urx> [-o salida.html]");
+                    process::exit(1);
+                };
+                let out_html = if args.get(3).map(|s| s.as_str()) == Some("-o") {
+                    args.get(4).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("dist/index.html"))
+                } else {
+                    let mut p = PathBuf::from(path);
+                    p.set_extension("html");
+                    p
+                };
+                match tools::build_web_bundle(path, &out_html) {
+                    Ok(()) => println!("Bundle web generado: '{}'", out_html.display()),
+                    Err(e) => {
+                        eprintln!("{}", e);
+                        process::exit(1);
+                    }
+                }
+                return;
+            }
             let Some(path) = args.get(1) else {
                 eprintln!("Uso: umbrix build <archivo.urx> [-o salida.exe]");
                 process::exit(1);
@@ -64,6 +85,19 @@ fn main() {
             };
             if let Err(code) = build_file(path, &out_path) {
                 process::exit(code);
+            }
+        }
+        "add" => {
+            let Some(pkg) = args.get(1) else {
+                eprintln!("Uso: umbrix add <paquete>");
+                process::exit(1);
+            };
+            match tools::add_package(pkg) {
+                Ok(()) => println!("Dependencia '{}' agregada a umbrix.toml.", pkg),
+                Err(e) => {
+                    eprintln!("{}", e);
+                    process::exit(1);
+                }
             }
         }
         "new" => {
@@ -217,6 +251,8 @@ fn print_help() {
     println!("  umbrix vm <archivo.urx>             Ejecuta en la Máquina Virtual de Bytecode");
     println!("  umbrix disasm <archivo.urx>         Muestra el bytecode desensamblado");
     println!("  umbrix build <archivo.urx> [-o out] Compila a ejecutable nativo (.exe)");
+    println!("  umbrix build --web <archivo.urx>    Compila a bundle web HTML+JS autónomo");
+    println!("  umbrix add <paquete>                Agrega una dependencia a umbrix.toml");
     println!("  umbrix new <proyecto>               Crea un proyecto nuevo con umbrix.toml");
     println!("  umbrix fmt <archivo.urx>            Formatea un archivo Umbrix (.urx)");
     println!("  umbrix check <archivo.urx> [--strict] Verifica sintaxis y tipos");

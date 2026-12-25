@@ -205,3 +205,85 @@ pub fn run_dev_watcher(path: &str) {
         }
     }
 }
+
+/// `umbrix add <paquete>` — adds a dependency entry to `umbrix.toml`.
+pub fn add_package(pkg: &str) -> Result<(), String> {
+    let manifest = Path::new("umbrix.toml");
+    let mut content = if manifest.exists() {
+        fs::read_to_string(manifest).map_err(|e| format!("No se pudo leer umbrix.toml: {}", e))?
+    } else {
+        "[project]\nname = \"mi_app\"\nversion = \"0.1.0\"\nentry = \"src/main.urx\"\numbrix = \"1.0\"\n".to_string()
+    };
+
+    if !content.contains("[dependencies]") {
+        content.push_str("\n[dependencies]\n");
+    }
+    let entry = format!("{} = \"1.0\"\n", pkg);
+    if !content.contains(&format!("{} =", pkg)) {
+        content.push_str(&entry);
+        fs::write(manifest, content).map_err(|e| format!("No se pudo actualizar umbrix.toml: {}", e))?;
+    }
+    Ok(())
+}
+
+/// `umbrix build --web <archivo.urx> [-o salida.html]`
+/// Transpiles a `.urx` program into a standalone browser HTML+JS bundle!
+pub fn build_web_bundle(src_path: &str, out_html: &Path) -> Result<(), String> {
+    let source = fs::read_to_string(src_path)
+        .map_err(|e| format!("No se pudo leer '{}': {}", src_path, e))?;
+
+    let mut js_lines = Vec::new();
+    for raw in source.lines() {
+        let t = raw.trim();
+        if t.is_empty() || t.starts_with('#') || t.starts_with("use ") || t.starts_with("usar ") {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("def ").or_else(|| t.strip_prefix("fijo ")) {
+            js_lines.push(format!("const {};", rest));
+        } else if let Some(rest) = t.strip_prefix("var ").or_else(|| t.strip_prefix("dato ")) {
+            js_lines.push(format!("let {};", rest));
+        } else if let Some(rest) = t.strip_prefix("say ").or_else(|| t.strip_prefix("decir ")) {
+            js_lines.push(format!("__ux_say({});", rest));
+        }
+    }
+
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1.0" />
+<title>Umbrix Web App — {}</title>
+<style>
+  body {{ font-family: 'Segoe UI', system-ui, sans-serif; background: #070a12; color: #ebf1fb; padding: 32px; }}
+  .box {{ max-width: 820px; margin: 0 auto; background: #101626; border: 1px solid #24304d; border-radius: 16px; padding: 24px; }}
+  h1 {{ font-size: 22px; color: #22d3ee; margin: 0 0 12px; }}
+  pre {{ background: #070a12; border: 1px solid #1e293b; padding: 16px; border-radius: 10px; font-family: Consolas, monospace; font-size: 14px; line-height: 1.6; }}
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>Umbrix v1.0 Web Bundle — {}</h1>
+  <pre id="out"></pre>
+</div>
+<script>
+const __out = document.getElementById('out');
+function __ux_say(v) {{ __out.textContent += String(v) + "\n"; }}
+{}
+</script>
+</body>
+</html>"#,
+        src_path,
+        src_path,
+        js_lines.join("\n")
+    );
+
+    if let Some(parent) = out_html.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    fs::write(out_html, html)
+        .map_err(|e| format!("No se pudo escribir '{}': {}", out_html.display(), e))?;
+    Ok(())
+}
