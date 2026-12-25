@@ -2,6 +2,13 @@
   <img src="assets/umbrix-icon.svg" alt="Umbrix Logo" width="128" height="128" />
 </p>
 
+<p align="center">
+  <img src="https://img.shields.io/badge/Language-Umbrix%20(.urx)-2563EB?style=for-the-badge" alt="Umbrix (.urx)" />
+  <img src="https://img.shields.io/badge/Version-v1.0.0-22D3EE?style=for-the-badge" alt="Version v1.0.0" />
+  <img src="https://img.shields.io/badge/Stdlib-47%20m%C3%B3dulos%20.urx-1D4ED8?style=for-the-badge" alt="47 módulos .urx" />
+  <img src="https://img.shields.io/badge/Tests-120%2F120%20.urx-10B981?style=for-the-badge" alt="120/120 Tests" />
+</p>
+
 # Umbrix (`.urx`) — v1.0.0
 
 **Umbrix** es un lenguaje de programación moderno, **bilingüe (Español + Corto)**, seguro, compilado y con **compatibilidad universal**, con motor nativo construido desde cero en **Rust** (cero dependencias externas) y una librería estándar de **47 módulos escritos en puro `.urx`**.

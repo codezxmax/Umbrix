@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.urx linguist-detectable=true
+docs/api.html linguist-generated=true
+editors/*.vsix binary
+assets/*.png binary
