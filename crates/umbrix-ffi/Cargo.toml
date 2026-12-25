@@ -7,7 +7,6 @@ edition.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-umbrix-lexer = { path = "../umbrix-lexer" }
-umbrix-parser = { path = "../umbrix-parser" }
+umbrix-ast = { path = "../umbrix-ast" }
 umbrix-typecheck = { path = "../umbrix-typecheck" }
 umbrix-eval = { path = "../umbrix-eval" }

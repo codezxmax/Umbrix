@@ -77,7 +77,7 @@ act vista_principal(req) {
     def tab_play = "<div id=\"tab-play\" class=\"ux-tab-panel\">"
         + ui_card(
             "Playground Umbrix (.urx) en Vivo",
-            "<textarea id=\"urx-code\" rows=\"8\"># Escribe código Umbrix (.urx) y dale a Ejecutar!\nact doble(x: int) -> int => x * 2\ndef total = [1, 2, 3, 4, 5] |> map(doble) |> sum\nsay \"Resultado en vivo: {total}\"</textarea>"
+            "<textarea id=\"urx-code\" rows=\"8\"># Escribe código Umbrix (.urx) y dale a Ejecutar!\nact doble(x: int) -> int => x * 2\ndef total = [1, 2, 3, 4, 5] |> map(doble) |> sum\nsay \"Resultado en vivo: \{total\}\"</textarea>"
             + ui_btn("▶ Ejecutar .urx", "runUrx()")
             + "<pre id=\"urx-out\" style=\"margin-top:12px;\">Pulsa Ejecutar para correr tu código .urx...</pre>"
         )

@@ -1,5 +1,6 @@
 use std::fmt;
 use std::rc::Rc;
+use umbrix_ast::Span;
 
 #[derive(Debug, Clone)]
 pub enum OpCode {
@@ -26,6 +27,12 @@ pub enum OpCode {
     BuildList(usize),
     ConcatText(usize),
     IndexGet,
+    /// Replaces a text on top of the stack with the list of its characters.
+    IterItems,
+    /// Fails unless the top of the stack is a bool.
+    AssertBool,
+    /// Drops the top `n` values.
+    PopN(usize),
     Jump(usize),
     JumpIfFalse(usize),
     Call(usize),
@@ -47,7 +54,8 @@ pub enum VmValue {
     Float(f64),
     Bool(bool),
     Text(String),
-    List(Vec<VmValue>),
+    /// Lists never change inside the VM, so copies share the same storage.
+    List(Rc<Vec<VmValue>>),
     Function(Rc<VmFunction>),
     Builtin(String),
     Void,
@@ -63,6 +71,9 @@ impl VmValue {
             (VmValue::Bool(a), VmValue::Bool(b)) => a == b,
             (VmValue::Text(a), VmValue::Text(b)) => a == b,
             (VmValue::Void, VmValue::Void) => true,
+            (VmValue::List(a), VmValue::List(b)) => {
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.equals(y))
+            }
             _ => false,
         }
     }
@@ -91,6 +102,9 @@ pub struct Chunk {
     pub code: Vec<OpCode>,
     pub constants: Vec<VmValue>,
     pub names: Vec<String>,
+    /// Source position of each instruction, for error messages.
+    pub spans: Vec<Span>,
+    pub span: Span,
 }
 
 impl Chunk {
@@ -114,6 +128,7 @@ impl Chunk {
 
     pub fn emit(&mut self, op: OpCode) -> usize {
         self.code.push(op);
+        self.spans.push(self.span);
         self.code.len() - 1
     }
 

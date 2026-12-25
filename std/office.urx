@@ -21,11 +21,11 @@ accion doc_a_markdown(doc) -> text {
 }
 
 accion doc_a_html(doc) -> text {
-    dato body = "<h1>{doc.titulo}</h1>"
+    dato body = "<h1>{web.escape(doc.titulo)}</h1>"
     bucle sec en doc.secciones {
-        body = body + "<h2>{sec.subtitulo}</h2><p>{sec.parrafo}</p>"
+        body = body + "<h2>{web.escape(sec.subtitulo)}</h2><p>{web.escape(sec.parrafo)}</p>"
     }
-    dar "<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"UTF-8\"><title>{doc.titulo}</title><style>body\{font-family:Georgia,serif;max-width:800px;margin:40px auto;line-height:1.7;color:#111;\}</style></head><body>{body}</body></html>"
+    dar "<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"UTF-8\"><title>{web.escape(doc.titulo)}</title><style>body\{font-family:Georgia,serif;max-width:800px;margin:40px auto;line-height:1.7;color:#111;\}</style></head><body>{body}</body></html>"
 }
 
 # --- Hojas de cálculo ---

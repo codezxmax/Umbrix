@@ -1,80 +1,94 @@
 use std::env;
 use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path};
+use umbrix_eval::modules::{find_std_dir, Project, BUNDLE_DIR_VAR, PACKAGES_DIR};
 use umbrix_eval::Interpreter;
-use umbrix_lexer::Lexer;
-use umbrix_parser::Parser;
 
+const ENTRY_NAME: &str = "__entry.urx";
 const BUNDLE_MAGIC: &[u8; 16] = b"UMBRIX_BUNDLE_V1";
 
 /// Checks if the current executable contains an appended Umbrix bundle.
 /// If so, extracts its files into a temporary directory, runs `__entry.urx`,
 /// cleans up, and returns `Some(exit_code)`.
 pub fn try_run_embedded_bundle() -> Option<i32> {
-    let exe_path = env::current_exe().ok()?;
-    let data = fs::read(&exe_path).ok()?;
-    if data.len() < 24 {
-        return None;
-    }
-
-    let magic_start = data.len() - 16;
-    if &data[magic_start..] != BUNDLE_MAGIC {
-        return None;
-    }
-
-    let len_bytes: [u8; 8] = data[magic_start - 8..magic_start].try_into().ok()?;
-    let payload_len = u64::from_le_bytes(len_bytes) as usize;
-    if payload_len + 24 > data.len() {
-        return None;
-    }
-
-    let payload_start = magic_start - 8 - payload_len;
-    let payload = &data[payload_start..magic_start - 8];
-
-    let temp_root = env::temp_dir().join(format!("umbrix_bundle_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&temp_root);
-    if let Err(e) = unpack_payload(payload, &temp_root) {
-        eprintln!("Error desempaquetando app Umbrix: {}", e);
-        return Some(1);
-    }
-
-    let entry_path = temp_root.join("__entry.urx");
-    let source = match fs::read_to_string(&entry_path) {
-        Ok(s) => s,
+    let payload = read_embedded_payload()?;
+    match run_payload(&payload) {
+        Ok(code) => Some(code),
         Err(e) => {
-            eprintln!("Error leyendo entrada del bundle: {}", e);
-            let _ = fs::remove_dir_all(&temp_root);
-            return Some(1);
+            eprintln!("Error iniciando la app Umbrix: {}", e);
+            Some(1)
         }
-    };
-
-    let code = match Lexer::tokenize(&source).and_then(Parser::parse) {
-        Ok(program) => {
-            let mut interp = Interpreter::new();
-            interp.set_base_dir(&temp_root);
-            match interp.eval_program(&program) {
-                Ok(_) => 0,
-                Err(err) => {
-                    eprint!("{}", err.format_with_source("app.urx", &source));
-                    1
-                }
-            }
-        }
-        Err(errs) => {
-            for d in errs {
-                eprint!("{}", d.format_with_source("app.urx", &source));
-            }
-            1
-        }
-    };
-
-    let _ = fs::remove_dir_all(&temp_root);
-    Some(code)
+    }
 }
 
-/// Bundles `<entry_urx>` + all `std/*.urx` modules + optional extra asset files
-/// into a single standalone `.exe` that runs on any Windows PC without Umbrix or Rust!
+/// Layout: `<umbrix executable><payload><payload length: u64><magic>`. Only the trailer
+/// is read unless there is a payload, since this runs on every start of the CLI.
+fn read_embedded_payload() -> Option<Vec<u8>> {
+    let mut exe = fs::File::open(env::current_exe().ok()?).ok()?;
+    let size = exe.metadata().ok()?.len();
+    let trailer_start = size.checked_sub(24)?;
+    exe.seek(SeekFrom::Start(trailer_start)).ok()?;
+    let mut trailer = [0u8; 24];
+    exe.read_exact(&mut trailer).ok()?;
+    if &trailer[8..] != BUNDLE_MAGIC {
+        return None;
+    }
+    let len = u64::from_le_bytes(trailer[..8].try_into().ok()?);
+    exe.seek(SeekFrom::Start(trailer_start.checked_sub(len)?)).ok()?;
+    let mut payload = vec![0u8; len as usize];
+    exe.read_exact(&mut payload).ok()?;
+    Some(payload)
+}
+
+fn run_payload(payload: &[u8]) -> Result<i32, String> {
+    // Random name, created by us: nobody else can have prepared the folder beforehand.
+    let id = umbrix_eval::native_crypto::uuid_v4()?;
+    let root = env::temp_dir().join(format!("umbrix_bundle_{}", id));
+    fs::create_dir(&root).map_err(|e| format!("no se pudo crear '{}': {}", root.display(), e))?;
+    let on_exit = root.clone();
+    umbrix_eval::set_exit_hook(move || {
+        let _ = fs::remove_dir_all(&on_exit);
+    });
+
+    let result = unpack_payload(payload, &root).and_then(|_| {
+        // Lets the app find the files added with --asset.
+        env::set_var(BUNDLE_DIR_VAR, &root);
+        let entry = root.join(ENTRY_NAME);
+        let source = fs::read_to_string(&entry).map_err(|e| e.to_string())?;
+        let project = match Project::load(ENTRY_NAME, &source, &root) {
+            Ok(p) => p,
+            Err(e) => {
+                e.errors.iter().for_each(|d| eprint!("{}", e.sources.format(d)));
+                return Ok(1);
+            }
+        };
+        let mut interp = Interpreter::new();
+        interp.set_base_dir(&root);
+        interp.set_main_source(ENTRY_NAME, &source);
+        Ok(match interp.eval_program(&project.main) {
+            Ok(_) => 0,
+            Err(err) => {
+                eprint!("{}", interp.format_error(&err));
+                1
+            }
+        })
+    });
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
+/// Files inside a bundle must stay inside its folder.
+fn is_safe_relative(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.contains(['\\', ':'])
+        && Path::new(rel)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// Bundles `<entry_urx>`, the modules it imports, all `std/*.urx` and the optional asset
+/// files into a single executable that runs without Umbrix or Rust installed.
 pub fn create_bundle(
     entry_urx: &str,
     out_exe: &Path,
@@ -88,17 +102,58 @@ pub fn create_bundle(
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let entry_bytes =
         fs::read(entry_path).map_err(|e| format!("No se pudo leer '{}': {}", entry_urx, e))?;
-    files.push(("__entry.urx".to_string(), entry_bytes));
+    let entry_text = std::str::from_utf8(&entry_bytes)
+        .map_err(|_| format!("'{}' no es un archivo de texto UTF-8", entry_urx))?;
+    let entry_dir = match entry_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let project = Project::load(entry_urx, entry_text, entry_dir).map_err(|e| {
+        e.errors
+            .iter()
+            .map(|d| e.sources.format(d))
+            .collect::<String>()
+    })?;
+    let root = entry_dir.canonicalize().map_err(|e| e.to_string())?;
+    for module in project.modules.iter().filter(|m| !m.is_std) {
+        // Installed packages may live in a parent folder; everything else hangs from the app.
+        let packaged = module
+            .path
+            .ancestors()
+            .find(|a| a.file_name().is_some_and(|n| n == PACKAGES_DIR))
+            .and_then(Path::parent);
+        let rel = module
+            .path
+            .strip_prefix(packaged.unwrap_or(&root))
+            .map_err(|_| {
+                format!(
+                    "El módulo '{}' está fuera de la carpeta de la app ('{}') y no se puede empaquetar",
+                    module.path.display(),
+                    root.display()
+                )
+            })?;
+        let bytes = fs::read(&module.path)
+            .map_err(|e| format!("No se pudo leer '{}': {}", module.path.display(), e))?;
+        files.push((rel.to_string_lossy().replace('\\', "/"), bytes));
+    }
+    files.push((ENTRY_NAME.to_string(), entry_bytes));
 
     for asset in extra_assets {
-        let p = Path::new(asset);
-        let bytes = fs::read(p).map_err(|e| format!("No se pudo leer asset '{}': {}", asset, e))?;
+        let bytes =
+            fs::read(asset).map_err(|e| format!("No se pudo leer asset '{}': {}", asset, e))?;
         let rel = asset.replace('\\', "/");
+        let rel = rel.strip_prefix("./").unwrap_or(&rel).to_string();
+        if !is_safe_relative(&rel) {
+            return Err(format!(
+                "La ruta del asset '{}' debe ser relativa a la carpeta actual y sin '..'",
+                asset
+            ));
+        }
         files.push((rel, bytes));
     }
 
     // Include all std/*.urx modules so the bundled .exe works 100% offline on any PC
-    if let Some(std_dir) = locate_std_dir(entry_path) {
+    if let Some(std_dir) = find_std_dir(entry_dir) {
         if let Ok(entries) = fs::read_dir(&std_dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
@@ -142,30 +197,15 @@ pub fn create_bundle(
         .and_then(|_| out.write_all(&(payload.len() as u64).to_le_bytes()))
         .and_then(|_| out.write_all(BUNDLE_MAGIC))
         .map_err(|e| format!("Error escribiendo bundle '{}': {}", out_exe.display(), e))?;
+    drop(out);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(out_exe, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("No se pudo hacer ejecutable '{}': {}", out_exe.display(), e))?;
+    }
 
     Ok(files.len())
-}
-
-fn locate_std_dir(entry_path: &Path) -> Option<PathBuf> {
-    let cwd_std = PathBuf::from("std");
-    if cwd_std.is_dir() {
-        return Some(cwd_std);
-    }
-    if let Some(parent) = entry_path.parent() {
-        for anc in parent.ancestors() {
-            let cand = anc.join("std");
-            if cand.is_dir() {
-                return Some(cand);
-            }
-        }
-    }
-    if let Ok(home) = env::var("USERPROFILE").or_else(|_| env::var("HOME")) {
-        let global_std = PathBuf::from(home).join(".umbrix").join("std");
-        if global_std.is_dir() {
-            return Some(global_std);
-        }
-    }
-    None
 }
 
 fn pack_payload(files: &[(String, Vec<u8>)]) -> Vec<u8> {
@@ -202,12 +242,15 @@ fn unpack_payload(payload: &[u8], dest: &Path) -> Result<(), String> {
         cursor += plen;
         let dlen = u64::from_le_bytes(payload[cursor..cursor + 8].try_into().unwrap()) as usize;
         cursor += 8;
-        if cursor + dlen > payload.len() {
+        if dlen > payload.len() - cursor {
             return Err("Payload truncado (data)".into());
         }
         let fdata = &payload[cursor..cursor + dlen];
         cursor += dlen;
 
+        if !is_safe_relative(rel) {
+            return Err(format!("Ruta no permitida en el bundle: '{}'", rel));
+        }
         let target = dest.join(rel);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;

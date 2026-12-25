@@ -4,13 +4,16 @@ mod fmt;
 mod scaffold;
 mod tools;
 mod updater;
+mod webgen;
 
 use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process;
-use umbrix_ast::{Diagnostic, Program, StmtKind};
+use umbrix_ast::visit::prune_unused_acts;
+use umbrix_ast::{Diagnostic, Program};
+use umbrix_eval::modules::{Project, Sources};
 use umbrix_eval::{Interpreter, Value};
 use umbrix_lexer::Lexer;
 use umbrix_parser::Parser;
@@ -20,6 +23,10 @@ use umbrix_vm::{BytecodeCompiler, Vm};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() {
+    umbrix_eval::with_large_stack(run_cli);
+}
+
+fn run_cli() {
     if let Some(code) = bundle::try_run_embedded_bundle() {
         process::exit(code);
     }
@@ -76,12 +83,8 @@ fn main() {
                     p.set_extension("html");
                     p
                 };
-                match tools::build_web_bundle(path, &out_html) {
-                    Ok(()) => println!("Bundle web generado: '{}'", out_html.display()),
-                    Err(e) => {
-                        eprintln!("{}", e);
-                        process::exit(1);
-                    }
+                if let Err(code) = build_web_file(path, &out_html) {
+                    process::exit(code);
                 }
                 return;
             }
@@ -100,17 +103,27 @@ fn main() {
         }
         "add" => {
             let Some(pkg) = args.get(1) else {
-                eprintln!("Uso: umbrix add <paquete>");
+                eprintln!("Uso: umbrix add github:usuario/repositorio");
                 process::exit(1);
             };
             match tools::add_package(pkg) {
-                Ok(()) => println!("Dependencia '{}' agregada a umbrix.toml.", pkg),
+                Ok(name) => println!(
+                    "Dependencia '{}' agregada a umbrix.toml. Impórtala con: usar \"{}\"",
+                    pkg, name
+                ),
                 Err(e) => {
                     eprintln!("{}", e);
                     process::exit(1);
                 }
             }
         }
+        "install" => match tools::install_packages() {
+            Ok(n) => println!("Paquetes instalados: {}", n),
+            Err(e) => {
+                eprintln!("{}", e);
+                process::exit(1);
+            }
+        },
         "new" => {
             let Some(name) = args.get(1) else {
                 eprintln!("Uso: umbrix new <nombre_proyecto>");
@@ -143,7 +156,7 @@ fn main() {
                 process::exit(1);
             };
             let strict = args.iter().any(|a| a == "--strict");
-            if let Err(code) = check_file_mode(path, strict) {
+            if let Err(code) = load_and_check(path, strict) {
                 process::exit(code);
             }
             if strict {
@@ -157,7 +170,7 @@ fn main() {
                 eprintln!("Uso: umbrix lint <archivo.urx>");
                 process::exit(1);
             };
-            if let Err(code) = check_file_mode(path, true) {
+            if let Err(code) = load_and_check(path, true) {
                 process::exit(code);
             }
             println!("OK [LINT]: '{}' sin variables sin usar ni mutabilidad innecesaria.", path);
@@ -182,8 +195,8 @@ fn main() {
                 eprintln!("Uso: umbrix bench <archivo.urx>");
                 process::exit(1);
             };
-            match parse_and_check(path) {
-                Ok((_, prog)) => tools::run_benchmark(path, &prog),
+            match load_and_check(path, false) {
+                Ok(project) => tools::run_benchmark(path, &project),
                 Err(code) => process::exit(code),
             }
         }
@@ -196,7 +209,7 @@ fn main() {
         }
         "bundle" => {
             let Some(path) = args.get(1) else {
-                eprintln!("Uso: umbrix bundle <archivo.urx> [-o salida.exe] [--asset ruta]...");
+                eprintln!("Uso: umbrix bundle <archivo.urx> [-o salida] [--asset ruta]...");
                 process::exit(1);
             };
             let mut out_path = default_exe_path(path);
@@ -312,7 +325,8 @@ fn print_help() {
     println!("  umbrix build --web <archivo.urx>    Compila a bundle web HTML+JS autónomo");
     println!("  umbrix bundle <app.urx> [-o out.exe] Empaqueta app/setup en un .exe único");
     println!("  umbrix update [--check]             Actualiza Umbrix desde GitHub Releases");
-    println!("  umbrix add <paquete>                Agrega una dependencia a umbrix.toml");
+    println!("  umbrix add github:usuario/repo      Descarga un paquete y lo agrega a umbrix.toml");
+    println!("  umbrix install                      Descarga los paquetes de umbrix.toml");
     println!("  umbrix new <proyecto>               Crea un proyecto nuevo con umbrix.toml");
     println!("  umbrix fmt <archivo.urx>            Formatea un archivo Umbrix (.urx)");
     println!("  umbrix check <archivo.urx> [--strict] Verifica sintaxis y tipos");
@@ -336,93 +350,75 @@ fn read_source(path: &str) -> String {
     }
 }
 
-fn parse_and_check(path: &str) -> Result<(String, Program), i32> {
-    let source = read_source(path);
-    let tokens = Lexer::tokenize(&source).map_err(|errs| {
-        print_diagnostics(path, &source, &errs);
-        1
-    })?;
-    let program = Parser::parse(tokens).map_err(|errs| {
-        print_diagnostics(path, &source, &errs);
-        1
-    })?;
-
-    // Skip strict undefined check if file uses dynamic `use` imports (resolved at runtime/expansion).
-    let has_use = program
-        .stmts
-        .iter()
-        .any(|s| matches!(s.kind, StmtKind::Use { .. }));
-    if !has_use {
-        TypeChecker::check_program(&program).map_err(|errs| {
-            print_diagnostics(path, &source, &errs);
-            1
-        })?;
+fn base_dir_of(path: &str) -> &Path {
+    match Path::new(path).parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
     }
-    Ok((source, program))
 }
 
-fn check_file_mode(path: &str, strict: bool) -> Result<(), i32> {
-    let source = read_source(path);
-    let tokens = Lexer::tokenize(&source).map_err(|errs| {
-        print_diagnostics(path, &source, &errs);
-        1
-    })?;
-    let program = Parser::parse(tokens).map_err(|errs| {
-        print_diagnostics(path, &source, &errs);
-        1
-    })?;
-    let has_use = program
-        .stmts
-        .iter()
-        .any(|s| matches!(s.kind, StmtKind::Use { .. }));
-    if has_use && !strict {
-        return Ok(());
+fn print_errors(sources: &Sources, errors: &[Diagnostic]) {
+    for d in errors {
+        eprint!("{}", sources.format(d));
     }
-    let res = if strict {
-        TypeChecker::check_program_strict(&program)
-    } else {
-        TypeChecker::check_program(&program)
-    };
-    res.map_err(|errs| {
-        print_diagnostics(path, &source, &errs);
+}
+
+/// Loads a program with its modules and checks the types of all of them.
+fn load_and_check(path: &str, strict: bool) -> Result<Project, i32> {
+    let source = read_source(path);
+    let project = Project::load(path, &source, base_dir_of(path)).map_err(|e| {
+        print_errors(&e.sources, &e.errors);
         1
-    })
+    })?;
+    let modules: Vec<(&Program, bool)> = project
+        .modules
+        .iter()
+        .map(|m| (&m.program, !m.is_std))
+        .collect();
+    TypeChecker::check_project(&project.main, &modules, strict).map_err(|errs| {
+        print_errors(&project.sources, &errs);
+        1
+    })?;
+    Ok(project)
+}
+
+/// The program and the parts of its modules that it uses, as a single unit.
+fn flatten(project: &Project) -> Result<Program, i32> {
+    match project.flatten() {
+        Ok(p) => Ok(prune_unused_acts(&p)),
+        Err(e) => {
+            print_errors(&project.sources, &[e]);
+            Err(1)
+        }
+    }
 }
 
 fn run_file(path: &str) -> Result<(), i32> {
-    let (source, program) = parse_and_check(path)?;
+    let project = load_and_check(path, false)?;
     let mut interp = Interpreter::new();
-    if let Some(parent) = Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            interp.set_base_dir(parent);
-        }
-    }
-    interp.eval_program(&program).map_err(|err| {
-        print_diagnostics(path, &source, &[err]);
+    interp.set_base_dir(base_dir_of(path));
+    interp.set_main_source(path, &read_source(path));
+    interp.eval_program(&project.main).map_err(|err| {
+        eprint!("{}", interp.format_error(&err));
         1
     })?;
     Ok(())
 }
 
 fn run_vm_file(path: &str) -> Result<(), i32> {
-    let (source, program) = parse_and_check(path)?;
-    let base_dir = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
-    let expanded = codegen::expand_uses(&program, base_dir).map_err(|e| {
-        eprintln!("{}", e);
-        1
-    })?;
-    let mut vm = Vm::new();
-    vm.run_program(&expanded).map_err(|err| {
-        print_diagnostics(path, &source, &[err]);
+    let project = load_and_check(path, false)?;
+    let program = flatten(&project)?;
+    Vm::new().run_program(&program).map_err(|err| {
+        print_errors(&project.sources, &[err]);
         1
     })?;
     Ok(())
 }
 
 fn disasm_file(path: &str) -> Result<(), i32> {
-    let (source, program) = parse_and_check(path)?;
-    let chunk = BytecodeCompiler::compile_program(&program).map_err(|err| {
-        print_diagnostics(path, &source, &[err]);
+    let project = load_and_check(path, false)?;
+    let chunk = BytecodeCompiler::compile_program(&flatten(&project)?).map_err(|err| {
+        print_errors(&project.sources, &[err]);
         1
     })?;
     println!("{}", chunk.disassemble(path));
@@ -430,9 +426,8 @@ fn disasm_file(path: &str) -> Result<(), i32> {
 }
 
 fn build_file(path: &str, out_path: &Path) -> Result<(), i32> {
-    let (_source, program) = parse_and_check(path)?;
-    let base_dir = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
-    match codegen::build_native_exe(&program, base_dir, out_path) {
+    let project = load_and_check(path, false)?;
+    match codegen::build_native_exe(&flatten(&project)?, out_path) {
         Ok(()) => {
             println!("Compilado nativamente: '{}'", out_path.display());
             Ok(())
@@ -442,6 +437,30 @@ fn build_file(path: &str, out_path: &Path) -> Result<(), i32> {
             Err(1)
         }
     }
+}
+
+fn build_web_file(path: &str, out_path: &Path) -> Result<(), i32> {
+    let project = load_and_check(path, false)?;
+    let title = Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let page = webgen::build_page(&flatten(&project)?, &title);
+    if !page.unavailable.is_empty() {
+        eprintln!(
+            "Aviso: el programa usa funciones que no existen en el navegador y fallarán al llamarlas: {}",
+            page.unavailable.join(", ")
+        );
+    }
+    if let Some(parent) = out_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Err(e) = fs::write(out_path, page.html) {
+        eprintln!("No se pudo escribir '{}': {}", out_path.display(), e);
+        return Err(1);
+    }
+    println!("Bundle web generado: '{}'", out_path.display());
+    Ok(())
 }
 
 fn run_repl() {
@@ -475,28 +494,25 @@ fn run_repl() {
             break;
         }
 
-        let tokens = match Lexer::tokenize(trimmed) {
-            Ok(t) => t,
-            Err(errs) => {
-                print_diagnostics("<repl>", trimmed, &errs);
-                continue;
-            }
-        };
-        let program = match Parser::parse(tokens) {
+        let project = match Project::load("<repl>", trimmed, Path::new(".")) {
             Ok(p) => p,
-            Err(errs) => {
-                print_diagnostics("<repl>", trimmed, &errs);
+            Err(e) => {
+                print_errors(&e.sources, &e.errors);
                 continue;
             }
         };
-        if let Err(errs) = checker.check(&program) {
-            print_diagnostics("<repl>", trimmed, &errs);
+        for module in &project.modules {
+            checker.import(&module.program);
+        }
+        if let Err(errs) = checker.check(&project.main) {
+            print_errors(&project.sources, &errs);
             continue;
         }
-        match interp.eval_program(&program) {
+        interp.set_main_source("<repl>", trimmed);
+        match interp.eval_program(&project.main) {
             Ok(Value::Void) => {}
             Ok(val) => println!("=> {}", val),
-            Err(err) => print_diagnostics("<repl>", trimmed, &[err]),
+            Err(err) => eprint!("{}", interp.format_error(&err)),
         }
     }
 }

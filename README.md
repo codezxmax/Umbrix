@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/Versi%C3%B3n-v1.1.0-2563eb?style=flat-square" alt="v1.1.0" />
   <img src="https://img.shields.io/badge/Licencia-MIT-22c55e?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/Stdlib-48%20m%C3%B3dulos%20.urx-6366f1?style=flat-square" alt="48 módulos" />
-  <img src="https://img.shields.io/badge/Tests-122%2F122%20.urx-10b981?style=flat-square" alt="122/122 tests" />
+  <img src="https://img.shields.io/badge/Tests-133%2F133%20.urx-10b981?style=flat-square" alt="133/133 tests" />
   <a href="https://github.com/codezxmax/Umbrix/actions/workflows/ci.yml">
     <img src="https://github.com/codezxmax/Umbrix/actions/workflows/ci.yml/badge.svg" alt="CI Status" />
   </a>
@@ -58,8 +58,10 @@ En Windows, ejecuta `.\install.ps1` para instalar globalmente el binario, la lib
 
 ```powershell
 umbrix update --check   # Consulta si hay una nueva versión
-umbrix update           # Descarga e instala la última versión desde GitHub Releases
+umbrix update           # Descarga la última versión, verifica su SHA-256 y la instala (Windows)
 ```
+
+En Linux y macOS actualiza con `git pull` y `cargo install --path crates/umbrix-cli --locked --force`.
 
 ---
 
@@ -114,13 +116,14 @@ desktop_app("Mi App Umbrix", 8090, 960, 640, rutas)
 |---|---|
 | `umbrix` / `umbrix repl` | Consola interactiva (REPL) |
 | `umbrix <archivo.urx>` / `umbrix run <archivo.urx>` | Ejecuta con el intérprete AST completo |
-| `umbrix vm <archivo.urx>` | Ejecuta en la Máquina Virtual de Bytecode |
+| `umbrix vm <archivo.urx>` | Ejecuta en la Máquina Virtual de Bytecode (experimental, [subconjunto del lenguaje](docs/MANUAL_COMPLETO.md#qué-admite-cada-motor)) |
 | `umbrix disasm <archivo.urx>` | Muestra el bytecode desensamblado |
-| `umbrix build <archivo.urx> [-o out]` | Compila a ejecutable nativo (`.exe`) |
+| `umbrix build <archivo.urx> [-o out]` | Compila a ejecutable nativo con `rustc` (experimental, [subconjunto del lenguaje](docs/MANUAL_COMPLETO.md#qué-admite-cada-motor)) |
 | `umbrix build --web <archivo.urx>` | Compila a bundle web HTML+JS autónomo |
 | `umbrix bundle <app.urx> [-o out.exe]` | Empaqueta app o setup en un `.exe` único independiente |
 | `umbrix update [--check]` | Actualiza Umbrix desde GitHub Releases |
-| `umbrix add <paquete>` | Agrega una dependencia a `umbrix.toml` |
+| `umbrix add github:usuario/repo` | Descarga un paquete, lo agrega a `umbrix.toml` y se importa con `usar "repo"` |
+| `umbrix install` | Descarga los paquetes que faltan de `umbrix.toml` |
 | `umbrix new <proyecto>` | Crea un proyecto nuevo con `umbrix.toml` |
 | `umbrix fmt <archivo.urx>` | Formatea código `.urx` |
 | `umbrix check <archivo.urx> [--strict]` | Verifica sintaxis y tipos |
@@ -167,7 +170,7 @@ Umbrix/
 ├── examples/             # 15 ejemplos ejecutables (.urx) + HTML demo
 ├── scripts/              # Script generador de Umbrix-Setup-vX.Y.Z.exe
 ├── std/                  # 48 módulos de librería estándar en puro .urx
-├── tests/                # Suite de 122 pruebas en puro Umbrix (suite.urx)
+├── tests/                # Suite en puro Umbrix (suite.urx) y programas de comparación entre motores
 ├── install.ps1           # Instalador local por PowerShell
 └── LICENSE               # Licencia MIT
 ```
@@ -182,8 +185,8 @@ umbrix run tests/suite.urx
 ```
 
 Resultado actual verificado:
-- **Rust Workspace:** `14/14` pruebas aprobadas (`umbrix-cli`, `umbrix-eval`, `umbrix-lexer`, `umbrix-parser`, `umbrix-ffi`).
-- **Suite Umbrix (`.urx`):** `122/122` pruebas aprobadas, `0` fallos.
+- **Rust Workspace:** pruebas unitarias de cada crate y pruebas de extremo a extremo (`crates/umbrix-cli/tests`) que cargan todos los módulos `std`, revisan los ejemplos y los fragmentos del manual, y comparan la salida del intérprete, la VM y la web.
+- **Suite Umbrix (`.urx`):** `133/133` pruebas aprobadas, `0` fallos. Si alguna falla, el comando termina con código `1`.
 
 ---
 

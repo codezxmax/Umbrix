@@ -1,21 +1,33 @@
 ###
   std/sql.urx — Motor de Base de Datos SQLite real desde Umbrix (.urx)
   Ejecuta SQL real (CREATE TABLE, INSERT, SELECT, UPDATE, DELETE) y devuelve listas de mapas.
+
+  Nunca pegues datos de usuarios dentro del SQL. Usa las versiones con parámetros:
+    sql_exec_params(DB, "INSERT INTO docs (titulo) VALUES (?)", [titulo])
+    sql_query_params(DB, "SELECT * FROM docs WHERE id = ?", [id])
 ###
 
 usar "std/interop"
 
-accion sql_exec(archivo_db: text, consulta: text) -> text {
-    fijo db_j = replace(json.stringify(archivo_db), "'", "\\'")
-    fijo q_j = replace(json.stringify(consulta), "'", "\\'")
-    fijo script = "import sqlite3, json; c = sqlite3.connect(json.loads('" + db_j + "')); c.executescript(json.loads('" + q_j + "')); c.commit(); c.close(); print('OK')"
-    dar py_run(script)
-}
+accion __sql_script(archivo_db: text, cuerpo: text) -> text =>
+    "import sqlite3, json, sys\n"
+    + "c = sqlite3.connect(" + py_valor(archivo_db) + ")\n"
+    + "c.row_factory = sqlite3.Row\n"
+    + "try:\n    " + cuerpo + "\n"
+    + "except Exception as e:\n    print('[Error SQL] ' + str(e))\n"
+    + "finally:\n    c.close()\n"
 
-accion sql_query(archivo_db: text, consulta: text) {
-    fijo db_j = replace(json.stringify(archivo_db), "'", "\\'")
-    fijo q_j = replace(json.stringify(consulta), "'", "\\'")
-    fijo script = "import sqlite3, json; c = sqlite3.connect(json.loads('" + db_j + "')); c.row_factory = sqlite3.Row; rows = [dict(r) for r in c.execute(json.loads('" + q_j + "')).fetchall()]; c.close(); print(json.dumps(rows))"
-    fijo raw = py_run(script)
+# Ejecuta una o varias sentencias separadas por ';'. Devuelve "OK" o "[Error SQL] detalle".
+accion sql_exec(archivo_db: text, consulta: text) -> text =>
+    py_run(__sql_script(archivo_db, "c.executescript(" + py_valor(consulta) + "); c.commit(); print('OK')"))
+
+# Ejecuta una sentencia sustituyendo cada '?' por el parámetro correspondiente.
+accion sql_exec_params(archivo_db: text, consulta: text, params) -> text =>
+    py_run(__sql_script(archivo_db, "c.execute(" + py_valor(consulta) + ", " + py_valor(params) + "); c.commit(); print('OK')"))
+
+accion sql_query_params(archivo_db: text, consulta: text, params) {
+    fijo raw = py_run(__sql_script(archivo_db, "print(json.dumps([dict(r) for r in c.execute(" + py_valor(consulta) + ", " + py_valor(params) + ").fetchall()], default=str))"))
     dar json.parse(raw) si_falla []
 }
+
+accion sql_query(archivo_db: text, consulta: text) => sql_query_params(archivo_db, consulta, [])

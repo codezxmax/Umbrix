@@ -1,11 +1,10 @@
 //! Zero-dependency native cryptography & calendar utilities for Umbrix v0.5.0:
 //! - FIPS 180-4 SHA-256
 //! - RFC 4648 Base64 encode/decode
-//! - UUID v4 generator
+//! - PBKDF2-HMAC-SHA256 password hashing
+//! - UUID v4 generator (operating system randomness)
 //! - Civil date/time from UNIX epoch (Howard Hinnant's algorithm)
 
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const K: [u32; 64] = [
@@ -19,77 +18,196 @@ const K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-pub fn sha256_hex(input: &[u8]) -> String {
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
+const H0: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
 
-    let bit_len = (input.len() as u64) * 8;
-    let mut msg = input.to_vec();
+fn compress(h: &mut [u32; 8], chunk: &[u8; 64]) {
+    let mut w = [0u32; 64];
+    for (word, bytes) in w.iter_mut().zip(chunk.as_chunks::<4>().0) {
+        *word = u32::from_be_bytes(*bytes);
+    }
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
+    }
+
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = hh
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(K[i])
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+
+        hh = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+
+    for (slot, v) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+        *slot = slot.wrapping_add(v);
+    }
+}
+
+/// Finishes a hash whose first `prefix_len` bytes (a multiple of 64) are already in `h`.
+fn finish(mut h: [u32; 8], prefix_len: usize, rest: &[u8]) -> [u8; 32] {
+    let bit_len = ((prefix_len + rest.len()) as u64) * 8;
+    let mut msg = rest.to_vec();
     msg.push(0x80);
     while (msg.len() % 64) != 56 {
         msg.push(0);
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in msg.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                chunk[i * 4],
-                chunk[i * 4 + 1],
-                chunk[i * 4 + 2],
-                chunk[i * 4 + 3],
-            ]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
+    for chunk in msg.as_chunks::<64>().0 {
+        compress(&mut h, chunk);
     }
+    to_bytes(&h)
+}
 
-    let mut out = String::with_capacity(64);
-    for word in h {
-        out.push_str(&format!("{:08x}", word));
+fn to_bytes(h: &[u32; 8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (dst, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
+        *dst = word.to_be_bytes();
     }
     out
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.is_ascii() || s.len() & 1 == 1 {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+pub fn sha256_hex(input: &[u8]) -> String {
+    hex(&finish(H0, 0, input))
+}
+
+/// PBKDF2-HMAC-SHA256 (RFC 8018) with a single 32-byte output block.
+fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
+    let mut key = [0u8; 64];
+    if password.len() > 64 {
+        key[..32].copy_from_slice(&finish(H0, 0, password));
+    } else {
+        key[..password.len()].copy_from_slice(password);
+    }
+    // The key pads are the same in every iteration, so hash them only once.
+    let (mut inner, mut outer) = (H0, H0);
+    compress(&mut inner, &key.map(|b| b ^ 0x36));
+    compress(&mut outer, &key.map(|b| b ^ 0x5c));
+
+    // A 32-byte message after a 64-byte pad always fits in one final block.
+    let hash_32 = |state: &[u32; 8], msg: &[u8; 32]| {
+        let mut block = [0u8; 64];
+        block[..32].copy_from_slice(msg);
+        block[32] = 0x80;
+        block[56..].copy_from_slice(&(96u64 * 8).to_be_bytes());
+        let mut h = *state;
+        compress(&mut h, &block);
+        to_bytes(&h)
+    };
+
+    let mut first = salt.to_vec();
+    first.extend_from_slice(&1u32.to_be_bytes());
+    let mut u = hash_32(&outer, &finish(inner, 64, &first));
+    let mut out = u;
+    for _ in 1..iterations {
+        u = hash_32(&outer, &hash_32(&inner, &u));
+        for (o, x) in out.iter_mut().zip(u) {
+            *o ^= x;
+        }
+    }
+    out
+}
+
+const PASSWORD_ITERATIONS: u32 = 600_000;
+const PASSWORD_SCHEME: &str = "pbkdf2-sha256";
+
+/// Salted password hash: `pbkdf2-sha256$<iterations>$<salt>$<hash>`.
+pub fn hash_password(password: &str) -> Result<String, String> {
+    let mut salt = [0u8; 16];
+    fill_random(&mut salt)?;
+    let hash = pbkdf2_sha256(password.as_bytes(), &salt, PASSWORD_ITERATIONS);
+    Ok(format!(
+        "{}${}${}${}",
+        PASSWORD_SCHEME,
+        PASSWORD_ITERATIONS,
+        hex(&salt),
+        hex(&hash)
+    ))
+}
+
+pub fn verify_password(password: &str, stored: &str) -> bool {
+    let parts: Vec<&str> = stored.split('$').collect();
+    let [PASSWORD_SCHEME, iterations, salt, hash] = parts[..] else {
+        return false;
+    };
+    let (Ok(iterations), Some(salt), Some(expected)) =
+        (iterations.parse::<u32>(), unhex(salt), unhex(hash))
+    else {
+        return false;
+    };
+    // The bound keeps a tampered record from freezing the program.
+    if iterations == 0 || iterations > 10_000_000 {
+        return false;
+    }
+    let actual = pbkdf2_sha256(password.as_bytes(), &salt, iterations);
+    constant_time_eq(&actual, &expected)
+}
+
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Fills `buf` from the operating system's cryptographic random generator.
+#[cfg(not(windows))]
+pub fn fill_random(buf: &mut [u8]) -> Result<(), String> {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(buf))
+        .map_err(|e| format!("No se pudo leer el generador aleatorio del sistema: {}", e))
+}
+
+#[cfg(windows)]
+pub fn fill_random(buf: &mut [u8]) -> Result<(), String> {
+    #[link(name = "advapi32")]
+    extern "system" {
+        // Exported name of RtlGenRandom.
+        fn SystemFunction036(buffer: *mut u8, length: u32) -> u8;
+    }
+    let len = u32::try_from(buf.len()).map_err(|_| "Demasiados bytes aleatorios".to_string())?;
+    // SAFETY: the pointer and the length describe exactly the `buf` slice.
+    if unsafe { SystemFunction036(buf.as_mut_ptr(), len) } != 0 {
+        Ok(())
+    } else {
+        Err("El generador aleatorio de Windows falló".into())
+    }
 }
 
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -120,11 +238,12 @@ pub fn base64_encode(data: &[u8]) -> String {
 
 pub fn base64_decode(input: &str) -> Result<String, String> {
     let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    if clean.len() % 4 != 0 {
+    let (groups, rest) = clean.as_chunks::<4>();
+    if !rest.is_empty() {
         return Err("Base64 inválido: longitud incorrecta".into());
     }
-    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    for chunk in clean.chunks_exact(4) {
+    let mut out = Vec::with_capacity(groups.len() * 3);
+    for chunk in groups {
         let v0 = b64_val(chunk[0])?;
         let v1 = b64_val(chunk[1])?;
         let v2 = if chunk[2] == b'=' { 0 } else { b64_val(chunk[2])? };
@@ -152,32 +271,22 @@ fn b64_val(b: u8) -> Result<u32, String> {
     }
 }
 
-pub fn uuid_v4() -> String {
+pub fn uuid_v4() -> Result<String, String> {
     let mut bytes = [0u8; 16];
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let mut h1 = RandomState::new().build_hasher();
-    h1.write_u128(nanos);
-    let r1 = h1.finish().to_le_bytes();
-    let mut h2 = RandomState::new().build_hasher();
-    h2.write_u64(r1[0] as u64 ^ 0x9e3779b97f4a7c15);
-    let r2 = h2.finish().to_le_bytes();
-    bytes[..8].copy_from_slice(&r1);
-    bytes[8..].copy_from_slice(&r2);
+    fill_random(&mut bytes)?;
 
     bytes[6] = (bytes[6] & 0x0f) | 0x40; // version 4
     bytes[8] = (bytes[8] & 0x3f) | 0x80; // variant RFC 4122
 
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        bytes[0], bytes[1], bytes[2], bytes[3],
-        bytes[4], bytes[5],
-        bytes[6], bytes[7],
-        bytes[8], bytes[9],
-        bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
-    )
+    let h = hex(&bytes);
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    ))
 }
 
 pub fn utc_date_time() -> (i64, u32, u32, u32, u32, u32) {
@@ -215,6 +324,39 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn pbkdf2_matches_published_vectors() {
+        assert_eq!(
+            hex(&pbkdf2_sha256(b"password", b"salt", 1)),
+            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+        );
+        assert_eq!(
+            hex(&pbkdf2_sha256(b"password", b"salt", 4096)),
+            "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
+        );
+    }
+
+    #[test]
+    fn password_verification_rejects_bad_input() {
+        let stored = format!(
+            "pbkdf2-sha256$2$00ff${}",
+            hex(&pbkdf2_sha256("contraseña".as_bytes(), &[0, 0xff], 2))
+        );
+        assert!(verify_password("contraseña", &stored));
+        assert!(!verify_password("otra", &stored));
+        for bad in ["", "ux$3$abc", "pbkdf2-sha256$0$00$00", "pbkdf2-sha256$2$zz$é"] {
+            assert!(!verify_password("contraseña", bad));
+        }
+    }
+
+    #[test]
+    fn uuids_are_v4_and_unique() {
+        let (a, b) = (uuid_v4().unwrap(), uuid_v4().unwrap());
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 36);
+        assert_eq!(a.as_bytes()[14], b'4');
     }
 
     #[test]

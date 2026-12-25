@@ -1,67 +1,34 @@
-use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
+use umbrix_ast::visit::prune_unused_acts;
 use umbrix_ast::{
     AssignTarget, BinaryOp, Expr, ExprKind, MatchPattern, Program, Stmt, StmtKind, TemplatePart,
     Type, UnaryOp,
 };
-use umbrix_lexer::Lexer;
-use umbrix_parser::Parser;
 
-/// Expands `use "./file.urx"` statements recursively so `umbrix build` and `umbrix vm`
-/// work seamlessly on multi-file Umbrix projects.
-pub fn expand_uses(program: &Program, base_dir: &Path) -> Result<Program, String> {
-    let mut visited = HashSet::new();
-    let mut out = Vec::new();
-    expand_stmts(&program.stmts, base_dir, &mut visited, &mut out)?;
-    Ok(Program { stmts: out })
+const HINT: &str = "Usa 'umbrix run' para ejecutarlo o 'umbrix bundle' para distribuirlo.";
+
+fn unsupported(what: &str) -> String {
+    format!("'umbrix build' aún no admite {}. {}", what, HINT)
 }
 
-fn expand_stmts(
-    stmts: &[Stmt],
-    base_dir: &Path,
-    visited: &mut HashSet<PathBuf>,
-    out: &mut Vec<Stmt>,
-) -> Result<(), String> {
-    for stmt in stmts {
-        if let StmtKind::Use { path } = &stmt.kind {
-            let mut target = if path.starts_with("std/") {
-                PathBuf::from(path)
-            } else {
-                base_dir.join(path)
-            };
-            if target.extension().is_none() {
-                target.set_extension("urx");
-            }
-            let canonical = target.canonicalize().unwrap_or(target);
-            if visited.contains(&canonical) {
-                continue;
-            }
-            visited.insert(canonical.clone());
-
-            let src = fs::read_to_string(&canonical)
-                .map_err(|e| format!("No se pudo leer el módulo '{}': {}", path, e))?;
-            let tokens = Lexer::tokenize(&src)
-                .map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"))?;
-            let sub_prog = Parser::parse(tokens)
-                .map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"))?;
-            let sub_dir = canonical.parent().unwrap_or(base_dir);
-            expand_stmts(&sub_prog.stmts, sub_dir, visited, out)?;
-        } else {
-            out.push(stmt.clone());
-        }
-    }
-    Ok(())
+/// Compiles a flattened program (see `Project::flatten`) with rustc.
+pub fn build_native_exe(program: &Program, output_path: &Path) -> Result<(), String> {
+    let rs_code = emit_rust_program(&prune_unused_acts(program))?;
+    // Unique name: two builds at the same time must not overwrite each other.
+    let id = umbrix_eval::native_crypto::uuid_v4()?;
+    let tmp_dir = std::env::temp_dir().join(format!("umbrix_build_{}", id));
+    fs::create_dir(&tmp_dir)
+        .map_err(|e| format!("No se pudo crear la carpeta temporal: {}", e))?;
+    let tmp_rs = tmp_dir.join("main.rs");
+    let result = compile_with_rustc(&tmp_rs, &rs_code, output_path);
+    let _ = fs::remove_dir_all(&tmp_dir);
+    result
 }
 
-/// Compiles an Umbrix AST into a standalone native executable (.exe on Windows)
-/// supporting `shape`, maps, lambdas, `spawn`, `use`, pipelines, `match`, and `act`.
-pub fn build_native_exe(program: &Program, base_dir: &Path, output_path: &Path) -> Result<(), String> {
-    let expanded = expand_uses(program, base_dir)?;
-    let rs_code = emit_rust_program(&expanded)?;
-    let tmp_rs = std::env::temp_dir().join("umbrix_native_build.rs");
-    fs::write(&tmp_rs, &rs_code)
+fn compile_with_rustc(tmp_rs: &Path, rs_code: &str, output_path: &Path) -> Result<(), String> {
+    fs::write(tmp_rs, rs_code)
         .map_err(|e| format!("No se pudo escribir el archivo intermedio: {}", e))?;
 
     let status = Command::new("rustc")
@@ -69,17 +36,19 @@ pub fn build_native_exe(program: &Program, base_dir: &Path, output_path: &Path) 
         .arg("opt-level=3")
         .arg("-A")
         .arg("warnings")
-        .arg(&tmp_rs)
+        .arg("--edition=2021")
+        .arg(tmp_rs)
         .arg("-o")
         .arg(output_path)
         .output()
         .map_err(|e| format!("No se pudo invocar 'rustc' para compilar nativamente: {}", e))?;
 
-    let _ = fs::remove_file(&tmp_rs);
-
     if !status.status.success() {
         let stderr = String::from_utf8_lossy(&status.stderr);
-        return Err(format!("Error al compilar ejecutable nativo:\n{}", stderr));
+        return Err(format!(
+            "Este programa usa algo que 'umbrix build' todavía no sabe compilar. {}\n\nDetalle de rustc:\n{}",
+            HINT, stderr
+        ));
     }
 
     Ok(())
@@ -182,7 +151,14 @@ fn emit_stmt(stmt: &Stmt, level: usize) -> Result<String, String> {
                 emit_expr(value)?
             )),
         },
-        StmtKind::ShapeDecl { name, fields, .. } => {
+        StmtKind::ShapeDecl {
+            name,
+            fields,
+            methods,
+        } => {
+            if !methods.is_empty() {
+                return Err(unsupported("estructuras con métodos"));
+            }
             let mut out = format!("#[derive(Debug, Clone)]\nstruct {} {{\n", name);
             for f in fields {
                 out.push_str(&format!("    {}: {},\n", f.name, rust_type(&f.ty)));
@@ -250,17 +226,30 @@ fn emit_stmt(stmt: &Stmt, level: usize) -> Result<String, String> {
             Ok(out)
         }
         StmtKind::Match { subject, arms } => {
-            let mut out = format!("{}match {} {{\n", ind, emit_expr(subject)?);
+            // An if/else chain: Rust patterns cannot hold texts or computed values.
+            let mut out = format!("{}{{ let __umbrix_m = {};\n", ind, emit_expr(subject)?);
+            let mut keyword = "if";
             for arm in arms {
-                let pat = match &arm.pattern {
-                    MatchPattern::Wildcard => "_".to_string(),
-                    MatchPattern::Expr(e) => emit_expr(e)?,
-                };
-                out.push_str(&format!("{}{} => {{\n", indent(level + 1), pat));
-                for s in &arm.body {
-                    out.push_str(&emit_stmt(s, level + 2)?);
+                match &arm.pattern {
+                    MatchPattern::Expr(e) => out.push_str(&format!(
+                        "{}{} __umbrix_m == {} {{\n",
+                        ind,
+                        keyword,
+                        emit_expr(e)?
+                    )),
+                    MatchPattern::Wildcard if keyword == "if" => {
+                        out.push_str(&format!("{}{{\n", ind))
+                    }
+                    MatchPattern::Wildcard => out.push_str(&format!("{}else {{\n", ind)),
                 }
-                out.push_str(&format!("{}}}\n", indent(level + 1)));
+                for s in &arm.body {
+                    out.push_str(&emit_stmt(s, level + 1)?);
+                }
+                out.push_str(&format!("{}}}\n", ind));
+                keyword = "else if";
+                if matches!(arm.pattern, MatchPattern::Wildcard) {
+                    break;
+                }
             }
             out.push_str(&format!("{}}}\n", ind));
             Ok(out)
@@ -296,9 +285,10 @@ fn emit_stmt(stmt: &Stmt, level: usize) -> Result<String, String> {
         StmtKind::Stop => Ok(format!("{}break;\n", ind)),
         StmtKind::Skip => Ok(format!("{}continue;\n", ind)),
         StmtKind::ExprStmt(expr) => Ok(format!("{}{};\n", ind, emit_expr(expr)?)),
-        StmtKind::Use { .. }
-        | StmtKind::DestructureMap { .. }
-        | StmtKind::DestructureList { .. } => Ok(String::new()),
+        StmtKind::Use { .. } => Err(unsupported("'use' dentro de un bloque")),
+        StmtKind::DestructureMap { .. } | StmtKind::DestructureList { .. } => {
+            Err(unsupported("la desestructuración"))
+        }
     }
 }
 
@@ -385,7 +375,12 @@ fn emit_expr(expr: &Expr) -> Result<String, String> {
         ExprKind::Call { callee, args } => {
             let mut a_str = Vec::new();
             for a in args {
-                a_str.push(emit_expr(a)?);
+                let mut arg = emit_expr(a)?;
+                // Passing a variable must not consume it, as Rust would by default.
+                if matches!(a.kind, ExprKind::Ident(_)) {
+                    arg.push_str(".clone()");
+                }
+                a_str.push(arg);
             }
             if let ExprKind::Ident(name) = &callee.kind {
                 match name.as_str() {
@@ -402,9 +397,8 @@ fn emit_expr(expr: &Expr) -> Result<String, String> {
         ExprKind::Index { object, index } => {
             Ok(format!("{}[({}) as usize]", emit_expr(object)?, emit_expr(index)?))
         }
-        _ => Err(
-            "Expresión avanzada aún no soportada en 'umbrix build' v0.2 (usa 'umbrix run')"
-                .into(),
-        ),
+        ExprKind::Rescue { .. } => Err(unsupported("el rescate de errores ('or', 'si_falla', '??')")),
+        ExprKind::Bridge { .. } => Err(unsupported("los puentes ('bridge')")),
+        ExprKind::Placeholder => Err(unsupported("el comodín '_' fuera de un pipeline")),
     }
 }

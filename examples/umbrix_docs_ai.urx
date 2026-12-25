@@ -61,11 +61,8 @@ accion vista_inicio(req) {
 
 accion api_add(req) {
     fijo { titulo, categoria, texto } = json.parse(req.body) ?? { titulo: "Sin título", categoria: "Tecnologia", texto: "" }
-    fijo t = replace(text(titulo), "'", "")
-    fijo c = replace(text(categoria), "'", "")
-    fijo x = replace(text(texto), "'", "")
-    sql_exec(DB, "INSERT INTO docs (titulo, categoria, texto, fecha) VALUES ('{t}', '{c}', '{x}', '{fecha_hoy()}');")
-    dar web.json({ ok: true })
+    fijo res = sql_exec_params(DB, "INSERT INTO docs (titulo, categoria, texto, fecha) VALUES (?, ?, ?, ?)", [text(titulo), text(categoria), text(texto), fecha_hoy()])
+    dar web.json({ ok: res == "OK" })
 }
 
 accion api_rag(req) {

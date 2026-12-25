@@ -4,6 +4,11 @@
   además de la librería dinámica C-ABI `umbrix_ffi.dll` (`umbrix.h`).
 ###
 
+# Pasa un valor de Umbrix a un script de Python: devuelve una expresión que lo reconstruye.
+# Viaja en Base64, así comillas, tildes o saltos de línea nunca se mezclan con el código.
+act py_valor(valor) -> text =>
+    "__import__('json').loads(__import__('base64').b64decode('" + crypto.b64_encode(json.stringify(valor)) + "'))"
+
 act py_run(codigo: text) -> text => (bridge python codigo) ?? "[Error o Python no disponible]"
 
 act py_eval_json(expresion: text) {
@@ -21,25 +26,25 @@ act js_eval_json(expresion: text) {
 }
 
 act shell_run(comando: text) -> text {
-    def c_j = replace(json.stringify(comando), "'", "\\'")
-    def script = "import subprocess, json; r = subprocess.run(json.loads('" + c_j + "'), shell=True, capture_output=True, text=True); print((r.stdout or r.stderr or '').strip())"
+    def c_j = py_valor(comando)
+    def script = "import subprocess, json; r = subprocess.run(" + c_j + ", shell=True, capture_output=True, text=True); print((r.stdout or r.stderr or '').strip())"
     give py_run(script)
 }
 
 act php_run(codigo: text) -> text {
-    def c_j = replace(json.stringify(codigo), "'", "\\'")
-    def script = "import subprocess, json; r = subprocess.run(['php', '-r', json.loads('" + c_j + "')], capture_output=True, text=True); print((r.stdout or r.stderr or '').strip())"
+    def c_j = py_valor(codigo)
+    def script = "import subprocess, json; r = subprocess.run(['php', '-r', " + c_j + "], capture_output=True, text=True); print((r.stdout or r.stderr or '').strip())"
     give py_run(script)
 }
 
 act ts_run(codigo: text) -> text {
-    def c_j = replace(json.stringify(codigo), "'", "\\'")
-    def script = "import subprocess, json; r = subprocess.run(['node', '--experimental-strip-types', '-e', json.loads('" + c_j + "')], capture_output=True, text=True); print((r.stdout or r.stderr or '').strip())"
+    def c_j = py_valor(codigo)
+    def script = "import subprocess, json; r = subprocess.run(['node', '--experimental-strip-types', '-e', " + c_j + "], capture_output=True, text=True); print((r.stdout or r.stderr or '').strip())"
     give py_run(script)
 }
 
 act compat_detectar() {
-    def script = "import shutil, json; tools = dict(python=bool(shutil.which('python') or shutil.which('py')), node=bool(shutil.which('node')), rust=bool(shutil.which('rustc')), php=bool(shutil.which('php')), go=bool(shutil.which('go')), java=bool(shutil.which('java')), gcc=bool(shutil.which('gcc')), dotnet=bool(shutil.which('dotnet'))); print(json.dumps(tools))"
+    def script = "import shutil, json; tools = dict(python=bool(shutil.which('python') or shutil.which('python3') or shutil.which('py')), node=bool(shutil.which('node')), rust=bool(shutil.which('rustc')), php=bool(shutil.which('php')), go=bool(shutil.which('go')), java=bool(shutil.which('java')), gcc=bool(shutil.which('gcc')), dotnet=bool(shutil.which('dotnet'))); print(json.dumps(tools))"
     def raw = py_run(script)
     give json.parse(raw) ?? {}
 }

@@ -1,0 +1,83 @@
+# Subconjunto que admite la máquina virtual. La salida debe ser idéntica con 'umbrix run',
+# 'umbrix vm' y 'umbrix build --web' (lo comprueba crates/umbrix-cli/tests/cli.rs).
+usar "std/math"
+
+accion f(b: bool) -> int {
+    si b {
+        fijo x = 1
+        fijo y = 2
+        decir x + y
+    }
+    fijo y = 7
+    dar y
+}
+decir "{f(verdadero)} {f(falso)}"
+
+accion ruido(v: bool) -> bool {
+    decir "evalúa {v}"
+    dar v
+}
+decir ruido(falso) && ruido(verdadero)
+decir ruido(verdadero) || ruido(falso)
+decir ruido(verdadero) && !ruido(falso)
+
+dato i = 0
+bucle 5 {
+    i = i + 1
+    fijo local = i * 10
+    si i == 2 => seguir
+    si i == 4 => parar
+    decir local
+}
+fijo i2 = i
+si verdadero {
+    fijo i2 = 99
+    decir i2
+}
+decir i2
+
+accion buscar(xs, objetivo: int) -> int {
+    dato pos = 0
+    bucle x en xs {
+        si x == objetivo => dar pos
+        pos = pos + 1
+    }
+    dar -1
+}
+decir "{buscar([5, 6, 7], 7)} {buscar([5], 1)}"
+
+# Bucles anidados dentro de una acción recursiva
+accion arbol(n: int) -> int {
+    dato total = 1
+    bucle 2 {
+        si n > 0 { total = total + arbol(n - 1) }
+    }
+    dar total
+}
+decir arbol(5)
+bucle a en 0..3 {
+    bucle b en 0..3 {
+        si b == a => seguir
+        si b + a == 3 => parar
+        decir "{a},{b}"
+    }
+}
+bucle c en "ñu" { decir c }
+
+accion nombre(n: int) -> text {
+    segun n {
+        1 => dar "uno"
+        2 => dar "dos"
+        _ => dar "otro"
+    }
+}
+decir "{nombre(1)} {nombre(2)} {nombre(3)}"
+
+dato n = 3
+bucle mientras verdadero {
+    n = n - 1
+    si n == 0 { parar }
+}
+decir [n, "a" < "b", 1 < 1.5, 7 / 2.0, -7 / 2, [1, 2][1], "año"[1]]
+decir [sum([1, 2.5]), int("4") + 1, join(split("a-b", "-"), "+"), type_of([1])]
+decir "{factorial(6)} {es_par(3)} {clamp(9, 0, 5)}"

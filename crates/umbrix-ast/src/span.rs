@@ -6,6 +6,9 @@ pub struct Span {
     pub end: usize,
     pub line: usize,
     pub col: usize,
+    /// Source file this span belongs to: 0 is the entry file, other ids are
+    /// assigned by whoever loads the modules (see `Interpreter::source_file`).
+    pub file: u32,
 }
 
 impl Span {
@@ -15,6 +18,7 @@ impl Span {
             end,
             line,
             col,
+            file: 0,
         }
     }
 
@@ -24,6 +28,7 @@ impl Span {
             end: self.end.max(other.end),
             line: self.line,
             col: self.col,
+            file: self.file,
         }
     }
 }
@@ -94,7 +99,7 @@ impl Diagnostic {
 
             let col_offset = self.span.col.saturating_sub(1);
             let caret_len = self.span.end.saturating_sub(self.span.start).max(1);
-            let max_len = line_str.len().saturating_sub(col_offset).max(1);
+            let max_len = line_str.chars().count().saturating_sub(col_offset).max(1);
             let carets = "^".repeat(caret_len.min(max_len));
 
             out.push_str(&format!("  {} | {}{}\n", pad, " ".repeat(col_offset), carets));

@@ -23,11 +23,15 @@ act test_contiene(nombre: text, texto: text, sub: text) {
     test_verdad(nombre, contains(texto, sub))
 }
 
+# Muestra el resumen. Si algo falló termina el programa con código 1, para que la
+# integración continua también lo dé por fallido. Llámala al final del archivo.
 act test_resumen() {
     def total = __umbrix_tests_ok + __umbrix_tests_fail
     say "----------------------------------------"
     say "Resumen Umbrix Test (.urx): {__umbrix_tests_ok}/{total} pasaron, {__umbrix_tests_fail} fallaron."
     when __umbrix_tests_fail == 0 {
         say "ESTADO: TODOS LOS TESTS PASARON!"
+    } else {
+        os.exit(1)
     }
 }

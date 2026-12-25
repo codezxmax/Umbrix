@@ -14,9 +14,33 @@ act error_json(mensaje: text) => web.json({
 
 act pagina_html(titulo: text, contenido: text) {
     def doc = "<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"UTF-8\"><title>"
-        + titulo
-        + "</title><style>body{font-family:system-ui;background:#0b0f19;color:#e6edf7;padding:32px;}</style></head><body>"
+        + web.escape(titulo)
+        + "</title><style>body\{font-family:system-ui;background:#0b0f19;color:#e6edf7;padding:32px;\}</style></head><body>"
         + contenido
         + "</body></html>"
     give web.html(doc)
 }
+
+# Agrega una cabecera a una respuesta: con_cabecera(web.json(datos), "Cache-Control", "no-store")
+act con_cabecera(respuesta, nombre: text, valor: text) {
+    when !contains(respuesta, "headers") {
+        respuesta["headers"] = {}
+    }
+    respuesta.headers[nombre] = valor
+    give respuesta
+}
+
+# Agrega una cookie de sesión que el JavaScript de la página no puede leer. Se puede
+# llamar varias veces. El valor llega en las siguientes peticiones como req.cookies[nombre].
+act con_cookie(respuesta, nombre: text, valor: text) {
+    when !contains(respuesta, "headers") {
+        respuesta["headers"] = {}
+    }
+    when !contains(respuesta.headers, "Set-Cookie") {
+        respuesta.headers["Set-Cookie"] = []
+    }
+    push(respuesta.headers["Set-Cookie"], "{nombre}={valor}; Path=/; HttpOnly; SameSite=Lax")
+    give respuesta
+}
+
+act redirigir(destino: text) => con_cabecera(web.status(303, ""), "Location", destino)
