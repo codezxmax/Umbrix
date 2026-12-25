@@ -1,0 +1,159 @@
+# Cómo se dice en español lo que hace cada función incluida.
+#
+#   nombre | como valor | como instrucción
+#
+# $1, $2... son sus argumentos ya dichos en español. Se prefiere la línea con la misma
+# cantidad de argumentos: cortar/2. Si falta una de las dos formas se arma con la otra.
+
+len | el largo de $1 |
+text | $1 como texto |
+int | $1 como número entero |
+float | $1 como número decimal |
+type_of | el tipo de $1 |
+input/0 | lo que escriba la persona | Espera a que la persona presione Enter
+input/1 | lo que responda la persona a $1 | Muestra $1 y espera a que la persona presione Enter
+print | | Muestra $1 sin pasar a la línea siguiente
+say | | Muestra $1
+push | | Agrega $2 a $1
+pop | el último elemento de $1, que se quita | Quita el último elemento de $1
+sum | la suma de $1 |
+upper | $1 en mayúsculas |
+lower | $1 en minúsculas |
+reverse | $1 al revés |
+trim | $1 sin espacios a los lados |
+split | las partes de $1 separadas por $2 |
+join | los elementos de $1 unidos con $2 |
+replace | $1 con $3 en lugar de $2 |
+sort | $1 en orden |
+keys | las claves de $1 |
+values | los valores de $1 |
+remove | $2 de $1, que se quita | Quita $2 de $1
+slice/2 | la parte de $1 desde la posición $2 |
+slice/3 | la parte de $1 desde la posición $2 hasta la $3 |
+index_of | la posición de $2 en $1 |
+fail | un error que dice $1 | Se detiene con el error $1
+attempt | el resultado de intentar $1 | Intenta $1 sin que un error lo detenga
+wait | el resultado de $1, cuando termine | Espera a que termine $1
+range/2 | los números desde $1 hasta antes de $2 |
+range/3 | los números desde $1 hasta antes de $2, de $3 en $3 |
+char_code | el código de la letra $1 |
+from_code | la letra con el código $1 |
+math.sqrt | la raíz cuadrada de $1 |
+math.pow | $1 elevado a $2 |
+math.abs | $1 sin signo |
+math.floor | $1 redondeado hacia abajo |
+math.ceil | $1 redondeado hacia arriba |
+math.trunc | $1 sin decimales |
+math.round/1 | $1 redondeado |
+math.round/2 | $1 redondeado a $2 decimales |
+math.sin | el seno de $1 |
+math.cos | el coseno de $1 |
+math.min | el menor entre $1 y $2 |
+math.max | el mayor entre $1 y $2 |
+math.random | un número al azar entre 0 y 1 |
+math.random_int | un entero al azar entre $1 y $2 |
+fs.read | el contenido del archivo $1 | Lee el archivo $1
+fs.read_bytes | los bytes del archivo $1 |
+fs.write | | Escribe $2 en el archivo $1, reemplazando lo que tenía
+fs.write_bytes | | Escribe los bytes $2 en el archivo $1
+fs.append | | Agrega $2 al final del archivo $1
+fs.replace | | Reemplaza el archivo $1 por $2
+fs.exists | si existe $1 |
+fs.remove | | Borra el archivo $1
+fs.remove_dir | | Borra la carpeta $1
+fs.list | lo que hay en la carpeta $1 |
+fs.walk | todos los archivos de la carpeta $1 y sus subcarpetas |
+fs.stat | los datos del archivo $1 |
+fs.mkdir | | Crea la carpeta $1
+fs.copy | | Copia $1 en $2
+fs.rename | | Mueve $1 a $2
+path.join | la ruta de $2 dentro de $1 |
+path.name | el nombre del archivo $1 |
+path.ext | la extensión de $1 |
+path.parent | la carpeta donde está $1 |
+json.stringify | $1 en JSON |
+json.parse | los datos del JSON $1 |
+csv.parse | las filas del CSV $1 |
+time.now | la hora actual en milisegundos |
+time.sleep | | Espera $1 milisegundos
+time.today | la fecha de hoy |
+time.iso | la fecha y hora actuales |
+time.clock | la hora actual |
+time.format | la fecha $1 escrita como $2 |
+time.parse | el momento de la fecha $1 |
+crypto.uuid | un identificador único al azar |
+crypto.random_hex | $1 bytes al azar, seguros para una clave |
+crypto.sha256 | la huella SHA-256 de $1 |
+crypto.hash_password | la clave $1 preparada para guardarla |
+crypto.verify_password | si $1 es la clave guardada en $2 |
+regex.is_match | si $2 tiene el patrón $1 |
+regex.find_all | lo que coincide con el patrón $1 en $2 |
+regex.replace | $3 con $2 donde aparece el patrón $1 |
+http.get | lo que responde $1 | Visita $1
+http.post | lo que responde $1 al enviarle $2 | Envía $2 a $1
+http.request | la respuesta de $2 | Hace una petición a $2
+http.stream | la respuesta de $2, línea por línea | Pide $2 y atiende su respuesta línea por línea
+web.serve | | Atiende peticiones web en el puerto $1 hasta que alguien lo detenga
+http.serve | | Atiende peticiones web en el puerto $1 hasta que alguien lo detenga
+web.html | una página con $1 |
+web.json | una respuesta en JSON con $1 |
+web.text | una respuesta con el texto $1 |
+web.status/1 | una respuesta con código $1 |
+web.status/2 | una respuesta con código $1 y $2 |
+web.file | una respuesta con el archivo $1 |
+web.escape | $1 preparado para una página |
+web.send | | Envía $2 por la conexión $1
+web.close | | Cierra la conexión $1
+os.env | la variable de entorno $1 |
+os.args | los argumentos con que se inició el programa |
+os.cwd | la carpeta actual |
+os.name | el sistema operativo |
+os.exit/0 | | Termina el programa
+os.exit/1 | | Termina el programa con código $1
+os.run/1 | el resultado de ejecutar $1 | Ejecuta $1
+os.run | el resultado de ejecutar $1 con $2 | Ejecuta $1 con $2
+os.notify | | Muestra una notificación: $1, $2
+os.launch_window | | Abre $1 en una ventana
+sqlite.exec | cuántas filas cambia $2 en la base $1 | Ejecuta $2 en la base $1
+sqlite.query | las filas de la base $1 que da $2 |
+canal.crear | un canal nuevo |
+canal.enviar | | Envía $2 por el canal $1
+canal.recibir | el siguiente valor del canal $1 | Espera un valor del canal $1
+canal.cerrar | | Cierra el canal $1
+lienzo.abrir | | Prepara un espacio para dibujar de $1 por $2
+lienzo.limpiar | | Borra el dibujo
+lienzo.animar | | Dibuja una y otra vez con $1
+lienzo.detener | | Detiene la animación
+
+# ---------- De la librería ----------
+router_nuevo | un grupo de rutas vacío |
+router_get | | Cuando alguien visite $2, responde con $3
+router_post | | Cuando alguien envíe datos a $2, responde con $3
+router_put | | Cuando alguien reemplace $2 (PUT), responde con $3
+router_patch | | Cuando alguien cambie parte de $2 (PATCH), responde con $3
+router_delete | | Cuando alguien pida borrar $2, responde con $3
+router_ws | | Cuando alguien abra un WebSocket en $2, usa $3
+router_iniciar | | Empieza a atender peticiones web en el puerto $2, hasta que alguien lo detenga
+redirigir | una respuesta que lleva a $1 |
+con_codigo | $1 con el código $2 |
+pagina_html | una página titulada $1 con $2 |
+base_datos | la base de datos del archivo $1 |
+lienzo_abrir | | Prepara un espacio para dibujar de $1 por $2
+lienzo_animar | | Dibuja una y otra vez con $1
+test_igual | | Comprueba que $2 sea igual a $3 ($1)
+test_verdad | | Comprueba $1
+test_falla | | Comprueba que $2 falle ($1)
+test_resumen | | Muestra cuántas pruebas pasaron
+csv_parse | las filas del CSV $1 |
+csv_stringify | $2 en formato CSV |
+fecha_hoy | la fecha de hoy |
+quitar_tildes | $1 sin tildes |
+capitalizar | $1 con la primera letra en mayúscula |
+repetir | $1 repetido $2 veces |
+media | el promedio de $1 |
+mediana | la mediana de $1 |
+unicos | los elementos de $1 sin repetir |
+primero | el primer elemento de $1 |
+ultimo | el último elemento de $1 |
+maximo | el mayor de $1 |
+minimo | el menor de $1 |

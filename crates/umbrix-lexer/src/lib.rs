@@ -101,7 +101,14 @@ impl<'a> Lexer<'a> {
                     let word = self.written(&tok).to_string();
                     tokens.push(Token::new(TokenKind::Ident(word), tok.span))
                 }
-                Ok(tok) => tokens.push(tok),
+                Ok(mut tok) => {
+                    let is_text = matches!(tok.kind, TokenKind::Text(_) | TokenKind::TemplateText(_));
+                    tok.is_tagged = is_text
+                        && tokens.last().is_some_and(|t: &Token| {
+                            matches!(t.kind, TokenKind::Ident(_)) && t.span.end == tok.span.start
+                        });
+                    tokens.push(tok)
+                }
                 Err(diag) => errors.push(diag),
             }
         }

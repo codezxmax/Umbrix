@@ -1,15 +1,13 @@
 //! `umbrix depurar`: runs a program step by step in the console.
 
-use crate::coverage::statements;
+use super::{evaluate, is_data, running, Lines, Mode, Place, Walk};
 use crate::program::{self, load_and_check, shown_path};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::rc::Rc;
 use umbrix_ast::Span;
 use umbrix_eval::modules::Project;
 use umbrix_eval::{Interpreter, Value};
-use umbrix_lexer::Lexer;
-use umbrix_parser::Parser;
 
 const HELP: &str = "\
   s, siguiente       Ejecuta esta línea y se detiene en la siguiente (también Enter)
@@ -27,28 +25,11 @@ const HELP: &str = "\
 /// Characters shown of each value in the list of variables.
 const MAX_VALUE: usize = 200;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    /// Stops at the next line, wherever it is.
-    Into,
-    /// Stops at the next line with this many actions running, or fewer.
-    Over(usize),
-    /// Only at a breakpoint.
-    Free,
-}
-
-/// A place in the program: file and line.
-type Place = (u32, usize);
-
 struct Session {
     project: Rc<Project>,
-    /// Where the statements of the user's files start, with their lines. Declarations are
-    /// not there: stopping at them shows nothing.
-    steps: BTreeMap<u32, BTreeMap<usize, usize>>,
+    lines: Lines,
     points: BTreeSet<Place>,
-    mode: Mode,
-    /// The statement before the current one, and how many actions were running.
-    last: Option<(Span, usize)>,
+    walk: Walk,
 }
 
 /// Runs the command and returns the exit code.
@@ -57,17 +38,11 @@ pub fn run(path: &str) -> i32 {
         Ok(project) => Rc::new(project),
         Err(code) => return code,
     };
-    let own = project.modules.iter().filter(|m| !m.is_std);
-    let steps = std::iter::once((0, &project.main))
-        .chain(own.map(|m| (m.file, &m.program)))
-        .map(|(file, program)| (file, statements(program).into_iter().collect()))
-        .collect();
     let mut session = Session {
         project: Rc::clone(&project),
-        steps,
+        lines: Lines::of(&project),
         points: BTreeSet::new(),
-        mode: Mode::Into,
-        last: None,
+        walk: Walk::new(Mode::Into),
     };
     println!("Depurando {}. Escribe 'ayuda' para ver las órdenes.", path);
     let code = program::run(path, &project, |interp| {
@@ -80,25 +55,9 @@ pub fn run(path: &str) -> i32 {
 impl Session {
     /// Called before each statement: decides whether the program stops there.
     fn before(&mut self, interp: &mut Interpreter, at: Span) {
-        // Nobody wants to walk through the library.
-        if !self.steps.get(&at.file).is_some_and(|s| s.contains_key(&at.start)) {
-            return;
-        }
         let depth = interp.running().len();
-        // Several statements in a line are a single stop, except when it starts again.
-        let goes_on = self.last.is_some_and(|(last, before)| {
-            before == depth
-                && (last.file, last.line) == (at.file, at.line)
-                && at.start > last.start
-        });
-        self.last = Some((at, depth));
-        if goes_on {
+        let Some(stops) = self.walk.arrive(&self.lines, at, depth) else {
             return;
-        }
-        let stops = match self.mode {
-            Mode::Into => true,
-            Mode::Over(limit) => depth <= limit,
-            Mode::Free => false,
         };
         if stops || self.points.contains(&(at.file, at.line)) {
             self.show_line(at.file, at.line, true);
@@ -116,7 +75,7 @@ impl Session {
                 // Nobody is there: finish without stopping any more.
                 println!();
                 self.points.clear();
-                self.mode = Mode::Free;
+                self.walk.mode = Mode::Free;
                 return;
             }
             let line = line.trim();
@@ -124,20 +83,19 @@ impl Session {
             let rest = rest.trim();
             match order {
                 "" | "s" | "siguiente" | "n" | "next" => {
-                    self.mode = Mode::Over(depth);
+                    self.walk.mode = Mode::Over(depth);
                     return;
                 }
                 "e" | "entrar" | "step" => {
-                    self.mode = Mode::Into;
+                    self.walk.mode = Mode::Into;
                     return;
                 }
                 "f" | "fuera" | "out" => {
-                    // Outside every action there is nothing to leave.
-                    self.mode = depth.checked_sub(1).map_or(Mode::Free, Mode::Over);
+                    self.walk.mode = Mode::out(depth);
                     return;
                 }
                 "c" | "continuar" | "continue" => {
-                    self.mode = Mode::Free;
+                    self.walk.mode = Mode::Free;
                     return;
                 }
                 "d" | "detener" | "b" | "break" => self.change_point(at.file, rest),
@@ -183,12 +141,9 @@ impl Session {
     }
 
     fn show_running(&self, interp: &Interpreter, at: Span) {
-        let mut place = at;
-        for (name, call) in interp.running().iter().rev() {
+        for (name, place) in running(interp, at) {
             println!("  {}  {}:{}", name, self.name(place.file), place.line);
-            place = *call;
         }
-        println!("  (programa)  {}:{}", self.name(place.file), place.line);
     }
 
     /// `12`, `util.urx:12` or nothing, to see the ones there are.
@@ -211,8 +166,7 @@ impl Session {
             Some(current)
         } else {
             // The end of the path is enough.
-            let mut files = self.steps.keys().copied();
-            files.find(|f| {
+            self.lines.files().find(|f| {
                 let whole = self.name(*f);
                 whole == name || whole.ends_with(&format!("/{}", name))
             })
@@ -221,9 +175,7 @@ impl Session {
             println!("El programa no usa ningún archivo '{}'", name);
             return;
         };
-        // Comments and closing braces do nothing: the next line that does.
-        let lines = self.steps[&file].values().copied();
-        let Some(line) = lines.filter(|l| *l >= line).min() else {
+        let Some(line) = self.lines.from(file, line) else {
             println!("Desde la línea {} no hay nada que ejecutar en {}", line, self.name(file));
             return;
         };
@@ -237,25 +189,14 @@ impl Session {
     }
 
     fn show_value(&self, interp: &mut Interpreter, at: Span, code: &str) {
-        let parsed = Lexer::tokenize(code).and_then(Parser::parse_single_expr);
-        let result = parsed.and_then(|expr| interp.eval_at(&expr, at, &self.project.names));
-        match result {
+        match evaluate(interp, &self.project, at, code) {
             Ok(value) => println!("{}", interp.show_value(&value)),
-            Err(errors) => {
-                for e in errors.iter().take(1) {
-                    println!("{}", umbrix_eval::modules::plain_name(&e.message));
-                }
-            }
+            Err(why) => println!("{}", why),
         }
     }
 }
 
 fn show_variables(interp: &mut Interpreter, at: Span) {
-    let is_data = |(name, value): &(String, Value)| {
-        // Neither actions nor sets of options change.
-        !matches!(value, Value::Action(_) | Value::Builtin(_) | Value::Constructor(_))
-            && !name.starts_with("__")
-    };
     let locals: Vec<_> = interp.local_variables(at).into_iter().filter(is_data).collect();
     let globals: Vec<_> = interp.global_variables().into_iter().filter(is_data).collect();
     if locals.is_empty() && globals.is_empty() {

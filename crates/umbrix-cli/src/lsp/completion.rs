@@ -61,6 +61,7 @@ const TYPES: &[(&str, &str)] = &[
     ("text", "Texto"),
     ("bool", "`verdadero` o `falso`"),
     ("map", "Mapa de claves y valores"),
+    ("tensor", "Muchos números en una tabla, para calcular con todos a la vez"),
     ("any", "Cualquier valor"),
     ("void", "Nada"),
 ];

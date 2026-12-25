@@ -522,6 +522,7 @@ impl Resolver<'_> {
                     name: r.names.text(name),
                     place,
                     default: None,
+                    ty: None,
                 });
             }
             let reveal = |r: &mut Self, name: &str| {
@@ -534,6 +535,7 @@ impl Resolver<'_> {
             // A default may use the parameters before it.
             for (p, out) in given.zip(resolved.iter_mut().skip(method as usize)) {
                 out.default = p.default.as_ref().map(|d| r.expr(d));
+                out.ty = p.ty.clone();
                 reveal(r, &p.name);
             }
         });
@@ -713,7 +715,7 @@ impl Resolver<'_> {
                         .collect(),
                 }
             }
-            StmtKind::EnumDecl { name, variants } => {
+            StmtKind::EnumDecl { name, variants, .. } => {
                 let set = self.names.text(&plain_name(name));
                 let variants = variants
                     .iter()

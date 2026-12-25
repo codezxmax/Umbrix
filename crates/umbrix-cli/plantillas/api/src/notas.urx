@@ -11,12 +11,8 @@ accion leer(archivo: text) -> [Nota] {
     dar map(json.parse(fs.read(archivo)), \n => Nota { id: n.id, titulo: n.titulo, texto: n.texto })
 }
 
-# Escribe aparte y cambia el nombre: un corte de luz no deja el archivo a medias.
-accion guardar(archivo: text, notas: [Nota]) {
-    fijo temporal = archivo + ".nuevo"
-    fs.write(temporal, json.stringify(notas))
-    fs.rename(temporal, archivo)
-}
+# fs.replace cambia el archivo entero de una vez: un corte de luz no lo deja a medias.
+accion guardar(archivo: text, notas: [Nota]) { fs.replace(archivo, json.stringify(notas)) }
 
 # Una nota con un número que nadie usa.
 accion nueva(notas: [Nota], titulo: text, texto: text = "") -> Nota {

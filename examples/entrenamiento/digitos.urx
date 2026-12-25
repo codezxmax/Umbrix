@@ -1,0 +1,92 @@
+###
+  digitos.urx — Una red que aprende a leer números escritos
+
+    umbrix run examples/entrenamiento/digitos.urx
+
+  Los dibujos se inventan aquí mismo: cada dígito se mueve, se inclina, cambia de grosor y se
+  ensucia al azar. La red es una convolución chica, de las que se usan con fotos.
+###
+
+usar "std/red"
+usar "std/aprender"
+usar "std/charts"
+
+# Cada dígito en una cuadrícula de 5 x 7.
+fijo MOLDES = [
+    " ### #   ##   ##   ##   ##   # ### ",
+    "  #   ##    #    #    #    #   ### ",
+    " ### #   #    #   #   #   #   #####",
+    " ### #   #    #  ##     ##   # ### ",
+    "   #   ##  # # #  # #####   #    # ",
+    "######    ####     #    ##   # ### ",
+    " ### #    #    #### #   ##   # ### ",
+    "#####    #   #   #   #    #    #   ",
+    " ### #   ##   # ### #   ##   # ### ",
+    " ### #   ##   # ####    #    # ### "
+]
+fijo LADO = 14
+
+# El molde agrandado, para poder moverlo sin que se vea a saltos.
+fijo PINTADOS = map(MOLDES, \molde => tensor.crear(map(split(molde, ""), \c => si c == "#" { 1.0 } sino { 0.0 })))
+
+accion dibujar(digito: int, azar: tensor) -> tensor {
+    fijo filas = tensor.rango(0, LADO).reformar([-1, 1])
+    fijo columnas = tensor.rango(0, LADO)
+    fijo escala = 0.42 + azar[0] * 0.14
+    fijo inclinar = (azar[1] - 0.5) * 0.5
+    # De qué lugar del molde sale cada punto del dibujo.
+    fijo y = (filas - float(LADO) / 2.0 + 0.5 - (azar[2] - 0.5) * 3.0) * escala + 3.0
+    fijo x = (columnas - float(LADO) / 2.0 + 0.5 - (azar[3] - 0.5) * 3.0) * escala + 2.0 + (y - 3.0) * inclinar
+    fijo fila = tensor.expandir(y.redondear(), [LADO, LADO])
+    fijo columna = x.redondear()
+    fijo adentro = fila.mayor_igual(0) * fila.menor(7) * columna.mayor_igual(0) * columna.menor(5)
+    fijo lugares = tensor.recortar(fila, 0, 6) * 5 + tensor.recortar(columna, 0, 4)
+    dar PINTADOS[digito].tomar(lugares) * adentro * (0.6 + azar[4] * 0.4)
+}
+
+accion inventar(cuantos: int, semilla: int) -> map {
+    fijo azar = tensor.azar([cuantos, 5], semilla)
+    fijo y = map(0..cuantos, \i => i % 10)
+    fijo limpios = tensor.apilar(map(0..cuantos, \i => dibujar(y[i], azar[i])))
+    fijo ruido = tensor.normal([cuantos, LADO, LADO], semilla + 1) * 0.15
+    dar { x: tensor.reformar(limpios + ruido, [cuantos, 1, LADO, LADO]), y: y }
+}
+
+accion mostrar(dibujo: tensor) {
+    bucle fila en dibujo[0] {
+        decir "    " + join(map(fila.lista(), \v => si v > 0.6 { "██" } sino si v > 0.3 { "▒▒" } sino { "  " }), "")
+    }
+}
+
+fijo inicio = time.now()
+fijo aprender = inventar(2000, 1)
+fijo prueba = inventar(500, 100)
+decir "Así se ve un {prueba.y[7]}:"
+mostrar(prueba.x[7])
+
+red_semilla(1)
+fijo modelo = red_secuencial([
+    capa_convolucion(1, 8, 3, 1, 1), capa_relu(), capa_agrupar(2),
+    capa_convolucion(8, 16, 3, 1, 1), capa_relu(), capa_agrupar(2),
+    capa_aplanar(), capa_descartar(0.2), capa_densa(16 * 3 * 3, 10)
+])
+decir modelo.resumen()
+fijo historia = modelo.entrenar(aprender.x, aprender.y, { epocas: 8, tasa: 0.004, validacion: 0.1, paciencia: 3 })
+
+fijo respuestas = modelo.clases(prueba.x)
+decir "\nCon 500 dibujos que nunca vio:"
+decir medir_reporte_clases(prueba.y, respuestas)
+
+fijo carpeta = path.join(os.cwd(), "resultado_digitos")
+fs.mkdir(carpeta)
+modelo.guardar(path.join(carpeta, "digitos.safetensors"))
+fijo confusion = medir_confusion(prueba.y, respuestas)
+fs.write(path.join(carpeta, "informe.html"), chart_pagina("Leer dígitos", [
+    historia.grafico("Cómo aprendió"),
+    chart_matriz("En qué se confunde", confusion.clases, confusion.clases, confusion.tabla, { eje_y: "dígito real", eje_x: "lo que leyó" })
+]))
+
+# Un modelo guardado se usa sin volver a entrenar.
+fijo leido = red_cargar(path.join(carpeta, "digitos.safetensors"))
+decir "El modelo guardado lee el dibujo de arriba como un {leido.clases(tensor.cortar(prueba.x, 0, 7, 8))[0]}."
+decir "Listo en {float(time.now() - inicio) / 1000.0:.1} segundos. El modelo y un informe con gráficos quedaron en {carpeta}"

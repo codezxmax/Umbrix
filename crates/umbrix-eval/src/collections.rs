@@ -90,6 +90,9 @@ fn boundary(at: i64, len: usize) -> usize {
 
 /// `slice(x, start, end)`: `end` is not included; negative positions count from the end.
 pub fn slice(v: &Value, start: i64, end: Option<i64>) -> Result<Value, String> {
+    if let Value::Tensor(t) = v {
+        return crate::tensor::rows(t, start, end);
+    }
     let range = |len: usize| {
         let from = boundary(start, len);
         from..boundary(end.unwrap_or(len as i64), len).max(from)

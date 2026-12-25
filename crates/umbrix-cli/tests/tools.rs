@@ -2,8 +2,8 @@
 //! and the ones of packages.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
@@ -242,6 +242,203 @@ decir m.factorial(3)
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
+}
+
+/// An editor that debugs a program with `umbrix dap`.
+struct Editor {
+    child: std::process::Child,
+    input: BufReader<std::process::ChildStdout>,
+    sent: usize,
+    /// What arrived while waiting for something else.
+    seen: Vec<String>,
+}
+
+impl Editor {
+    fn start(sb: &Sandbox) -> Self {
+        let mut child = sb
+            .command(env!("CARGO_BIN_EXE_umbrix"))
+            .arg("dap")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = BufReader::new(child.stdout.take().unwrap());
+        Self { child, input, sent: 0, seen: Vec::new() }
+    }
+
+    fn receive(&mut self) -> Option<String> {
+        let mut head = String::new();
+        self.input.read_line(&mut head).unwrap();
+        let length = head.trim().strip_prefix("Content-Length: ")?.parse().unwrap();
+        self.input.read_line(&mut String::new()).unwrap();
+        let mut body = vec![0; length];
+        self.input.read_exact(&mut body).unwrap();
+        Some(String::from_utf8(body).unwrap())
+    }
+
+    fn write(&mut self, body: &str) {
+        let input = self.child.stdin.as_mut().unwrap();
+        write!(input, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+        input.flush().unwrap();
+    }
+
+    fn ask(&mut self, command: &str, arguments: &str) -> usize {
+        self.sent += 1;
+        let seq = self.sent;
+        self.write(&format!(
+            r#"{{"seq":{seq},"type":"request","command":"{command}","arguments":{arguments}}}"#
+        ));
+        seq
+    }
+
+    /// The first message with all of this, among the ones not looked at yet.
+    fn wait(&mut self, pieces: &[&str]) -> String {
+        let fits = |m: &String| pieces.iter().all(|p| m.contains(p));
+        if let Some(i) = self.seen.iter().position(fits) {
+            return self.seen.remove(i);
+        }
+        loop {
+            let message = self.receive().unwrap_or_else(|| panic!("{pieces:?}\n{:#?}", self.seen));
+            if fits(&message) {
+                return message;
+            }
+            self.seen.push(message);
+        }
+    }
+
+    fn request(&mut self, command: &str, arguments: &str) -> String {
+        let seq = self.ask(command, arguments);
+        self.wait(&[&format!("\"request_seq\":{seq},")])
+    }
+
+    /// The program ended and so does the adapter.
+    fn finish(mut self) {
+        self.wait(&["\"event\":\"terminated\""]);
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+/// A path as it goes inside a JSON message.
+fn quoted(path: &Path) -> String {
+    format!("\"{}\"", path.to_str().unwrap().replace('\\', "\\\\"))
+}
+
+#[test]
+fn editors_debug_programs_with_their_protocol() {
+    let sb = Sandbox::new();
+    sb.write("util.urx", "accion doble(n: int) -> int {\n    fijo r = n * 2\n    dar r\n}\n");
+    sb.write(
+        "main.urx",
+        "usar \"util\"\nestructura Caja { alto: int }\nfijo caja = Caja { alto: 7 }\ndato suma = 0\nbucle i en 1..=5 {\n    suma += doble(i)\n}\ndecir \"suma {suma}\"\ndecir os.args()\n",
+    );
+    let main = quoted(&sb.path("main.urx"));
+    let util = quoted(&sb.path("util.urx"));
+    let mut editor = Editor::start(&sb);
+    assert!(editor.request("initialize", "{}").contains("\"supportsLogPoints\":true"));
+    assert!(editor.request("threads", "{}").contains("\"success\":false"));
+    let launch = editor.ask("launch", &format!(r#"{{"program":{main},"args":["x y"]}}"#));
+    editor.wait(&["\"event\":\"initialized\""]);
+    let placed = editor.request(
+        "setBreakpoints",
+        &format!(
+            r#"{{"source":{{"path":{main}}},"breakpoints":[{{"line":6,"condition":"i == 3"}},{{"line":7,"logMessage":"van \"{{suma}}\""}},{{"line":99}}]}}"#
+        ),
+    );
+    // Nothing happens at a closing brace: the next line does.
+    assert!(placed.contains(r#"{"verified":true,"line":6}"#), "{placed}");
+    assert!(placed.contains(r#"{"verified":true,"line":8}"#), "{placed}");
+    assert!(placed.contains(r#""verified":false,"line":99"#), "{placed}");
+    let other = r#"{"source":{"path":"/otro.urx"},"breakpoints":[{"line":1}]}"#;
+    assert!(editor.request("setBreakpoints", other).contains("no usa el archivo"));
+    editor.request("configurationDone", "{}");
+    assert!(editor.wait(&[&format!("\"request_seq\":{launch},")]).contains("\"success\":true"));
+
+    editor.wait(&["\"event\":\"stopped\"", "\"reason\":\"breakpoint\""]);
+    let value = |editor: &mut Editor, code: &str| {
+        editor.request("evaluate", &format!(r#"{{"expression":"{code}"}}"#))
+    };
+    assert!(value(&mut editor, "suma + i").contains("\"result\":\"9\""));
+    assert!(value(&mut editor, "nada").contains("\"success\":false"));
+    let scopes = editor.request("scopes", r#"{"frameId":0}"#);
+    assert!(scopes.contains("De esta acción") && scopes.contains("Del programa"), "{scopes}");
+    let shape = value(&mut editor, "caja");
+    let number = shape.split_once("\"variablesReference\":").unwrap().1.split('}').next().unwrap();
+    let inside = editor.request("variables", &format!(r#"{{"variablesReference":{number}}}"#));
+    assert!(inside.contains("\"name\":\"alto\"") && inside.contains("\"value\":\"7\""), "{inside}");
+
+    editor.request("stepIn", "{}");
+    editor.wait(&["\"event\":\"stopped\"", "\"reason\":\"step\""]);
+    let stack = editor.request("stackTrace", "{}");
+    assert!(stack.contains("\"name\":\"doble\"") && stack.contains(&util), "{stack}");
+    assert!(stack.contains("\"name\":\"(programa)\"") && stack.contains(&main), "{stack}");
+    editor.request("stepOut", "{}");
+    editor.wait(&["\"event\":\"stopped\""]);
+    let stack = editor.request("stackTrace", "{}");
+    assert!(stack.contains("\"line\":6") && !stack.contains("doble"), "{stack}");
+    editor.request("continue", "{}");
+    editor.wait(&["\"event\":\"output\"", "van \\\"30\\\""]);
+    editor.wait(&["\"event\":\"output\"", "suma 30"]);
+    editor.wait(&["\"event\":\"output\"", "[x y]"]);
+    editor.wait(&["\"exitCode\":0"]);
+    editor.finish();
+}
+
+#[test]
+fn editors_can_end_a_program_or_run_it_in_their_terminal() {
+    let sb = Sandbox::new();
+    sb.write("lento.urx", "dato i = 0\nbucle mientras verdadero { i += 1 }\n");
+    sb.write("malo.urx", "decir nada\n");
+    let program = |name: &str| format!(r#"{{"program":{},"stopOnEntry":true}}"#, quoted(&sb.path(name)));
+
+    let mut editor = Editor::start(&sb);
+    editor.request("initialize", "{}");
+    editor.ask("launch", &program("lento.urx"));
+    editor.wait(&["\"event\":\"initialized\""]);
+    editor.request("configurationDone", "{}");
+    editor.wait(&["\"event\":\"stopped\"", "\"reason\":\"entry\""]);
+    editor.request("continue", "{}");
+    assert!(editor.request("stackTrace", "{}").contains("antes hay que pausarlo"));
+    editor.request("pause", "{}");
+    editor.wait(&["\"event\":\"stopped\"", "\"reason\":\"pause\""]);
+    editor.request("continue", "{}");
+    assert!(editor.request("disconnect", "{}").contains("\"success\":true"));
+    editor.finish();
+
+    let mut editor = Editor::start(&sb);
+    editor.request("initialize", "{}");
+    let answer = editor.request("launch", &program("no.urx"));
+    assert!(answer.contains("No existe el archivo"), "{answer}");
+    let answer = editor.request("launch", &program("malo.urx"));
+    assert!(answer.contains("El programa tiene errores"), "{answer}");
+    editor.wait(&["\"category\":\"stderr\"", "Identificador no definido"]);
+    editor.finish();
+
+    // With a terminal, the editor is the one that starts the program.
+    sb.write("hola.urx", "decir input()\n");
+    let mut editor = Editor::start(&sb);
+    editor.request("initialize", r#"{"supportsRunInTerminalRequest":true}"#);
+    editor.ask("launch", &format!(r#"{{"program":{}}}"#, quoted(&sb.path("hola.urx"))));
+    let asked = editor.wait(&["\"command\":\"runInTerminal\""]);
+    let link = asked.split_once("\"UMBRIX_DAP\":\"").unwrap().1.split('"').next().unwrap();
+    // Someone who does not know the word is not listened to.
+    let port = link.split_once(':').unwrap().0;
+    let mut stranger = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    stranger.write_all(b"Content-Length: 3\r\n\r\n\"x\"").unwrap();
+    let seq = asked.split_once("\"seq\":").unwrap().1.trim_end_matches('}').to_string();
+    editor.write(&format!(r#"{{"seq":90,"type":"response","request_seq":{seq},"success":true}}"#));
+    let mut child = sb
+        .command(env!("CARGO_BIN_EXE_umbrix"))
+        .args(["depurar", "hola.urx"])
+        .env("UMBRIX_DAP", link)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"escrito\n").unwrap();
+    editor.wait(&["\"event\":\"initialized\""]);
+    editor.request("configurationDone", "{}");
+    assert_eq!(ok(child.wait_with_output().unwrap()), "escrito\n");
+    editor.finish();
 }
 
 // ---------- Console ----------

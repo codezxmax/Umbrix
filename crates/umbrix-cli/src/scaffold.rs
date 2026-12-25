@@ -8,6 +8,8 @@ struct Template {
     /// What the person can do first.
     first_step: &'static str,
     files: &'static [(&'static str, &'static str)],
+    /// The `[permisos]` table: what the program needs, and nothing else.
+    permissions: &'static str,
 }
 
 macro_rules! template {
@@ -16,9 +18,25 @@ macro_rules! template {
             name: $name,
             first_step: $first,
             files: &[$(($file, include_str!(concat!("../plantillas/", $name, "/", $file)))),*],
+            permissions: "",
         }
     };
 }
+
+const WEB_PERMISSIONS: &str = "\n\
+    # Lo único que el programa puede tocar fuera de sí mismo. Agrega aquí lo que necesite.\n\
+    [permisos]\n\
+    leer = [\"visitas.json\"]\n\
+    escribir = [\"visitas.json\"]\n\
+    servir = [8080]\n";
+
+const API_PERMISSIONS: &str = "\n\
+    # Lo único que el programa puede tocar fuera de sí mismo. Agrega aquí lo que necesite.\n\
+    [permisos]\n\
+    leer = [\"notas.json\"]\n\
+    escribir = [\"notas.json\"]\n\
+    entorno = [\"PUERTO\"]\n\
+    servir = true\n";
 
 /// The first one is the default.
 const TEMPLATES: &[Template] = &[
@@ -30,23 +48,29 @@ const TEMPLATES: &[Template] = &[
         "src/tareas.urx",
         "tests/tareas_test.urx"
     ),
-    template!(
-        "web",
-        "umbrix run src/main.urx",
-        "README.md",
-        "src/main.urx",
-        "src/sitio.urx",
-        "tests/sitio_test.urx"
-    ),
-    template!(
-        "api",
-        "umbrix run src/main.urx",
-        "README.md",
-        "src/main.urx",
-        "src/api.urx",
-        "src/notas.urx",
-        "tests/api_test.urx"
-    ),
+    Template {
+        permissions: WEB_PERMISSIONS,
+        ..template!(
+            "web",
+            "umbrix run src/main.urx",
+            "README.md",
+            "src/main.urx",
+            "src/sitio.urx",
+            "tests/sitio_test.urx"
+        )
+    },
+    Template {
+        permissions: API_PERMISSIONS,
+        ..template!(
+            "api",
+            "umbrix run src/main.urx",
+            "README.md",
+            "src/main.urx",
+            "src/api.urx",
+            "src/notas.urx",
+            "tests/api_test.urx"
+        )
+    },
     template!(
         "juego",
         "umbrix run src/main.urx",
@@ -127,9 +151,15 @@ fn create_project(place: &str, template: &str) -> Result<&'static Template, Stri
         "[project]\nname = \"{}\"\nversion = \"0.1.0\"\nentry = \"src/main.urx\"\numbrix = \"{}\"\n",
         name,
         env!("CARGO_PKG_VERSION")
-    );
+    ) + template.permissions;
     let ignored = "/.umbrix_modules\n";
-    let own = [("umbrix.toml", manifest.as_str()), (".gitignore", ignored)];
+    // What an assistant reads before it touches the project.
+    let guide = crate::guide::for_project(name);
+    let own = [
+        ("umbrix.toml", manifest.as_str()),
+        (".gitignore", ignored),
+        ("AGENTS.md", guide.as_str()),
+    ];
     for (file, text) in own.iter().chain(template.files) {
         let path = root.join(file);
         let folder = path.parent().unwrap_or(root);

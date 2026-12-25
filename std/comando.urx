@@ -1,0 +1,99 @@
+###
+  std/comando.urx — Ejecutar otros programas sin que un dato se vuelva parte de la orden
+
+    usar "std/comando"
+    fijo r = comando"git log --oneline -n {cuantos} -- {archivo}".ejecutar()
+    si r.codigo == 0 { decir r.salida } sino { decir r.error }
+
+  No pasa por una terminal: cada valor es un argumento completo, tenga los espacios, comillas,
+  ';' o '$' que tenga. Una lista son varios argumentos. Los argumentos fijos con espacios van
+  entre comillas simples: comando"git commit -m 'Primer cambio'"
+
+  Un valor que empieza con '-' sería una opción del programa, y algunas ejecutan cosas. Solo se
+  admite después de '--', o pegado a su opción: --autor=\{autor\}
+###
+
+estructura Comando {
+    programa: text
+    argumentos: [text] = []
+
+    # Da { codigo, salida, error }. 'entrada' es lo que el programa lee del teclado.
+    accion ejecutar(self, entrada: text = "") -> map => os.run(self.programa, self.argumentos, entrada)
+
+    accion a_texto(self) -> text => join(map([self.programa, ...self.argumentos], _mostrar), " ")
+}
+
+# La etiqueta comando"...".
+accion comando(partes: [text], valores: [any]) -> Comando {
+    fijo palabras: [text] = []
+    # La palabra que se está leyendo, si ya empezó.
+    dato palabra: text? = nulo
+    dato entre_comillas = falso
+    # Toda escrita en el código y sin comillas: ahí un '|' es un intento de usar la terminal.
+    dato es_fija = verdadero
+    # Después de '--' un programa ya no busca opciones.
+    dato hay_opciones = verdadero
+    bucle n, parte en partes {
+        si n > 0 {
+            fijo v = valores[n - 1]
+            fijo sola = palabra == nulo && !entre_comillas && _termina_ahi(parte)
+            si len(palabras) == 0 => fallar("El programa se escribe en el código: comando\"git ...\". Un valor solo puede ser un argumento")
+            si type_of(v) == "list" {
+                si !sola => fallar("Una lista son varios argumentos: déjala separada por espacios")
+                bucle x en v { push(palabras, _argumento(x, hay_opciones)) }
+            } sino {
+                es_fija = falso
+                # Pegado a algo escrito, como en --autor=\{autor\}, no puede ser otra opción.
+                palabra = (palabra ?? "") + _argumento(v, hay_opciones && (palabra ?? "") == "")
+            }
+        }
+        bucle c en parte {
+            si c == "'" {
+                entre_comillas = !entre_comillas
+                es_fija = falso
+                palabra = palabra ?? ""
+            } sino si !entre_comillas && trim(c) == "" {
+                si palabra != nulo {
+                    si es_fija { _revisar(palabra) }
+                    si es_fija && palabra == "--" { hay_opciones = falso }
+                    push(palabras, palabra)
+                }
+                palabra = nulo
+                es_fija = verdadero
+            } sino {
+                palabra = (palabra ?? "") + c
+            }
+        }
+    }
+    si entre_comillas => fallar("Falta una comilla simple en comando\"...\"")
+    si palabra != nulo {
+        si es_fija { _revisar(palabra) }
+        push(palabras, palabra)
+    }
+    si len(palabras) == 0 => fallar("comando\"...\" necesita el nombre de un programa")
+    dar Comando { programa: palabras[0], argumentos: cortar(palabras, 1) }
+}
+
+accion _termina_ahi(parte: text) -> bool => parte == "" || trim(parte[0]) == ""
+
+accion _argumento(v: any, puede_ser_opcion: bool) -> text {
+    si contains(["map", "list", "act", "void"], type_of(v)) => fallar("Un argumento no puede ser de tipo '{type_of(v)}'")
+    fijo escrito = text(v)
+    si contains(escrito, caracter(0)) => fallar("Un argumento no puede contener el carácter 0")
+    # Un número negativo no es una opción.
+    si puede_ser_opcion && starts_with(escrito, "-") && type_of(v) != "int" && type_of(v) != "float" {
+        fallar("'{escrito}' empieza con '-' y el programa lo tomaría como una opción. Escribe -- antes de los valores, comando\"git log -- \{archivo\}\", o pégalo a su opción, --autor=\{autor\}")
+    }
+    dar escrito
+}
+
+fijo _DE_TERMINAL = ["|", "||", "&", "&&", ";", ">", ">>", "<", "<<", "2>", "2>&1", "&>"]
+
+accion _revisar(palabra: text) {
+    si contains(_DE_TERMINAL, palabra) {
+        fallar("comando\"...\" no pasa por una terminal, así que '{palabra}' no funciona. Ejecuta cada programa por separado y usa .salida, o ejecutar(entrada)")
+    }
+}
+
+accion _mostrar(palabra: text) -> text =>
+    si palabra != "" && regex.is_match("^[\\w./:=@%+,-]*$", palabra) { palabra } sino { "'" + replace(palabra, "'", "'\\''") + "'" }

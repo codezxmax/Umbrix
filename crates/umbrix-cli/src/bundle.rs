@@ -1,3 +1,4 @@
+use crate::isolation;
 use std::env;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -6,6 +7,8 @@ use umbrix_eval::modules::{Project, BUNDLE_DIR_VAR, PACKAGES_DIR};
 use umbrix_eval::{stdlib, Interpreter};
 
 const ENTRY_NAME: &str = "__entry.urx";
+/// What the app may do, if it has limits.
+const PERMISSIONS_NAME: &str = "__permisos";
 const BUNDLE_MAGIC: &[u8; 16] = b"UMBRIX_BUNDLE_V1";
 
 /// Checks if the current executable contains an appended Umbrix bundle.
@@ -71,6 +74,9 @@ fn run_payload(payload: &[u8]) -> Result<i32, String> {
                 return Ok(1);
             }
         };
+        if let Ok(carried) = fs::read_to_string(root.join(PERMISSIONS_NAME)) {
+            isolation::enter_bundle(&carried, &root)?;
+        }
         let mut interp = Interpreter::new();
         interp.set_base_dir(&root);
         interp.set_main_source(ENTRY_NAME, &source);
@@ -180,6 +186,9 @@ pub fn create_bundle(
         files.push((rel.to_string_lossy().replace('\\', "/"), bytes));
     }
     files.push((ENTRY_NAME.to_string(), entry_bytes));
+    if let Some(carried) = isolation::for_bundle(entry_urx)? {
+        files.push((PERMISSIONS_NAME.to_string(), carried.into_bytes()));
+    }
 
     for asset in extra_assets {
         let bytes =

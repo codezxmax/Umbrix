@@ -73,7 +73,7 @@ fn outline(analysis: &Analysis, stmts: &[Stmt], top: bool) -> Vec<Value> {
                 let methods = methods.collect();
                 out.extend(entry(name, INTERFACE, s.span, methods));
             }
-            StmtKind::EnumDecl { name, variants } => {
+            StmtKind::EnumDecl { name, variants, .. } => {
                 let variants = variants
                     .iter()
                     .filter_map(|v| entry(&v.name, ENUM_MEMBER, v.span, Vec::new()));

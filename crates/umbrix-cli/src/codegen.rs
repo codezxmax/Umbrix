@@ -432,7 +432,7 @@ fn emit_stmt(stmt: &Stmt, level: usize) -> Result<String, String> {
         StmtKind::ExprStmt(expr) => Ok(format!("{}{};\n", ind, emit_expr(expr)?)),
         StmtKind::ContractDecl { .. } => Err(unsupported("contratos")),
         StmtKind::Try { .. } => Err(unsupported("'intentar'")),
-        StmtKind::EnumDecl { name, variants } => {
+        StmtKind::EnumDecl { name, variants, .. } => {
             if variants.iter().any(|v| !v.fields.is_empty()) {
                 return Err(unsupported("opciones con datos"));
             }

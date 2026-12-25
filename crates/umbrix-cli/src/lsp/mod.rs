@@ -2,19 +2,22 @@
 //! the Language Server Protocol over the standard streams.
 
 mod actions;
-mod analysis;
+pub mod analysis;
 mod completion;
 pub mod docs;
 mod errors;
-mod json;
-mod library;
+pub mod json;
+pub mod library;
 mod navigation;
 mod rename;
 mod scope;
 mod signature;
 mod symbols;
-mod text;
-mod transport;
+pub mod text;
+pub mod transport;
+
+pub use actions::remedies;
+pub use errors::marked;
 
 use analysis::Analysis;
 use json::Json;

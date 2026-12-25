@@ -448,6 +448,7 @@ estructura _Analizador {
     accion orden_opciones(self) -> ClaseOrden {
         self.avanzar()
         fijo { nombre } = self.nombre("para el nombre de las opciones")
+        fijo genericos = self.genericos()
         self.exige("\{")
         fijo variantes: [Variante] = []
         bucle mientras !self.es("\}") && !self.es(_FIN) {
@@ -460,7 +461,7 @@ estructura _Analizador {
             self.toma(",")
         }
         self.exige("\}")
-        dar ClaseOrden.Opciones(nombre, variantes)
+        dar ClaseOrden.Opciones(nombre, genericos, variantes)
     }
 
     accion orden_usar(self) -> ClaseOrden {
@@ -618,10 +619,27 @@ estructura _Analizador {
         self.avanzar()
         # 'csv.Tabla': un tipo de un módulo importado con 'como'.
         si self.toma(".") { nombre = "{nombre}.{self.nombre("para el tipo del módulo").nombre}" }
+        si nombre == "map" && self.toma("<") { dar Tipo.Generico("map", self.tipos_de_mapa()) }
         si !es_tipo_basico(nombre) && self.toma("<") {
             dar Tipo.Generico(nombre, self.tipos_hasta(">"))
         }
         dar Tipo.Simple(nombre)
+    }
+
+    # 'text, int>' después de 'map<'
+    accion tipos_de_mapa(self) -> [Tipo] {
+        fijo { lugar } = self.actual()
+        fijo clave = self.tipo()
+        si clave != Tipo.Simple("text") || !self.es(",") {
+            error_de_sintaxis(
+                "Las claves de un mapa siempre son 'text'", lugar,
+                "Escribe el tipo de sus valores así: map<text, int>"
+            )
+        }
+        self.avanzar()
+        fijo valor = self.tipo()
+        self.exige(">")
+        dar [clave, valor]
     }
 
     accion tipos_hasta(self, cierra: text) -> [Tipo] {
@@ -653,6 +671,8 @@ estructura _Analizador {
                     self.exige("]")
                     izquierda = self.expr(ClaseExpr.Indice(izquierda, indice), inicio)
                 }
+                # 'html"<p>\{nombre\}</p>"': el texto es para la acción que se acaba de nombrar.
+                _ si self.actual().etiquetado => izquierda = self.texto_etiquetado(izquierda, inicio)
                 # Nada más empieza con un punto, así que '.campo' también puede ir en otra línea.
                 "." | "?." => izquierda = self.campo(izquierda, inicio)
                 "??" | "si_falla" si minima <= 1 => {
@@ -665,7 +685,14 @@ estructura _Analizador {
                 }
                 "|>" si minima <= 2 => {
                     self.avanzar()
-                    izquierda = self.expr(_pasar_a(izquierda, self.expresion(3)), inicio)
+                    fijo destino = self.expresion(3)
+                    si _es_texto_etiquetado(destino) {
+                        error_de_sintaxis(
+                            "Un texto con etiqueta no recibe valores con '|>'", destino.lugar,
+                            "Pon el valor dentro del texto, entre llaves: html\"<p>\{valor\}</p>\""
+                        )
+                    }
+                    izquierda = self.expr(_pasar_a(izquierda, destino), inicio)
                 }
                 _ => {
                     si !contains(_FUERZAS, signo) || _FUERZAS[signo] < minima { parar }
@@ -748,6 +775,34 @@ estructura _Analizador {
         }
         self.exige(")")
         dar ClaseExpr.Llamada(funcion, argumentos)
+    }
+
+    # 'etiqueta"a \{x\} b"' es 'etiqueta(["a ", " b"], [x])': las partes fijas, siempre una más
+    # que los valores, y los valores tal como están.
+    accion texto_etiquetado(self, etiqueta: Expr, inicio: Lugar) -> Expr {
+        fijo { clase, lugar } = self.avanzar()
+        fijo partes = segun clase {
+            ClaseFicha.Texto(valor) => [Parte.Literal(valor)]
+            ClaseFicha.Plantilla(piezas) => map(piezas, \pieza => _a_parte(pieza, lugar))
+            _ => []
+        }
+        fijo fijas = [""]
+        fijo valores: [Expr] = []
+        bucle parte en partes {
+            segun parte {
+                Parte.Literal(texto) => {
+                    pop(fijas)
+                    push(fijas, texto)
+                }
+                Parte.Valor(valor) => {
+                    push(valores, valor)
+                    push(fijas, "")
+                }
+            }
+        }
+        fijo textos = map(fijas, \fija => Expr { clase: ClaseExpr.Texto(fija), lugar: lugar })
+        fijo listas = map([textos, valores], \lista => Expr { clase: ClaseExpr.Lista(lista), lugar: lugar })
+        dar self.expr(ClaseExpr.Llamada(etiqueta, listas), inicio)
     }
 
     # 'nombre: valor' o un elemento
@@ -985,6 +1040,18 @@ accion _pasar_a(valor: Expr, destino: Expr) -> ClaseExpr => segun destino.clase 
     ClaseExpr.Llamada(funcion, argumentos) si alguno(argumentos, _es_hueco) => _pasar_varias_veces(valor, destino, funcion, argumentos)
     ClaseExpr.Llamada(funcion, argumentos) => ClaseExpr.Llamada(funcion, [valor, ...argumentos])
     _ => ClaseExpr.Llamada(destino, [valor])
+}
+
+# En una llamada escrita a mano, dos listas nunca están en el mismo lugar.
+accion _es_texto_etiquetado(expr: Expr) -> bool => segun expr.clase {
+    ClaseExpr.Llamada(_, [partes, valores]) =>
+        _es_lista(partes) && _es_lista(valores) && partes.lugar == valores.lugar
+    _ => falso
+}
+
+accion _es_lista(expr: Expr) -> bool => segun expr.clase {
+    ClaseExpr.Lista => verdadero
+    _ => falso
 }
 
 accion _pasar_varias_veces(valor: Expr, destino: Expr, funcion: Expr, argumentos: [Expr]) -> ClaseExpr {

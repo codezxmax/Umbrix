@@ -8,8 +8,12 @@ pub enum Type {
     Text,
     Void,
     List(Box<Type>),
-    Map,
+    /// `map<text, int>`, by the type of its values. Its keys are always texts.
+    Map(Box<Type>),
+    /// Many numbers in a grid, from the module `tensor`.
+    Tensor,
     Shape(String),
+    /// `Caja<int>`: a shape or some options with the types they were given.
     Generic {
         name: String,
         args: Vec<Type>,
@@ -30,6 +34,20 @@ pub enum Type {
 }
 
 impl Type {
+    /// `map`, with values of any kind.
+    pub fn any_map() -> Self {
+        Type::Map(Box::new(Type::Any))
+    }
+
+    /// The name of a declared type, and what it was given between `<` and `>`.
+    pub fn named(&self) -> Option<(&str, &[Type])> {
+        match self {
+            Type::Shape(name) => Some((name, &[])),
+            Type::Generic { name, args } => Some((name, args)),
+            _ => None,
+        }
+    }
+
     pub fn is_compatible_with(&self, expected: &Type) -> bool {
         if self == expected {
             return true;
@@ -40,7 +58,8 @@ impl Type {
         match (self, expected) {
             (Type::List(a), Type::List(b)) => a.is_compatible_with(b),
             (Type::Generic { .. }, _) | (_, Type::Generic { .. }) => true,
-            (Type::Enum(_), Type::Map) => true,
+            (Type::Map(a), Type::Map(b)) => a.is_compatible_with(b),
+            (Type::Enum(_), Type::Map(_)) => true,
             (Type::Void, Type::Optional(_)) => true,
             (Type::Optional(a), Type::Optional(b)) => a.is_compatible_with(b),
             (a, Type::Optional(b)) => a.is_compatible_with(b),
@@ -75,7 +94,9 @@ impl fmt::Display for Type {
             Type::Text => write!(f, "text"),
             Type::Void => write!(f, "void"),
             Type::List(inner) => write!(f, "[{}]", inner),
-            Type::Map => write!(f, "map"),
+            Type::Map(inner) if **inner == Type::Any => write!(f, "map"),
+            Type::Map(inner) => write!(f, "map<text, {}>", inner),
+            Type::Tensor => write!(f, "tensor"),
             Type::Shape(name) => write!(f, "{}", name),
             Type::Generic { name, args } => {
                 let a: Vec<String> = args.iter().map(|t| t.to_string()).collect();

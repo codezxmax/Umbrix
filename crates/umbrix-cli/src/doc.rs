@@ -76,7 +76,7 @@ fn inline_code(text: &str) -> String {
 }
 
 /// The `###` comment at the top of the file, without the line that repeats its name.
-fn header(source: &str) -> String {
+pub fn header(source: &str) -> String {
     let Some(rest) = source.trim_start().strip_prefix("###") else {
         return String::new();
     };
@@ -93,7 +93,7 @@ fn header(source: &str) -> String {
 }
 
 /// The `#` comments right above a line.
-fn comment_above(source: &str, line: usize) -> String {
+pub fn comment_above(source: &str, line: usize) -> String {
     let before: Vec<&str> = source.lines().take(line.saturating_sub(1)).collect();
     let mut found: Vec<&str> = before
         .iter()
@@ -105,7 +105,7 @@ fn comment_above(source: &str, line: usize) -> String {
     found.reverse();
     // `# ---------- Título ----------` separates parts of the file.
     found.retain(|l| !l.starts_with("---") && !l.starts_with("==="));
-    found.join(" ")
+    found.join(" ").trim().to_string()
 }
 
 fn ty(t: &Option<Type>) -> String {
@@ -159,7 +159,16 @@ fn members(program: &Program, source: &str) -> String {
     }
 }
 
-fn signature(stmt: &Stmt) -> Option<String> {
+fn generics(names: &[String]) -> String {
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", names.join(", "))
+    }
+}
+
+/// How a public declaration is written, without its body.
+pub fn signature(stmt: &Stmt) -> Option<String> {
     let public = |name: &String| !name.starts_with('_');
     Some(match &stmt.kind {
         StmtKind::ActDecl {
@@ -169,20 +178,16 @@ fn signature(stmt: &Stmt) -> Option<String> {
             return_type,
             ..
         } if public(name) => {
-            let generics = if type_params.is_empty() {
-                String::new()
-            } else {
-                format!("<{}>", type_params.join(", "))
-            };
-            format!("{}{}({}){}", name, generics, params(ps), returns(return_type))
+            format!("{}{}({}){}", name, generics(type_params), params(ps), returns(return_type))
         }
         StmtKind::ShapeDecl {
             name,
+            type_params,
             fields: fs,
             methods,
             ..
         } if public(name) => {
-            let mut out = format!("estructura {} {{ {} }}", name, fields(fs));
+            let mut out = format!("estructura {}{} {{ {} }}", name, generics(type_params), fields(fs));
             for m in methods.iter().filter(|m| public(&m.name)) {
                 out.push_str(&format!(
                     "\n    .{}({}){}",
@@ -193,7 +198,11 @@ fn signature(stmt: &Stmt) -> Option<String> {
             }
             out
         }
-        StmtKind::EnumDecl { name, variants } if public(name) => {
+        StmtKind::EnumDecl {
+            name,
+            type_params,
+            variants,
+        } if public(name) => {
             let shown: Vec<String> = variants
                 .iter()
                 .map(|v| {
@@ -204,7 +213,7 @@ fn signature(stmt: &Stmt) -> Option<String> {
                     }
                 })
                 .collect();
-            format!("opciones {} {{ {} }}", name, shown.join(", "))
+            format!("opciones {}{} {{ {} }}", name, generics(type_params), shown.join(", "))
         }
         StmtKind::ContractDecl { name, methods } if public(name) => {
             let mut out = format!("contrato {}", name);

@@ -1,12 +1,20 @@
+mod answers;
+mod audit;
 mod bundle;
 mod canvas;
+mod catalog;
 mod codegen;
 mod compile;
+mod contained;
 mod coverage;
 mod debugger;
 mod doc;
+mod explicar;
 mod fmt;
+mod guide;
+mod isolation;
 mod lsp;
+mod mcp;
 mod packages;
 mod profile;
 mod program;
@@ -24,6 +32,9 @@ use umbrix_eval::stdlib;
 use umbrix_lexer::Lexer;
 use umbrix_parser::Parser;
 
+#[global_allocator]
+static MEMORY: umbrix_eval::limits::Counted = umbrix_eval::limits::Counted;
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() {
@@ -37,12 +48,31 @@ fn run_cli() -> i32 {
         return code;
     }
 
-    let args: Vec<String> = env::args().skip(1).collect();
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    let taken = match args.first().map(String::as_str) {
+        // `--json` may go before or after the ones of the isolation.
+        Some("run") => {
+            let first = 1 + args.iter().skip(1).take_while(|a| *a == "--json").count();
+            isolation::take_flags(&mut args, first)
+        }
+        Some("vm" | "dev" | "perfil" | "profile" | "depurar" | "debug" | coverage::COMMAND) => {
+            isolation::take_flags(&mut args, 1)
+        }
+        Some("test" | "bundle") => isolation::take_all_flags(&mut args),
+        Some(first) if first.starts_with("--") || first.ends_with(".urx") => {
+            isolation::take_flags(&mut args, 0)
+        }
+        _ => Ok(()),
+    };
+    if let Err(e) = taken {
+        eprintln!("{}", e);
+        return 1;
+    }
     let command = args.first().map_or("repl", String::as_str);
     // The editor and the tests run these on their own, and only want their answer.
     let is_quiet = matches!(
         command,
-        "lsp" | "update" | "--version" | "-v" | "version" | coverage::COMMAND
+        "lsp" | "mcp" | "update" | "--version" | "-v" | "version" | coverage::COMMAND
     );
     if !is_quiet {
         updater::maybe_notify_update(VERSION);
@@ -50,10 +80,7 @@ fn run_cli() -> i32 {
 
     match command {
         // `vm` was a second engine for part of the language; now there is only one.
-        "run" | "vm" => with_file(&args, "umbrix run <archivo.urx>", |path| {
-            stdlib::set_program_args(args[2..].to_vec());
-            run_file(path)
-        }),
+        "run" | "vm" => run_command(&args[1..]),
         "test" => testing::run(&args[1..]),
         coverage::COMMAND => match &args[1..] {
             [notes, path] => coverage::run(notes, path),
@@ -67,6 +94,7 @@ fn run_cli() -> i32 {
             stdlib::set_program_args(args[2..].to_vec());
             debugger::run(path)
         }),
+        "dap" => debugger::adapter::run(),
         "disasm" => {
             eprintln!("'umbrix disasm' ya no existe: Umbrix usa un solo motor, sin bytecode. Para ver cómo se lee un programa usa 'umbrix ast'.");
             1
@@ -80,9 +108,13 @@ fn run_cli() -> i32 {
         "install" => report(packages::install()),
         "actualizar" | "update-packages" => report(packages::update(&args[1..])),
         "new" => scaffold::run(&args[1..]),
+        "auditar" | "audit" => audit::run(&args[1..]),
         "fmt" => fmt::run(&args[1..]),
-        "check" => with_file(&args, "umbrix check <archivo.urx> [--strict]", |path| {
-            let strict = args.iter().any(|a| a == "--strict");
+        "check" => with_file(&args, "umbrix check <archivo.urx> [--strict] [--json]", |path| {
+            let strict = has(&args, "--strict");
+            if has(&args, "--json") {
+                return answers::check("check", path, strict);
+            }
             if let Err(code) = load_and_check(path, strict) {
                 return code;
             }
@@ -93,13 +125,17 @@ fn run_cli() -> i32 {
             }
             0
         }),
-        "lint" => with_file(&args, "umbrix lint <archivo.urx>", |path| {
+        "lint" => with_file(&args, "umbrix lint <archivo.urx> [--json]", |path| {
+            if has(&args, "--json") {
+                return answers::check("lint", path, true);
+            }
             if let Err(code) = load_and_check(path, true) {
                 return code;
             }
             println!("OK [LINT]: '{}' sin variables sin usar ni mutabilidad innecesaria.", path);
             0
         }),
+        "explicar" | "explain" => explicar::run(&args[1..]),
         "doc" => {
             let dir = args.get(1).map_or(Path::new("std"), Path::new);
             let out = option(&args, "-o").unwrap_or("docs/api.html");
@@ -139,6 +175,8 @@ fn run_cli() -> i32 {
             explain(path, &source, program.map(|p| println!("{:#?}", p)))
         }),
         "lsp" => lsp::run(),
+        "mcp" => mcp::run(&args[1..]),
+        "guia-ia" => guide::run(),
         "repl" => {
             repl::run();
             0
@@ -163,9 +201,14 @@ fn run_cli() -> i32 {
     }
 }
 
-/// Runs a command that needs an argument, or shows how to use it.
+fn has(args: &[String], option: &str) -> bool {
+    args.iter().any(|a| a == option)
+}
+
+/// Runs a command that needs an argument, or shows how to use it. The options may go
+/// before it.
 fn with_file(args: &[String], usage: &str, work: impl FnOnce(&str) -> i32) -> i32 {
-    match args.get(1) {
+    match args[1..].iter().find(|a| !a.starts_with("--")) {
         Some(path) => work(path),
         None => {
             eprintln!("Uso: {}", usage);
@@ -198,6 +241,27 @@ fn explain(path: &str, source: &str, result: Result<(), Vec<Diagnostic>>) -> i32
     i32::from(!errors.is_empty())
 }
 
+/// `umbrix run [--json] <archivo.urx> [argumentos]`: what goes after the file is for the
+/// program.
+fn run_command(args: &[String]) -> i32 {
+    let first = args.iter().position(|a| !a.starts_with("--")).unwrap_or(args.len());
+    let (options, rest) = args.split_at(first);
+    if let Some(unknown) = options.iter().find(|o| *o != "--json") {
+        eprintln!("Opción desconocida '{}'. Las del programa van después de su archivo", unknown);
+        return 1;
+    }
+    let Some(path) = rest.first() else {
+        eprintln!("Uso: umbrix run [--json] <archivo.urx> [argumentos]");
+        return 1;
+    };
+    stdlib::set_program_args(rest[1..].to_vec());
+    if options.is_empty() {
+        run_file(path)
+    } else {
+        answers::run(path)
+    }
+}
+
 fn run_file(path: &str) -> i32 {
     match load_and_check(path, false) {
         Ok(project) => program::run(path, &project, |_| {}),
@@ -225,6 +289,11 @@ const HELP: &[(&str, &str)] = &[
     ("", "Inicia la consola interactiva"),
     ("<archivo.urx> [argumentos]", "Ejecuta un programa"),
     ("run <archivo.urx> [argumentos]", "Lo mismo, con el nombre de la orden"),
+    ("run --aislado <archivo.urx>", "Lo ejecuta sin archivos, red, programas ni variables"),
+    ("         --permitir=leer:datos,red:a.cl", "Abre solo eso. También: escribir, servir,"),
+    ("                    ", "ejecutar, entorno, ventana, y proyecto para lo que pide umbrix.toml"),
+    ("         --tiempo=10s --memoria=200MB", "Lo detiene si se pasa"),
+    ("         --json", "Los errores como datos, en la última línea de error"),
     ("dev <archivo.urx>", "Lo ejecuta de nuevo cada vez que lo guardas"),
     ("new <proyecto> [--plantilla p]", "Crea un proyecto: consola, web, api o juego"),
     ("", ""),
@@ -232,8 +301,14 @@ const HELP: &[(&str, &str)] = &[
     ("         --cobertura", "Dice qué líneas no prueba nadie"),
     ("         --vigilar", "Las repite cada vez que guardas un archivo"),
     ("         --filtro texto", "Solo las que tienen ese texto en el nombre"),
+    ("         --aislado --permitir=...", "Con los mismos límites que run --aislado"),
     ("check <archivo.urx> [--strict]", "Busca errores sin ejecutar"),
+    ("      --json", "Los da como datos. También en lint, test y fmt --revisar"),
+    ("explicar <archivo.urx>", "Cuenta qué hace un programa; con --diagrama, lo dibuja"),
+    ("explicar <U0301>", "Explica un error, con su ejemplo corregido"),
+    ("explicar \"leer un csv\"", "Busca qué función o módulo hace algo"),
     ("lint <archivo.urx>", "Además avisa de variables sin usar y parecidos"),
+    ("auditar [carpeta] [--json]", "Busca fallas de seguridad y dice cómo arreglarlas"),
     ("fmt [rutas] [--revisar]", "Ordena los espacios del código; con --revisar solo avisa"),
     ("depurar <archivo.urx>", "Ejecuta paso a paso, mostrando las variables"),
     ("perfil <archivo.urx>", "Muestra cuánto tarda cada acción"),
@@ -250,6 +325,9 @@ const HELP: &[(&str, &str)] = &[
     ("actualizar [paquete]", "Trae la última versión de los paquetes"),
     ("", ""),
     ("lsp", "Ayuda para editores: errores, autocompletado, renombrar"),
+    ("mcp [--carpeta ruta]", "Herramientas de Umbrix para asistentes de IA (MCP)"),
+    ("guia-ia", "Todo el lenguaje en pocas páginas, para dárselo a una IA"),
+    ("dap", "Depurador para editores"),
     ("tokens | ast <archivo.urx>", "Muestra cómo se lee un programa"),
     ("update [--check]", "Actualiza Umbrix"),
     ("--version", "Muestra la versión"),

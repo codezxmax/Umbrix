@@ -10,13 +10,14 @@
     si !leida.ok => dar redirigir("/entrar")
 
     # En cada formulario que cambia algo, y al recibirlo
-    "<form method=\"post\">{csrf_campo(token)}...</form>"
+    html"<form method=\"post\">{csrf_html(token)}...</form>"
     si !csrf_valido(req, token) => dar web.status(403, "Vuelve a abrir la página e inténtalo de nuevo")
 
   El archivo guarda solo la huella de cada token: quien lo lea no puede usar las sesiones.
 ###
 
 usar "std/db"
+usar "std/html" como _html
 
 # Una sesión deja de valer 24 horas después de crearse.
 fijo SESSION_DURACION_MS = 86400000
@@ -67,12 +68,18 @@ accion csrf_token(token_sesion: text) -> text => crypto.sha256("umbrix-csrf:" + 
 accion csrf_campo(token_sesion: text) -> text =>
     "<input type=\"hidden\" name=\"_csrf\" value=\"{csrf_token(token_sesion)}\">"
 
+# El mismo campo para una página escrita con html"...":
+#   html"<form method=\"post\">{csrf_html(token)}...</form>"
+accion csrf_html(token_sesion: text) -> _html.Html => _html.html_confiable(csrf_campo(token_sesion))
+
 # Si la petición trae el código de su sesión, en el campo _csrf de un formulario o de un JSON,
 # o en la cabecera X-CSRF-Token que agregue el JavaScript de la página.
 accion csrf_valido(req: any, token_sesion: text) -> bool {
     si token_sesion == "" => dar falso
     fijo es_json = contains(lower(text(req.headers["content-type"] ?? "")), "json")
-    fijo datos = si es_json { json.parse(req.body) ?? {} } sino { web.form(req.body) }
+    # Los formularios que traen archivos no llegan en 'body'.
+    fijo formulario = req["form"] ?? {}
+    fijo datos = si es_json { json.parse(req.body) ?? {} } sino { { ...web.form(req.body), ...formulario } }
     fijo recibido = text(req.headers["x-csrf-token"] ?? datos["_csrf"] ?? "")
     # Se comparan las huellas para que el tiempo que tarda no diga cuánto coincide.
     dar crypto.sha256(recibido) == crypto.sha256(csrf_token(token_sesion))

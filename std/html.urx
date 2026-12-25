@@ -1,26 +1,449 @@
 ###
-  std/html.urx — Motor declarativo de componentes HTML/UI en puro Umbrix (.urx)
-  Permite construir dashboards y portales modernos sin escribir HTML repetitivo.
+  std/html.urx — Páginas HTML seguras: lo que escribe una persona nunca se vuelve código
+
+    usar "std/html"
+    fijo filas = map(notas, \n => html"<li><a href=\"/notas/{n.id}\">{n.titulo}</a></li>")
+    dar web.html(html"""
+        <h1>Notas de {usuario}</h1>
+        <ul>{filas}</ul>
+        """)
+
+  html"..." da un valor de tipo Html y trata cada dato según el lugar donde está:
+    en el texto       se escapa. Lo que ya es Html se inserta tal cual, y una lista se une
+    en un atributo    se escapa. Siempre entre comillas: title="\{x\}"
+    en href, src...   solo direcciones de verdad: "javascript:" y parecidas se cambian por una
+                      que no lleva a ninguna parte
+    en style="..."    solo colores, medidas y parecidos
+
+  Donde un dato sería código no se puede poner, y el error dice qué hacer: dentro de <script> y
+  <style>, en onclick y los demás eventos, y como nombre de una etiqueta o de un atributo.
+
+  También hay componentes que dan texto: tag(), div(), card()... Para usarlos dentro de
+  html"..." envuélvelos con html_confiable().
 ###
+
+# HTML que ya es seguro. Se crea con html"..." y se une con otro usando +.
+estructura Html {
+    contenido: text
+
+    accion a_texto(self) -> text => self.contenido
+
+    accion mas(self, otro: any) -> Html {
+        si type_of(otro) != "Html" => fallar("Solo se puede sumar Html con Html. Para agregar un texto usa html\"\{pagina\}\{texto\}\"")
+        dar Html { contenido: self.contenido + otro.contenido }
+    }
+}
+
+# La etiqueta html"...": 'partes' es lo que escribiste tú y 'valores' los datos.
+accion html(partes: [text], valores: [any]) -> Html {
+    fijo plan = _plan_de(partes)
+    fijo salida = [partes[0]]
+    bucle lugar en plan {
+        fijo dados = cortar(valores, lugar.desde, lugar.hasta + 1)
+        bucle i, escrito en _escribir(lugar, dados) {
+            push(salida, escrito)
+            push(salida, partes[lugar.desde + i + 1])
+        }
+    }
+    dar Html { contenido: join(salida, "") }
+}
+
+# Marca como seguro un texto que ya es HTML: el de un componente de std/ui, o el de un archivo
+# de tu programa. Nunca lo uses con algo que escribió otra persona.
+accion html_confiable(contenido: any) -> Html => Html { contenido: text(contenido) }
+
+# Une una lista, poniendo algo entre sus elementos: html_unir(etiquetas, html"<br>")
+accion html_unir(elementos: [any], separador: any = "") -> Html =>
+    Html { contenido: join(map(elementos, _mostrar), _mostrar(separador)) }
+
+# Atributos que dependen de algo: html"<option \{html_atributos(\{ value: id, selected: es_este \})\}>"
+# verdadero escribe solo el nombre; falso y nulo, nada.
+accion html_atributos(atributos: map) -> HtmlAtributos => HtmlAtributos { atributos: atributos }
+
+estructura HtmlAtributos { atributos: map }
+
+# Datos para el JavaScript de la página, que los lee así:
+#   const datos = JSON.parse(document.getElementById("id").textContent)
+accion html_datos(id: text, datos: any) -> Html {
+    # Así nada de adentro puede cerrar el <script>.
+    fijo json_seguro = replace(json.stringify(datos), "<", "\\u003c") |> replace(">", "\\u003e") |> replace("&", "\\u0026")
+    dar Html { contenido: "<script type=\"application/json\" id=\"{web.escape(id)}\">{json_seguro}</script>" }
+}
+
+# El CSS de tu programa. Con una política de contenido (std/web), pásale también su código.
+accion html_estilo(css: text, codigo_csp: text = "") -> Html => _crudo("style", css, codigo_csp)
+
+# El JavaScript de tu programa. Los datos van aparte, con html_datos().
+accion html_script(js: text, codigo_csp: text = "") -> Html => _crudo("script", js, codigo_csp)
+
+accion _crudo(etiqueta: text, codigo_: text, codigo_csp: text) -> Html {
+    si contains(lower(codigo_), "</{etiqueta}") || contains(codigo_, "<!--") {
+        fallar("El código de <{etiqueta}> no puede contener '</{etiqueta}' ni '<!--': la página lo leería como su final")
+    }
+    fijo permiso = si codigo_csp == "" { "" } sino { " nonce=\"{web.escape(codigo_csp)}\"" }
+    dar Html { contenido: "<{etiqueta}{permiso}>{codigo_}</{etiqueta}>" }
+}
+
+# ---------- Escribir cada valor según su lugar ----------
+
+accion _escribir(lugar: _Lugar, dados: [any]) -> [text] => segun lugar.clase {
+    "texto" => map(dados, _mostrar)
+    "url" | "codigo" => _escribir_url(lugar, dados)
+    "atributos" => map(dados, \v => _escribir_atributos(lugar.etiqueta, v))
+    "estilo" => map(dados, \v => web.escape(_estilo(_plano(v))))
+    "animacion" => map(dados, \v => web.escape(_sin_esquemas(_plano(v))))
+    _ => map(dados, \v => web.escape(_plano(v)))
+}
+
+accion _mostrar(v: any) -> text => segun type_of(v) {
+    "Html" => v.contenido
+    "list" => join(map(v, _mostrar), "")
+    "void" => ""
+    "HtmlAtributos" => fallar("html_atributos() va dentro de una etiqueta, después de su nombre: <p \{atributos\}>")
+    _ => web.escape(v)
+}
+
+# El texto de un valor en un atributo. Una lista, como la de unas clases, va con espacios.
+accion _plano(v: any) -> text => segun type_of(v) {
+    "list" => join(map(v, _plano), " ")
+    "void" => ""
+    _ => text(v)
+}
+
+# Lo que admite un color, una medida o una función de CSS que no pide nada a internet.
+fijo _FUNCIONES_CSS = ["var", "calc", "min", "max", "clamp", "minmax", "repeat", "rgb", "rgba", "hsl", "hsla"]
+
+accion _estilo(v: text) -> text {
+    fijo simple = regex.is_match("^[\\w #.,%+*/()-]*$", v) && !contains(v, "/*")
+    fijo conocidas = len(filter(regex.find_all("([\\w-]*)\\(", v), \f => f != "" && !contains(_FUNCIONES_CSS, lower(f)))) == 0
+    dar si simple && conocidas { v } sino { "estilo-rechazado" }
+}
+
+# Con <animate to="..."> se puede cambiar el destino de un enlace.
+accion _sin_esquemas(v: text) -> text => si contains(v, ":") { "" } sino { v }
+
+fijo _URL_RECHAZADA = "about:invalid#direccion-rechazada"
+fijo _ESQUEMAS = ["http", "https", "mailto", "tel", "sms"]
+fijo _CON_IMAGENES = ["img", "source", "video", "audio", "input", "image"]
+
+accion _escribir_url(lugar: _Lugar, dados: [any]) -> [text] {
+    dato entera = lugar.fijas[0]
+    dato admitida = verdadero
+    fijo escritas = []
+    bucle i, v en dados {
+        fijo valor = _plano(v)
+        fijo escrita = si entera == "" {
+            # La dirección completa: solo se arregla lo que no puede llevar.
+            _codificar(trim(valor), _DE_DIRECCION)
+        } sino si contains(entera, "?") || contains(entera, "#") {
+            _codificar(valor, "")
+        } sino {
+            _codificar(valor, _DE_RUTA)
+        }
+        # "/fotos/\{nombre\}" no puede terminar en otra carpeta.
+        si entera != "" && regex.is_match("(^|/)\\.\\.?(/|$)", escrita) { admitida = falso }
+        push(escritas, escrita)
+        entera += escrita + lugar.fijas[i + 1]
+    }
+    si !admitida || !_admite(lugar, entera) {
+        # Se revisa y se cambia la dirección completa, no solo uno de sus valores.
+        dar [_URL_RECHAZADA, ...map(cortar(escritas, 1), \_e => "")]
+    }
+    dar map(escritas, web.escape)
+}
+
+accion _admite(lugar: _Lugar, direccion: text) -> bool {
+    # Los navegadores se saltan los espacios y saltos de línea que haya en medio.
+    fijo url = lower(regex.replace("[\0- ]", "", direccion))
+    fijo fija = lower(trim(lugar.fijas[0]))
+    fijo esquema = regex.search("^[^:/?#]*:", url)
+    fijo de_otro_sitio = starts_with(url, "//")
+    # "/\{x\}" es de este sitio, aunque x empiece con otra barra.
+    si de_otro_sitio && !starts_with(fija, "//") && fija != "" => dar falso
+    si lugar.clase == "codigo" {
+        # Un <script> o una hoja de estilo ajenos mandan en la página: el dato no elige el sitio.
+        dar regex.is_match("^(https?:)?//[^/?#]+/", fija) || (esquema == nulo && !de_otro_sitio)
+    }
+    si esquema == nulo => dar verdadero
+    fijo nombre = cortar(esquema.texto, 0, -1)
+    si contains(_ESQUEMAS, nombre) => dar verdadero
+    si !contains(_CON_IMAGENES, lugar.etiqueta) => dar falso
+    dar nombre == "blob" || regex.is_match("^data:image/(png|jpeg|jpg|gif|webp|avif|bmp)[;,]", url)
+}
+
+fijo _SEGUROS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~"
+fijo _DE_RUTA = "/@:!$*,;=+()"
+fijo _DE_DIRECCION = "/@:!$*,;=+()?#[]&%'"
+
+# Escribe como %20 lo que una dirección no puede llevar.
+accion _codificar(valor: text, tambien: text) -> text {
+    si regex.is_match("^[A-Za-z0-9_.~/-]*$", valor) && (tambien != "" || !contains(valor, "/")) => dar valor
+    dato salida = ""
+    bucle c en valor {
+        salida += si contains(_SEGUROS, c) || contains(tambien, c) || (codigo(c) > 160 && tambien == _DE_DIRECCION) { c } sino { _por_ciento(codigo(c)) }
+    }
+    dar salida
+}
+
+# Los bytes de una letra en UTF-8.
+accion _por_ciento(n: int) -> text {
+    fijo bytes = si n < 0x80 {
+        [n]
+    } sino si n < 0x800 {
+        [0xC0 + n / 64, 0x80 + n % 64]
+    } sino si n < 0x10000 {
+        [0xE0 + n / 4096, 0x80 + n / 64 % 64, 0x80 + n % 64]
+    } sino {
+        [0xF0 + n / 262144, 0x80 + n / 4096 % 64, 0x80 + n / 64 % 64, 0x80 + n % 64]
+    }
+    dar join(map(bytes, \b => "%" + upper("{b / 16:x}{b % 16:x}")), "")
+}
+
+accion _escribir_atributos(etiqueta: text, v: any) -> text {
+    si v == nulo => dar ""
+    si type_of(v) != "HtmlAtributos" {
+        fallar("Dentro de una etiqueta un valor va entre las comillas de un atributo, o viene de html_atributos(\{ nombre: valor \})")
+    }
+    dato salida = ""
+    bucle nombre, valor en v.atributos {
+        si !regex.is_match("^[A-Za-z][A-Za-z0-9-]*$", nombre) => fallar("'{nombre}' no sirve como nombre de un atributo")
+        si valor != nulo && valor != falso {
+            fijo lugar = _Lugar { clase: _clase_de_atributo(etiqueta, lower(nombre)), etiqueta: etiqueta, fijas: ["", ""] }
+            salida += si valor == verdadero { " {nombre}" } sino { " {nombre}=\"{_escribir(lugar, [valor])[0]}\"" }
+        }
+    }
+    dar salida
+}
+
+# ---------- Entender el HTML escrito en el programa ----------
+
+# Dónde está un valor, o los de una misma dirección, que se revisa completa.
+estructura _Lugar {
+    # texto, atributo, estilo, url, codigo (una dirección que trae código), animacion, atributos
+    clase: text,
+    desde: int = 0,
+    hasta: int = 0,
+    etiqueta: text = "",
+    # De una dirección, lo escrito antes, entre y después de sus valores.
+    fijas: [text] = []
+}
+
+fijo _URLS = ["href", "src", "action", "formaction", "xlink:href", "poster", "cite", "background", "data", "ping", "manifest", "longdesc", "codebase", "lowsrc"]
+# Lo que traen estas etiquetas se ejecuta o manda en toda la página.
+fijo _TRAEN_CODIGO = { script: "src", link: "href", base: "href", object: "data", embed: "src" }
+fijo _ANIMACIONES = ["animate", "set", "animatemotion", "animatetransform"]
+
+accion _clase_de_atributo(etiqueta: text, nombre: text) -> text {
+    si regex.is_match("^(on|@|:|x-|v-|ng-|hx-on|data-hx-on)", nombre) {
+        fallar("Un valor no puede ir en '{nombre}': sería código. Ponlo en un atributo data-dato=\"\{valor\}\" y léelo desde tu JavaScript con elemento.dataset.dato")
+    }
+    si nombre == "srcdoc" => fallar("Un valor no puede ir en 'srcdoc', que es otra página completa. Usa src con una dirección de tu sitio")
+    si nombre == "http-equiv" => fallar("Un valor no puede ir en 'http-equiv'. Usa una cabecera: con_cabecera(respuesta, nombre, valor)")
+    si nombre == "style" => dar "estilo"
+    si contains(_ANIMACIONES, etiqueta) && contains(["to", "from", "by", "values"], nombre) => dar "animacion"
+    si contains(_TRAEN_CODIGO, etiqueta) && _TRAEN_CODIGO[etiqueta] == nombre => dar "codigo"
+    dar si contains(_URLS, nombre) { "url" } sino { "atributo" }
+}
+
+estructura _Lector {
+    lugares: [_Lugar] = []
+    estado: text = "texto"
+    etiqueta: text = ""
+    atributo: text = ""
+    # Lo escrito del atributo desde su comienzo o desde su último valor.
+    escrito: text = ""
+    # La dirección a medio leer, si ya tiene algún valor.
+    direccion: any = nulo
+    # Un <meta http-equiv> puede mandar a otra página.
+    manda: bool = falso
+    valor_en_content: bool = falso
+
+    accion leer(self, parte: text) {
+        fijo letras = split(parte, "")
+        bucle i, c en letras { self.letra(c, letras, i) }
+    }
+
+    accion letra(self, c: text, letras: [text], i: int) {
+        segun self.estado {
+            "texto" => { si c == "<" { self.estado = "abre" } }
+            "abre" => self.abrir(c, letras, i)
+            "nombre" => {
+                si _es_blanco(c) || c == "/" { self.estado = "entre" } sino si c == ">" { self.entrar() } sino { self.etiqueta += lower(c) }
+            }
+            "entre" | "tras" => {
+                si c == ">" {
+                    self.entrar()
+                } sino si c == "=" && self.estado == "tras" {
+                    self.estado = "igual"
+                } sino si c == "/" {
+                    self.estado = "entre"
+                } sino si !_es_blanco(c) {
+                    self.atributo = lower(c)
+                    self.estado = "atributo"
+                }
+            }
+            "atributo" => {
+                si c == "=" || _es_blanco(c) || c == "/" || c == ">" { self.nombrar(c) } sino { self.atributo += lower(c) }
+            }
+            "igual" => {
+                si c == "\"" || c == "'" {
+                    self.estado = c
+                    self.escrito = ""
+                } sino si c == ">" {
+                    self.entrar()
+                } sino si !_es_blanco(c) {
+                    self.estado = "suelto"
+                }
+            }
+            "\"" | "'" => { si c == self.estado { self.cerrar_atributo() } sino { self.escrito += c } }
+            "suelto" => { si c == ">" { self.entrar() } sino si _es_blanco(c) { self.estado = "entre" } }
+            "cierre" | "declaracion" => { si c == ">" { self.estado = "texto" } }
+            "comentario" => { si c == ">" && i > 1 && letras[i - 1] == "-" && letras[i - 2] == "-" { self.estado = "texto" } }
+            _ => { si c == "<" && _cierra(letras, i, self.etiqueta) { self.estado = "cierre" } }
+        }
+    }
+
+    accion abrir(self, c: text, letras: [text], i: int) {
+        si regex.is_match("[a-zA-Z]", c) {
+            self.etiqueta = lower(c)
+            self.estado = "nombre"
+            self.manda = falso
+            self.valor_en_content = falso
+        } sino si c == "/" {
+            self.estado = "cierre"
+        } sino si c == "!" && _viene(letras, i + 1, "--") {
+            self.estado = "comentario"
+        } sino si c == "!" || c == "?" {
+            self.estado = "declaracion"
+        } sino si c != "<" {
+            self.estado = "texto"
+        }
+    }
+
+    accion nombrar(self, c: text) {
+        si self.atributo == "http-equiv" { self.manda = verdadero }
+        si c == ">" { self.entrar() } sino { self.estado = segun c { "=" => "igual", "/" => "entre", _ => "tras" } }
+    }
+
+    # Terminó la etiqueta que abre: viene lo de adentro.
+    accion entrar(self) {
+        si self.manda && self.valor_en_content => fallar("Un valor no puede ir en <meta http-equiv>. Usa redirigir(), de std/web")
+        self.estado = si contains(["script", "style"], self.etiqueta) { "crudo" } sino { "texto" }
+    }
+
+    accion cerrar_atributo(self) {
+        si self.direccion != nulo { push(self.direccion.fijas, self.escrito) }
+        self.direccion = nulo
+        self.estado = "entre"
+    }
+
+    # Aquí va el valor número 'i'.
+    accion valor(self, i: int) {
+        si self.estado == "\"" || self.estado == "'" => dar self.valor_de_atributo(i)
+        fijo clase = segun self.estado {
+            "texto" => "texto"
+            "entre" | "nombre" => "atributos"
+            _ => fallar(self.motivo())
+        }
+        # Lo que sigue a unos atributos nunca es parte del nombre de la etiqueta.
+        si clase == "atributos" { self.estado = "entre" }
+        push(self.lugares, _Lugar { clase: clase, desde: i, hasta: i, etiqueta: self.etiqueta })
+    }
+
+    accion valor_de_atributo(self, i: int) {
+        si self.direccion != nulo {
+            push(self.direccion.fijas, self.escrito)
+            self.direccion.hasta = i
+        } sino {
+            fijo clase = _clase_de_atributo(self.etiqueta, self.atributo)
+            si self.etiqueta == "meta" && self.atributo == "content" { self.valor_en_content = verdadero }
+            fijo lugar = _Lugar { clase: clase, desde: i, hasta: i, etiqueta: self.etiqueta, fijas: [self.escrito] }
+            si clase == "url" || clase == "codigo" {
+                si regex.is_match("(?i)^\\s*(javascript|vbscript|data)\\s*:", self.escrito) && !starts_with(lower(trim(self.escrito)), "data:image/") {
+                    fallar("Un valor no puede ir en una dirección '{trim(self.escrito)}': sería código. Usa un botón con data-dato=\"\{valor\}\" y léelo desde tu JavaScript")
+                }
+                self.direccion = lugar
+            }
+            push(self.lugares, lugar)
+        }
+        self.escrito = ""
+    }
+
+    # Por qué no puede haber un valor aquí, y qué hacer.
+    accion motivo(self) -> text => segun self.estado {
+        "crudo" si self.etiqueta == "script" =>
+            "Un valor no puede ir dentro de <script>: sería código. Pon html_datos(\"mis-datos\", valor) en la página y léelo con JSON.parse(document.getElementById(\"mis-datos\").textContent)"
+        "crudo" => "Un valor no puede ir dentro de <style>. Ponlo en la etiqueta, style=\"--color: \{valor\}\", y usa var(--color) en el CSS. Si el CSS es de tu programa, usa html_estilo(css)"
+        "igual" | "suelto" => "Pon comillas alrededor del valor: {self.atributo}=\"\{valor\}\""
+        "comentario" | "declaracion" => "Un valor no puede ir dentro de un comentario ni de <!...>"
+        "atributo" | "tras" => "El nombre de un atributo no puede ser un valor. Usa html_atributos(\{ nombre: valor \})"
+        _ => "El nombre de una etiqueta no puede ser un valor. Si querías mostrar un '<', escribe &lt;"
+    }
+
+    accion terminar(self) {
+        segun self.estado {
+            "texto" => {}
+            "crudo" => fallar("Falta </{self.etiqueta}> en html\"...\"")
+            "comentario" => fallar("Falta --> en un comentario de html\"...\"")
+            _ => fallar("html\"...\" termina en medio de una etiqueta. Si querías mostrar un '<', escribe &lt;")
+        }
+    }
+}
+
+accion _es_blanco(c: text) -> bool => c == " " || c == "\n" || c == "\t" || c == "\r" || c == caracter(12)
+
+accion _viene(letras: [text], desde: int, que: text) -> bool =>
+    lower(join(cortar(letras, desde, desde + len(que)), "")) == que
+
+accion _cierra(letras: [text], i: int, etiqueta: text) -> bool {
+    fijo fin = i + 2 + len(etiqueta)
+    dar _viene(letras, i, "</" + etiqueta) && (fin >= len(letras) || _es_blanco(letras[fin]) || letras[fin] == "/" || letras[fin] == ">")
+}
+
+accion _planear(partes: [text]) -> [_Lugar] {
+    fijo lector = _Lector {}
+    bucle i, parte en partes {
+        si i > 0 { lector.valor(i - 1) }
+        lector.leer(parte)
+    }
+    lector.terminar()
+    dar lector.lugares
+}
+
+# Cada html"..." del programa se entiende una sola vez, aunque se use en mil filas.
+fijo _planes = {}
+
+accion _plan_de(partes: [text]) -> [_Lugar] {
+    fijo clave = join(partes, "\0")
+    si contains(_planes, clave) => dar _planes[clave]
+    fijo plan = _planear(partes)
+    # Solo pasa si alguien arma las partes a mano; no debe ocupar cada vez más memoria.
+    si len(_planes) >= 5000 { bucle k en claves(_planes) { quitar(_planes, k) } }
+    _planes[clave] = plan
+    dar plan
+}
+
+# ---------- Componentes que dan texto ----------
 
 # Convierte texto cualquiera (por ejemplo, lo que escribió un usuario) en HTML inofensivo.
 accion escapar_html(texto: text) -> text => web.escape(texto)
 
-accion tag(nombre: text, attrs: text, contenido: text) -> text {
+accion tag(nombre: text, attrs: text, contenido: any) -> text {
     si len(attrs) > 0 => dar "<{nombre} {attrs}>{contenido}</{nombre}>"
     dar "<{nombre}>{contenido}</{nombre}>"
 }
 
-accion div(clase: text, contenido: text) -> text => tag("div", "class=\"{web.escape(clase)}\"", contenido)
+accion div(clase: text, contenido: any) -> text => tag("div", "class=\"{web.escape(clase)}\"", contenido)
 
 # Estas reciben texto normal y lo escapan. Para anidar etiquetas usa tag() o div().
 accion h1(texto: text) -> text => tag("h1", "", web.escape(texto))
 accion h2(texto: text) -> text => tag("h2", "", web.escape(texto))
 accion p(texto: text) -> text => tag("p", "", web.escape(texto))
 accion badge(texto: text) -> text => tag("span", "class=\"ux-badge\"", web.escape(texto))
-accion card(titulo: text, cuerpo: text) -> text => div("ux-card", h2(titulo) + div("ux-body", cuerpo))
+# El cuerpo es HTML: el de html"..." o el de otro componente.
+accion card(titulo: text, cuerpo: any) -> text => div("ux-card", h2(titulo) + div("ux-body", cuerpo))
 
-accion layout_oscuro(titulo: text, cuerpo: text) -> text {
+accion layout_oscuro(titulo: text, cuerpo: any) -> text {
     fijo css = "body\{font-family:system-ui;background:#0b0f19;color:#e6edf7;margin:0;padding:32px;\}"
         + ".ux-wrap\{max-width:960px;margin:0 auto;\}"
         + ".ux-card\{background:#121827;border:1px solid #232d45;border-radius:14px;padding:20px;margin-bottom:16px;\}"

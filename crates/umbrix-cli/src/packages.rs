@@ -133,6 +133,21 @@ fn read_dependencies(toml: &str) -> Result<Vec<(String, Spec)>, String> {
         .collect()
 }
 
+/// The packages of a project whose exact version is not noted, with their lines.
+pub fn unlocked(root: &Path) -> Vec<(String, usize)> {
+    let toml = fs::read_to_string(root.join(MANIFEST)).unwrap_or_default();
+    let lock = fs::read_to_string(root.join(LOCK)).ok().and_then(|t| read_lock(&t).ok()).unwrap_or_default();
+    dependencies(&toml)
+        .into_iter()
+        .filter(|(name, _)| !lock.contains_key(*name))
+        .map(|(name, _)| {
+            let is_it = |l: &str| l.split_once('=').is_some_and(|(k, _)| k.trim() == name);
+            let line = toml.lines().position(is_it).map_or(1, |i| i + 1);
+            (name.to_string(), line)
+        })
+        .collect()
+}
+
 fn with_dependency(toml: &str, name: &str, spec: &Spec) -> String {
     let entry = format!("{} = \"{}\"", name, spec);
     let mut inside = false;

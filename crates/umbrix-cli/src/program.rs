@@ -1,11 +1,12 @@
 //! Loading a program from its file, which almost every command starts with.
 
+use crate::isolation;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 use umbrix_ast::{Diagnostic, Program};
-use umbrix_eval::modules::{Project, Sources};
-use umbrix_eval::Interpreter;
+use umbrix_eval::modules::{LoadError, Project, Sources};
+use umbrix_eval::{foreign, Interpreter};
 use umbrix_typecheck::TypeChecker;
 
 pub fn read_source(path: &str) -> String {
@@ -25,40 +26,71 @@ pub fn base_dir_of(path: &str) -> &Path {
     }
 }
 
+/// Shows errors as a person reads them, with advice for the habits of other languages.
 pub fn print_errors(sources: &Sources, errors: &[Diagnostic]) {
-    for d in errors {
+    let mut errors = errors.to_vec();
+    foreign::advise(&mut errors, sources);
+    for d in &errors {
         eprint!("{}", sources.format(d));
     }
 }
 
 /// Loads a program with its modules and checks the types of all of them.
-pub fn load_and_check(path: &str, strict: bool) -> Result<Project, i32> {
-    let source = read_source(path);
-    let project = Project::load(path, &source, base_dir_of(path)).map_err(|e| {
-        print_errors(&e.sources, &e.errors);
-        1
-    })?;
+pub fn load(name: &str, text: &str, folder: &Path, strict: bool) -> Result<Project, LoadError> {
+    let explained = |mut e: LoadError| {
+        foreign::advise(&mut e.errors, &e.sources);
+        e
+    };
+    let project = Project::load(name, text, folder).map_err(explained)?;
     let modules: Vec<(&Program, bool)> = project
         .modules
         .iter()
         .map(|m| (&m.program, !m.is_std))
         .collect();
-    TypeChecker::check_project(&project.main, &modules, strict).map_err(|errs| {
-        print_errors(&project.sources, &errs);
+    match TypeChecker::check_project(&project.main, &modules, strict) {
+        Ok(_) => Ok(project),
+        Err(errors) => Err(explained(LoadError {
+            errors,
+            sources: project.sources,
+        })),
+    }
+}
+
+/// The same for a file, showing its errors.
+pub fn load_and_check(path: &str, strict: bool) -> Result<Project, i32> {
+    let source = read_source(path);
+    load(path, &source, base_dir_of(path), strict).map_err(|e| {
+        print_errors(&e.sources, &e.errors);
         1
-    })?;
-    Ok(project)
+    })
 }
 
 /// Runs a loaded program after `prepare`, showing its error if it fails. Returns the exit
 /// code.
 pub fn run(path: &str, project: &Project, prepare: impl FnOnce(&mut Interpreter)) -> i32 {
+    run_with(path, project, prepare, |found, sources| {
+        print_errors(sources, std::slice::from_ref(found));
+    })
+}
+
+/// The same, giving the error to `on_error`.
+pub fn run_with(
+    path: &str,
+    project: &Project,
+    prepare: impl FnOnce(&mut Interpreter),
+    on_error: impl FnOnce(&Diagnostic, &Sources),
+) -> i32 {
+    if let Err(e) = isolation::enter(path) {
+        eprintln!("{}", e);
+        return 1;
+    }
     let mut interp = Interpreter::new();
     interp.set_base_dir(base_dir_of(path));
     prepare(&mut interp);
-    let failed = interp.run_project(project).inspect_err(|err| {
-        eprint!("{}", interp.format_error(err));
-    });
+    let failed = interp.run_project(project);
+    if let Err(err) = &failed {
+        on_error(err, interp.sources());
+    }
     interp.finish();
     i32::from(failed.is_err())
 }

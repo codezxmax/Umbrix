@@ -357,7 +357,7 @@ fn read_messages(
         buffer: early,
         partial: None,
     };
-    let mut room = Room::new();
+    let mut room = Room::new(MAX_MESSAGE);
     let mut stream = &socket.stream;
     if !socket.is_closing() {
         stream.set_read_timeout(Some(PING_EVERY))?;

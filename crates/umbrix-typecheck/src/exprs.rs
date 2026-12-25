@@ -1,7 +1,8 @@
 use crate::index::{describe, place_of};
+use crate::calls::{fill, Found};
 use crate::flow::meet;
 use crate::patterns::left_after;
-use crate::{did_you_mean, join_types, quoted_list, TypeChecker};
+use crate::{did_you_mean, join_types, named_type, quoted_list, TypeChecker};
 use umbrix_ast::natives::NATIVES;
 use umbrix_ast::{BinaryOp, Expr, ExprKind, Span, TemplatePart, Type, UnaryOp};
 
@@ -45,7 +46,7 @@ fn generic_as_value(ty: &Type, generics: &[String]) -> Type {
     if generics.is_empty() {
         return ty.clone();
     }
-    crate::calls::fill(ty, &Default::default(), generics)
+    fill(ty, &Found::new(), generics)
 }
 
 impl TypeChecker {
@@ -94,20 +95,14 @@ impl TypeChecker {
                     match &value.kind {
                         ExprKind::Spread(inner) => {
                             let ty = self.expr(inner);
-                            if !matches!(ty, Type::Map | Type::Shape(_) | Type::Any) {
-                                self.error(
-                                    format!("'...' aquí espera un mapa, no '{}'", ty),
-                                    inner.span,
-                                    None,
-                                );
-                            }
+                            self.check_spread_map(&ty, inner.span);
                         }
                         _ => {
                             self.expr(value);
                         }
                     }
                 }
-                Type::Map
+                Type::any_map()
             }
             ExprKind::Spread(inner) | ExprKind::Named { value: inner, .. } => {
                 self.expr(inner);
@@ -120,15 +115,19 @@ impl TypeChecker {
                 Type::Any
             }
             ExprKind::Lambda { params, body } => self.lambda(params, body, &[], expr.span, false),
-            ExprKind::ShapeInit { name, fields } => self.shape_init(name, fields, expr.span),
+            ExprKind::ShapeInit { name, fields } => self.shape_init(name, fields, expr.span, None),
             ExprKind::FieldAccess { object, field } => {
                 if let ExprKind::Ident(module) = &object.kind {
                     if self.lookup(module).is_some_and(|s| s.is_native_module) {
                         return self.native_member(module, field, expr.span);
                     }
                 }
-                let ty = self.expr(object);
-                let ty = self.field(&ty, field, object.span, expr.span);
+                let object_ty = self.expr(object);
+                let mut ty = self.field(&object_ty, field, object.span, expr.span);
+                if let Type::Enum(set) = &object_ty {
+                    // Outside of a call, nobody tells what `<T>` is.
+                    ty = self.seen_from(set, &[], &ty);
+                }
                 self.known_here(expr, ty)
             }
             ExprKind::OptionalField { object, field } => {
@@ -175,10 +174,10 @@ impl TypeChecker {
                 let ty = self.expr(operand);
                 match (op, &ty) {
                     (_, Type::Any) => ty,
-                    (UnaryOp::Neg, t) if is_number(t) => ty,
+                    (UnaryOp::Neg, t) if is_number(t) || *t == Type::Tensor => ty,
                     (UnaryOp::Not, Type::Bool) => ty,
-                    (UnaryOp::Neg, Type::Shape(name)) => {
-                        match self.shape_method(name, ["negar", "negate"]) {
+                    (UnaryOp::Neg, Type::Shape(_) | Type::Generic { .. }) => {
+                        match self.shape_method(&ty, ["negar", "negate"]) {
                             Some(ret) => ret,
                             None => {
                                 self.error(
@@ -218,7 +217,7 @@ impl TypeChecker {
                 };
                 self.binary(*op, a, b, expr.span)
             }
-            ExprKind::Call { callee, args } => self.call(callee, args, expr.span),
+            ExprKind::Call { callee, args } => self.call(expr, callee, args),
             ExprKind::Index { object, index } => {
                 let object_ty = self.expr(object);
                 let index_ty = self.expr(index);
@@ -335,7 +334,88 @@ impl TypeChecker {
         Type::List(Box::new(element.unwrap_or(Type::Any)))
     }
 
-    fn shape_init(&mut self, name: &str, fields: &[(String, Expr)], span: Span) -> Type {
+    fn check_spread_map(&mut self, ty: &Type, span: Span) {
+        if !matches!(ty, Type::Map(_) | Type::Any) && ty.named().is_none() {
+            self.error(format!("'...' aquí espera un mapa, no '{}'", ty), span, None);
+        }
+    }
+
+    /// The type of a value that goes where `expected` is asked for. Lists and maps written
+    /// right there are checked one element at a time, so the mistake is marked where it is.
+    /// Whoever calls still has to see whether the result fits.
+    pub(crate) fn expect(&mut self, value: &Expr, expected: &Type) -> Type {
+        let wanted = match expected {
+            Type::Optional(inner) => &**inner,
+            other => other,
+        };
+        match (&value.kind, wanted) {
+            (ExprKind::Grouping(inner), _) => self.expect(inner, expected),
+            (ExprKind::List(items), Type::List(element)) if **element != Type::Any => {
+                let mut good = true;
+                for item in items {
+                    // One mistake is enough for a list where all of them are the same.
+                    if !good {
+                        self.expr(match &item.kind {
+                            ExprKind::Spread(inner) => inner,
+                            _ => item,
+                        });
+                    } else if let ExprKind::Spread(inner) = &item.kind {
+                        let ty = self.expect(inner, wanted);
+                        good = self.check_piece(&ty, wanted, inner.span, "Lo que agrega '...'");
+                    } else {
+                        let ty = self.expect(item, element);
+                        good = self.check_piece(&ty, element, item.span, "Cada elemento");
+                    }
+                }
+                wanted.clone()
+            }
+            (ExprKind::Map(entries), Type::Map(element)) if **element != Type::Any => {
+                for (key, entry) in entries {
+                    if let ExprKind::Spread(inner) = &entry.kind {
+                        let ty = self.expect(inner, wanted);
+                        self.check_piece(&ty, wanted, inner.span, "Lo que agrega '...'");
+                    } else {
+                        let ty = self.expect(entry, element);
+                        self.check_piece(&ty, element, entry.span, &format!("El valor de '{}'", key));
+                    }
+                }
+                wanted.clone()
+            }
+            (ExprKind::ShapeInit { name, fields }, Type::Generic { name: asked, args })
+                if name == asked =>
+            {
+                self.shape_init(name, fields, value.span, Some(args))
+            }
+            (ExprKind::Lambda { params, body }, Type::Act { params: known, .. })
+                if params.len() == known.len() =>
+            {
+                self.lambda(params, body, known, value.span, false)
+            }
+            _ => self.expr(value),
+        }
+    }
+
+    fn check_piece(&mut self, actual: &Type, expected: &Type, span: Span, what: &str) -> bool {
+        let good = self.fits(actual, expected);
+        if !good {
+            let hint = self.mismatch_hint(actual, expected, span);
+            self.error(
+                format!("{} debe ser '{}', no '{}'", what, expected, actual),
+                span,
+                hint,
+            );
+        }
+        good
+    }
+
+    /// `known`: the types between `<` and `>` where the value goes, if they are written.
+    fn shape_init(
+        &mut self,
+        name: &str,
+        fields: &[(String, Expr)],
+        span: Span,
+        known: Option<&[Type]>,
+    ) -> Type {
         let info = self.shapes.get(name).cloned();
         let Some(info) = info else {
             let hint = did_you_mean(name, self.shapes.keys().map(String::as_str));
@@ -345,24 +425,40 @@ impl TypeChecker {
             }
             return Type::Any;
         };
+        let generics = &info.type_params;
+        let known = known.unwrap_or_default().iter().cloned();
+        let mut found: Found = generics.iter().cloned().zip(known).collect();
         for (field, value) in fields {
             if let Some(member) = info.get(field) {
                 self.note_key(value.span, field, name, &member.ty, member.at);
             }
-            let ty = self.expr(value);
-            match info.get(field).filter(|m| m.signature.is_none()) {
-                Some(member) if !self.fits(&ty, &member.ty) => {
-                    let hint = self.mismatch_hint(&ty, &member.ty, value.span);
-                    self.error(
-                        format!(
-                            "Campo '{}.{}' espera '{}', se obtuvo '{}'",
-                            name, field, member.ty, ty
-                        ),
-                        value.span,
-                        hint,
-                    );
+            let member = info.get(field).filter(|m| m.signature.is_none());
+            let ty = match member {
+                Some(m) => {
+                    let expected = fill(&m.ty, &found, generics);
+                    self.expect(value, &expected)
                 }
-                Some(_) => {}
+                None => self.expr(value),
+            };
+            match member {
+                Some(member) => {
+                    // `nulo` says nothing about what may come later.
+                    if ty != Type::Void {
+                        self.learn(&member.ty, &ty, generics, &mut found);
+                    }
+                    let expected = fill(&member.ty, &found, generics);
+                    if !self.fits(&ty, &expected) {
+                        let hint = self.mismatch_hint(&ty, &expected, value.span);
+                        self.error(
+                            format!(
+                                "Campo '{}.{}' espera '{}', se obtuvo '{}'",
+                                name, field, expected, ty
+                            ),
+                            value.span,
+                            hint,
+                        );
+                    }
+                }
                 None => {
                     let hint = did_you_mean(field, info.names());
                     self.error(
@@ -389,7 +485,8 @@ impl TypeChecker {
                 )),
             );
         }
-        Type::Shape(name.to_string())
+        let args = generics.iter().map(|g| found.get(g).cloned().unwrap_or(Type::Any));
+        named_type(name.to_string(), args.collect())
     }
 
     pub(crate) fn native_member(&mut self, module: &str, name: &str, span: Span) -> Type {
@@ -433,7 +530,23 @@ impl TypeChecker {
                 self.note_loose(field, span);
                 Type::Any
             }
-            Type::Map => Type::Any,
+            Type::Map(inner) => (**inner).clone(),
+            // `x.suma()` is `tensor.suma(x)`.
+            Type::Tensor => match self.native_member("tensor", field, span) {
+                Type::Act {
+                    mut params,
+                    required,
+                    ret,
+                } if !params.is_empty() => {
+                    params.remove(0);
+                    Type::Act {
+                        params,
+                        required: required.saturating_sub(1),
+                        ret,
+                    }
+                }
+                other => other,
+            },
             Type::Enum(set) => {
                 let variants = self.enums.get(set).cloned().unwrap_or_default();
                 self.offer(span, field, || {
@@ -468,17 +581,19 @@ impl TypeChecker {
                     }
                 };
                 self.note(place, field, text, variant.at);
-                let own = Type::Shape(set.clone());
                 if variant.fields.is_empty() {
-                    return own;
+                    return Type::Shape(set.clone());
                 }
+                let params = self.params_of(set).iter().cloned().map(Type::Shape);
+                let own = named_type(set.clone(), params.collect());
                 Type::Act {
                     required: variant.signature.has_default.iter().filter(|d| !**d).count(),
                     params: variant.fields.iter().map(|(_, t)| t.clone()).collect(),
                     ret: Box::new(own),
                 }
             }
-            Type::Shape(name) => {
+            Type::Shape(name) | Type::Generic { name, .. } => {
+                let args = object.named().map_or(&[][..], |(_, args)| args);
                 let members = match (self.shapes.get(name), self.contracts.get(name)) {
                     (Some(shape), _) => shape.members.clone(),
                     (_, Some(contract)) => contract.methods.clone(),
@@ -507,7 +622,7 @@ impl TypeChecker {
                         },
                         member.at,
                     );
-                    return member.ty;
+                    return self.seen_from(name, args, &member.ty);
                 }
                 let hint = did_you_mean(field, members.iter().map(|(n, _)| n.as_str()));
                 self.error(
@@ -587,7 +702,12 @@ impl TypeChecker {
         span: Span,
     ) -> Type {
         let (wanted, message, result) = match object {
-            Type::Map | Type::Shape(_) => {
+            Type::Map(inner) => (
+                Type::Text,
+                "La clave del mapa debe ser 'text'",
+                (**inner).clone(),
+            ),
+            Type::Shape(_) | Type::Generic { .. } => {
                 (Type::Text, "La clave del mapa debe ser 'text'", Type::Any)
             }
             Type::Enum(set) => (
@@ -597,6 +717,8 @@ impl TypeChecker {
             ),
             Type::List(inner) => (Type::Int, "El índice debe ser 'int'", (**inner).clone()),
             Type::Text => (Type::Int, "El índice debe ser 'int'", Type::Text),
+            // A number, or a tensor with one axis less: only its shape tells.
+            Type::Tensor => (Type::Int, "El índice debe ser 'int'", Type::Any),
             Type::Any => return Type::Any,
             Type::Optional(inner) => {
                 let usual = "Compáralo antes con 'nulo', o dale un respaldo con '??'";
@@ -625,7 +747,8 @@ impl TypeChecker {
     }
 
     /// Result of a method that a shape or its contracts declare.
-    fn shape_method(&self, shape: &str, names: [&str; 2]) -> Option<Type> {
+    fn shape_method(&self, ty: &Type, names: [&str; 2]) -> Option<Type> {
+        let (shape, args) = ty.named()?;
         let members = match self.shapes.get(shape) {
             Some(info) => &info.members,
             None => &self.contracts.get(shape)?.methods,
@@ -634,7 +757,7 @@ impl TypeChecker {
             .iter()
             .find(|(n, m)| names.contains(&n.as_str()) && m.signature.is_some())
             .map(|(_, m)| match &m.ty {
-                Type::Act { ret, .. } => (**ret).clone(),
+                Type::Act { ret, .. } => self.seen_from(shape, args, ret),
                 _ => Type::Any,
             })
     }
@@ -684,10 +807,13 @@ impl TypeChecker {
                         (&a, &b),
                         (Type::Text | Type::Any, Type::Text | Type::Any) | (Type::Any, _)
                     )
-                    || matches!(&a, Type::Shape(s) if self.shape_method(s, operator_methods(op)).is_some());
+                    || self.shape_method(&a, operator_methods(op)).is_some();
                 if !ok {
                     let hint = hint.or_else(|| match &a {
-                        Type::Shape(_) => {
+                        Type::Tensor => Some(
+                            "Para comparar número por número usa tensor.mayor(a, b) o tensor.menor(a, b)".into(),
+                        ),
+                        Type::Shape(_) | Type::Generic { .. } => {
                             Some("Declara en la estructura: accion comparar(self, otro) -> int".into())
                         }
                         _ => None,
@@ -706,33 +832,37 @@ impl TypeChecker {
                     (Type::Number, t) | (t, Type::Number) if is_number(t) => return Type::Number,
                     (x, y) if is_number(x) && is_number(y) => return Type::Float,
                     (Type::Text, Type::Text) if op == BinaryOp::Add => return Type::Text,
+                    (Type::Tensor, t) | (t, Type::Tensor) if is_number(t) || *t == Type::Tensor => {
+                        return Type::Tensor
+                    }
                     _ => {}
                 }
                 let names = operator_methods(op);
-                if let Type::Shape(s) = &a {
-                    if let Some(ret) = self.shape_method(s, names) {
-                        return ret;
-                    }
+                if let Some(ret) = self.shape_method(&a, names) {
+                    return ret;
                 }
-                if let (Type::Shape(s), BinaryOp::Add | BinaryOp::Mul) = (&b, op) {
-                    if let Some(ret) = self.shape_method(s, names) {
+                if matches!(op, BinaryOp::Add | BinaryOp::Mul) {
+                    if let Some(ret) = self.shape_method(&b, names) {
                         return ret;
                     }
                 }
                 let possible = |t: &Type| {
                     is_number(t)
-                        || *t == Type::Any
+                        || matches!(t, Type::Any | Type::Tensor)
                         || (*t == Type::Text && op == BinaryOp::Add)
                 };
                 if (a == Type::Any || b == Type::Any) && possible(&a) && possible(&b) {
                     return Type::Any;
                 }
                 let hint = hint.or_else(|| match (&a, &b) {
+                    (Type::Tensor, Type::List(_)) | (Type::List(_), Type::Tensor) => {
+                        Some("Convierte antes la lista: tensor.crear(lista)".into())
+                    }
                     (Type::Text, _) | (_, Type::Text) if op == BinaryOp::Add => Some(
                         "Para unir textos y otros valores usa la interpolación: \"Total: {total}\""
                             .into(),
                     ),
-                    (Type::Shape(_), _) => Some(format!(
+                    (Type::Shape(_) | Type::Generic { .. }, _) => Some(format!(
                         "Declara en la estructura: accion {}(self, otro)",
                         names[0]
                     )),

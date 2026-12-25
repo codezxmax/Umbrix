@@ -2,7 +2,7 @@
   std/web.urx — Respuestas para un servidor web: JSON, páginas, cookies y archivos
 
     web.serve(8080, {
-        "GET /": \_req => pagina_html("Inicio", "<h1>Hola</h1>"),
+        "GET /": \_req => pagina_html("Inicio", html"<h1>Hola</h1>"),     # html está en std/html
         "GET /api/datos": \_req => ok_json([1, 2, 3]),
         "GET /publico/*": carpeta_publica("publico")
     })
@@ -12,8 +12,9 @@ accion ok_json(datos: any) => web.json({ ok: verdadero, data: datos })
 
 accion error_json(mensaje: text) => web.json({ ok: falso, error: mensaje })
 
-# El título se escapa; el contenido es HTML. Los datos de personas van con web.escape().
-accion pagina_html(titulo: text, contenido: text) => web.html("""
+# El título se escapa; el contenido es HTML. Escríbelo con html"..." (std/html) y los datos de
+# otras personas se escapan solos.
+accion pagina_html(titulo: text, contenido: any) => web.html("""
     <!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{web.escape(titulo)}</title><style>body\{font-family:system-ui;background:#0b0f19;color:#e6edf7;padding:32px;\}</style></head><body>{contenido}</body></html>
     """)
 
@@ -29,6 +30,46 @@ accion con_codigo(respuesta: any, codigo: int) {
     respuesta.status = codigo
     dar respuesta
 }
+
+# ---------- Política de contenido ----------
+#
+# Le dice al navegador qué código es tuyo. Si alguien logra meter un <script> en la página, no
+# se ejecuta, porque no lleva el código de esta respuesta:
+#
+#   fijo nonce = csp_nonce()
+#   dar con_csp(web.html(html"""
+#       <script nonce="{nonce}">iniciar()</script>
+#       """), nonce)
+
+# Un código nuevo para cada respuesta. No lo guardes ni lo repitas.
+accion csp_nonce() -> text => crypto.random_hex(16)
+
+# Solo se ejecutan los scripts y estilos de tu sitio y los que lleven el 'nonce'. Los onclick="..."
+# dejan de funcionar: usa addEventListener en un script con nonce.
+# 'ademas' cambia o agrega reglas: { "connect-src": "'self' https://api.ejemplo.com" }
+accion con_csp(respuesta: any, nonce: text = "", ademas: map = {}) {
+    si !regex.is_match("^[A-Za-z0-9+/=_-]*$", nonce) => fallar("El nonce se crea con csp_nonce()")
+    fijo propio = si nonce == "" { "'self'" } sino { "'self' 'nonce-{nonce}'" }
+    fijo reglas = {
+        "default-src": "'self'",
+        "script-src": propio,
+        "style-src": propio,
+        # Los style="..." no ejecutan nada, y html"..." revisa lo que se pone en ellos.
+        "style-src-attr": "'unsafe-inline'",
+        "img-src": "'self' data:",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'self'",
+        "frame-ancestors": "'self'"
+    }
+    bucle regla, valor en ademas {
+        si contains("{regla}{valor}", ";") || contains("{regla}{valor}", ",") => fallar("Cada regla de la política va por separado, sin ';' ni ','")
+        reglas[regla] = text(valor)
+    }
+    dar con_cabecera(respuesta, "Content-Security-Policy", join(map(claves(reglas), \r => "{r} {reglas[r]}"), "; "))
+}
+
+# ---------- Cookies ----------
 
 # Agrega una cookie que el JavaScript de la página no puede leer. Se puede llamar varias
 # veces. El valor llega en las siguientes peticiones como req.cookies[nombre].
@@ -54,6 +95,8 @@ accion con_cookie(respuesta: any, nombre: text, valor: text, dias: int? = nulo, 
 
 # Hace que el navegador olvide una cookie.
 accion sin_cookie(respuesta: any, nombre: text) => con_cookie(respuesta, nombre, "", dias: 0)
+
+# ---------- Direcciones y archivos ----------
 
 # Manda al navegador a otra dirección. Si el destino viene de la petición, pásalo antes por
 # destino_local(): si no, un enlace tuyo podría llevar a un sitio ajeno.
@@ -84,6 +127,5 @@ accion _archivo(carpeta: text, pedida: text) {
     fijo entera = si pedida == "" || ends_with(pedida, "/") { pedida + "index.html" } sino { pedida }
     fijo ruta = ruta_segura(carpeta, entera)
     si ruta == nulo || !fs.stat(ruta).is_file => dar web.status(404, "404 No existe")
-    # Sin esto el navegador podría ejecutar como página un archivo que dice ser otra cosa.
-    dar con_cabecera(web.file(ruta), "X-Content-Type-Options", "nosniff")
+    dar web.file(ruta)
 }

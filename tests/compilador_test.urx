@@ -58,7 +58,7 @@ test_igual("alternativas que nombran otra cosa", errores("segun x \{ [a, 1] | [1
 
 fijo codigo_con_error = "fijo año = 1\ndecir año +"
 test_igual("un aviso muestra su línea", mostrar_aviso(analizar(codigo_con_error).errores[0], "a.urx", codigo_con_error),
-    "Error de sintaxis: Expresión inesperada 'fin de archivo'\n  --> a.urx:2:12\n    |\n  2 | decir año +\n    |            ^")
+    "Error de sintaxis: Expresión inesperada 'fin de archivo'\n  --> a.urx:2:12 [U0203]\n    |\n  2 | decir año +\n    |            ^")
 
 # ---------- Generador ----------
 accion js(codigo: text) -> text => split(generar_js(analizar(codigo).ordenes), "async function () \{\n")[1]

@@ -63,12 +63,26 @@ pub struct Frame {
 /// Calls remembered in an error; a runaway recursion has millions.
 const MAX_FRAMES: usize = 8;
 
+/// A piece of a file and what goes in its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fix {
+    pub title: String,
+    pub file: u32,
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub kind: DiagnosticKind,
     pub message: String,
     pub span: Span,
     pub hint: Option<String>,
+    /// Only when the message is not enough to know it; 0 otherwise. See `codes`.
+    pub known_code: u16,
+    /// The change that corrects it, when it is known. Boxed because few errors have it.
+    pub fix: Option<Box<Fix>>,
     /// The actions that were running. Boxed because few errors have it.
     pub trace: Option<Box<Trace>>,
 }
@@ -88,6 +102,8 @@ impl Diagnostic {
             message: message.into(),
             span,
             hint: None,
+            known_code: 0,
+            fix: None,
             trace: None,
         }
     }
@@ -112,18 +128,21 @@ impl Diagnostic {
 
     pub fn format_with_source(&self, filename: &str, source: &str) -> String {
         let mut out = String::new();
-        out.push_str(&format!("{}: {}\n", self.kind, self.message));
-
         if self.span.line == 0 {
+            out.push_str(&format!("{}: {} [{}]\n", self.kind, self.message, self.code()));
             if let Some(hint) = &self.hint {
                 out.push_str(&format!("  ayuda: {}\n", hint));
             }
             return out;
         }
 
+        out.push_str(&format!("{}: {}\n", self.kind, self.message));
         out.push_str(&format!(
-            "  --> {}:{}:{}\n",
-            filename, self.span.line, self.span.col
+            "  --> {}:{}:{} [{}]\n",
+            filename,
+            self.span.line,
+            self.span.col,
+            self.code()
         ));
 
         if let Some(line_str) = source.lines().nth(self.span.line.saturating_sub(1)) {

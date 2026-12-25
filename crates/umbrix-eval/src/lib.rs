@@ -10,13 +10,17 @@ mod collections;
 mod datetime;
 mod debug;
 mod exec;
+pub mod foreign;
 mod http;
 mod ir;
+pub mod limits;
 mod link;
 pub mod modules;
+mod multipart;
 mod native;
 pub mod native_crypto;
 pub mod native_regex;
+pub mod permissions;
 mod profile;
 mod resolve;
 pub mod server;
@@ -24,6 +28,7 @@ mod snapshot;
 mod sqlite;
 pub mod stdlib;
 mod task;
+mod tensor;
 mod text;
 pub mod value;
 pub mod value_map;
@@ -172,6 +177,54 @@ pub struct Interpreter {
     before_exit: Option<BeforeExit>,
 }
 
+/// A copied program, ready to continue on another thread.
+struct Seed {
+    /// The value it was made for, and then the globals.
+    values: Snapshot,
+    mutable: Vec<bool>,
+    names: Names,
+    shapes: Vec<Option<Arc<ShapeDef>>>,
+    contracts: Vec<Option<ContractMethods>>,
+    base_dir: PathBuf,
+    loaded_modules: HashMap<PathBuf, Vec<Text>>,
+    is_linked: bool,
+    sources: Sources,
+    capture: bool,
+    coverage: Option<Arc<Mutex<Coverage>>>,
+}
+
+impl Seed {
+    /// Starts a copy on this thread, which must have a stack of `SPAWN_STACK`.
+    fn wake(&self) -> (Interpreter, Value) {
+        STACK_BUDGET.set(SPAWN_STACK - STACK_RESERVE);
+        let mut out = Interpreter::empty();
+        let mut values = self.values.restore().into_iter();
+        let value = values.next().flatten().unwrap_or(Value::Void);
+        out.globals = values
+            .zip(&self.mutable)
+            .zip(self.names.globals.names())
+            .map(|((value, mutable), name)| Global {
+                value,
+                mutable: *mutable,
+                name: name.clone(),
+            })
+            .collect();
+        out.names = self.names.clone();
+        out.sync_globals();
+        out.shapes = self.shapes.clone();
+        out.contracts = self.contracts.clone();
+        out.base_dir = self.base_dir.clone();
+        out.loaded_modules = self.loaded_modules.clone();
+        out.is_linked = self.is_linked;
+        out.sources = self.sources.clone();
+        out.captured_output = self.capture.then(Vec::new);
+        out.is_watched = self.coverage.is_some();
+        out.coverage = self.coverage.clone();
+        out.stack_base = stack_position();
+        (out, value)
+    }
+}
+
 impl Interpreter {
     pub fn new() -> Self {
         let mut interp = Self::empty();
@@ -247,6 +300,10 @@ impl Interpreter {
     /// Formats an error against the file it belongs to, be it the program or a module.
     pub fn format_error(&self, err: &Diagnostic) -> String {
         self.sources.format(err)
+    }
+
+    pub fn sources(&self) -> &Sources {
+        &self.sources
     }
 
     /// Name and text of a file seen by the program, by the number in its spans.
@@ -351,49 +408,33 @@ impl Interpreter {
         }
     }
 
+    /// A copy of this program that can wake up on other threads, along with some value of it.
+    fn seed(&self, value: &Value) -> Seed {
+        let globals = self.globals.iter().map(|g| g.value.as_ref());
+        Seed {
+            values: Snapshot::capture(std::iter::once(Some(value)).chain(globals)),
+            mutable: self.globals.iter().map(|g| g.mutable).collect(),
+            names: self.names.clone(),
+            shapes: self.shapes.clone(),
+            contracts: self.contracts.clone(),
+            base_dir: self.base_dir.clone(),
+            loaded_modules: self.loaded_modules.clone(),
+            is_linked: self.is_linked,
+            sources: self.sources.clone(),
+            capture: self.captured_output.is_some(),
+            coverage: self.coverage.clone(),
+        }
+    }
+
     /// Runs `code`, an action without parameters, on another thread and with its own copy
     /// of the variables it uses.
     fn start_task(&mut self, code: Value, span: Span, reported: bool) -> Res<Arc<Task>> {
-        let globals = self.globals.iter().map(|g| g.value.as_ref());
-        let snapshot = Snapshot::capture(std::iter::once(Some(&code)).chain(globals));
-        let mutable: Vec<bool> = self.globals.iter().map(|g| g.mutable).collect();
-        let names = self.names.clone();
-        let shapes = self.shapes.clone();
-        let contracts = self.contracts.clone();
-        let base_dir = self.base_dir.clone();
-        let loaded_modules = self.loaded_modules.clone();
-        let is_linked = self.is_linked;
-        let sources = self.sources.clone();
-        let capture = self.captured_output.is_some();
-        let coverage = self.coverage.clone();
+        let seed = self.seed(&code);
+        let capture = seed.capture;
         let handle = thread::Builder::new()
             .stack_size(SPAWN_STACK)
             .spawn(move || {
-                STACK_BUDGET.set(SPAWN_STACK - STACK_RESERVE);
-                let mut worker = Interpreter::empty();
-                let mut values = snapshot.restore().into_iter();
-                let code = values.next().flatten().unwrap_or(Value::Void);
-                worker.globals = values
-                    .zip(mutable)
-                    .zip(names.globals.names())
-                    .map(|((value, mutable), name)| Global {
-                        value,
-                        mutable,
-                        name: name.clone(),
-                    })
-                    .collect();
-                worker.names = names;
-                worker.sync_globals();
-                worker.shapes = shapes;
-                worker.contracts = contracts;
-                worker.base_dir = base_dir;
-                worker.loaded_modules = loaded_modules;
-                worker.is_linked = is_linked;
-                worker.sources = sources;
-                worker.captured_output = capture.then(Vec::new);
-                worker.is_watched = coverage.is_some();
-                worker.coverage = coverage;
-                worker.stack_base = stack_position();
+                let (mut worker, code) = seed.wake();
                 let result = worker.invoke_value(&code, Vec::new(), span);
                 worker.finish_tasks();
                 Outcome {
@@ -473,6 +514,7 @@ fn run_first_available(runtimes: &[&str], script: &str) -> io::Result<std::proce
     let mut last = io::Error::from(io::ErrorKind::NotFound);
     for exe in runtimes {
         let mut cmd = Command::new(exe);
+        permissions::clean_env(&mut cmd);
         cmd.arg("-").env("PYTHONIOENCODING", "utf-8");
         match stdlib::run_with_input(&mut cmd, script) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => last = e,
@@ -483,11 +525,18 @@ fn run_first_available(runtimes: &[&str], script: &str) -> io::Result<std::proce
 }
 
 fn exec_bridge(lang: &str, script: &str, span: Span) -> Result<Value, Diagnostic> {
+    // Any of the names of a language allows it.
+    let run = |runtimes: &[&str]| {
+        if !runtimes.iter().any(|r| permissions::may_run(r).is_ok()) {
+            permissions::may_run(runtimes[0]).map_err(|r| r.at(span))?;
+        }
+        Ok(run_first_available(runtimes, script))
+    };
     let output = match lang.to_lowercase().as_str() {
         // Scripts travel through standard input: unlike arguments they have no size
         // limit and other users cannot read them in the process list.
-        "python" | "py" => run_first_available(&["python", "python3", "py"], script),
-        "js" | "javascript" | "node" => run_first_available(&["node"], script),
+        "python" | "py" => run(&["python", "python3", "py"])?,
+        "js" | "javascript" | "node" => run(&["node"])?,
         other => {
             return Err(Diagnostic::new(
                 DiagnosticKind::RuntimeError,

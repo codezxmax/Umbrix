@@ -143,6 +143,7 @@
     ["patch", "text, any, map? -> text"],
     ["delete", "text, map? -> text"],
     ["request", "text, text, map? -> map"],
+    ["stream", "text, text, map, any? -> map"],
     ["serve", "int, any, map? -> void"]
   ],
   "web": [
@@ -183,7 +184,8 @@
   "umbrix": [
     ["recurso", "text -> text"],
     ["recursos", "-> texts"],
-    ["nativas", "-> texts"]
+    ["nativas", "-> texts"],
+    ["firma", "any -> map"]
   ],
   "bits": [
     ["y", "int, int -> int"],
@@ -192,6 +194,81 @@
     ["no", "int -> int"],
     ["izquierda", "int, int -> int"],
     ["derecha", "int, int -> int"]
+  ],
+  "tensor": [
+    ["crear", "any, text? -> tensor"],
+    ["ceros", "any, text? -> tensor"],
+    ["unos", "any, text? -> tensor"],
+    ["lleno", "any, num, text? -> tensor"],
+    ["rango", "num, num, num?, text? -> tensor"],
+    ["identidad", "int, text? -> tensor"],
+    ["azar", "any, any?, text? -> tensor"],
+    ["normal", "any, any?, text? -> tensor"],
+    ["permutacion", "int, any? -> tensor"],
+    ["uno_de", "any, int, text? -> tensor"],
+    ["forma", "any -> ints"],
+    ["tamano", "any -> int"],
+    ["precision", "any -> text"],
+    ["como", "any, text -> tensor"],
+    ["lista", "any -> any"],
+    ["enteros", "any -> any"],
+    ["valor", "any, any? -> float"],
+    ["exp", "any -> tensor"],
+    ["log", "any -> tensor"],
+    ["raiz", "any -> tensor"],
+    ["abs", "any -> tensor"],
+    ["seno", "any -> tensor"],
+    ["coseno", "any -> tensor"],
+    ["tanh", "any -> tensor"],
+    ["sigmoide", "any -> tensor"],
+    ["relu", "any -> tensor"],
+    ["piso", "any -> tensor"],
+    ["redondear", "any -> tensor"],
+    ["signo", "any -> tensor"],
+    ["potencia", "any, any -> tensor"],
+    ["mayor", "any, any -> tensor"],
+    ["mayor_igual", "any, any -> tensor"],
+    ["menor", "any, any -> tensor"],
+    ["menor_igual", "any, any -> tensor"],
+    ["igual", "any, any -> tensor"],
+    ["distinto", "any, any -> tensor"],
+    ["recortar", "any, num, num -> tensor"],
+    ["elegir", "any, any, any -> tensor"],
+    ["suma", "any, any?, bool? -> any"],
+    ["media", "any, any?, bool? -> any"],
+    ["varianza", "any, any?, bool? -> any"],
+    ["max", "any, any?, bool? -> any"],
+    ["min", "any, any?, bool? -> any"],
+    ["posicion_max", "any, any? -> any"],
+    ["posicion_min", "any, any? -> any"],
+    ["acumulada", "any, int? -> tensor"],
+    ["orden", "any, int? -> tensor"],
+    ["donde", "any -> tensor"],
+    ["softmax", "any, int? -> tensor"],
+    ["log_softmax", "any, int? -> tensor"],
+    ["reformar", "any, any -> tensor"],
+    ["transponer", "any, any? -> tensor"],
+    ["unir", "list, int? -> tensor"],
+    ["apilar", "list, int? -> tensor"],
+    ["cortar", "any, int, int, any?, int? -> tensor"],
+    ["tomar", "any, any, int? -> tensor"],
+    ["juntar", "any, any, int? -> tensor"],
+    ["sumar_en", "any, any, any, int? -> tensor"],
+    ["expandir", "any, any -> tensor"],
+    ["sumar_a", "any, any -> tensor"],
+    ["triangular", "any, int? -> tensor"],
+    ["rellenar", "any, list, num? -> tensor"],
+    ["producto", "any, any, bool?, bool? -> tensor"],
+    ["resolver", "any, any -> tensor"],
+    ["svd", "any -> map"],
+    ["convolucion", "any, any, int?, int? -> tensor"],
+    ["agrupar", "any, int, any?, text? -> tensor"],
+    ["ventanas", "any, int, int, int?, int? -> tensor"],
+    ["desde_ventanas", "any, any, int, int, int?, int? -> tensor"],
+    ["guardar", "text, map, map? -> void"],
+    ["cargar", "text -> map"],
+    ["memoria", "int? -> map"],
+    ["hilos", "int? -> int"]
   ],
   "lienzo": [
     ["abrir", "int, int, text? -> void"],
@@ -207,11 +284,62 @@
     ["animar", "any -> void"],
     ["detener", "-> void"]
   ],
+  "std/agente": [
+    ["agente", "(ia: Ia, instrucciones?: text, max_pasos?: int) -> Agente"],
+    ["agente_confirmar_en_terminal", "(nombre: text, datos: map) -> bool"]
+  ],
   "std/ai": [
+    ["ia_conectar", "(servicio: text, modelo: text, opciones?: map) -> Ia"],
+    ["ia_preguntar", "(ia: Ia, pregunta: text, sistema?: text, imagenes?: [any], al_recibir?: any) -> text"],
+    ["ia_conversar", "(ia: Ia, sistema?: text, mensajes?: [any]) -> ConversacionIa"],
+    ["ia_mensaje", "(rol: text, texto: text, imagenes?: [any]) -> map"],
+    ["ia_mensaje_de", "(ia: Ia, r: RespuestaIa) -> map"],
+    ["ia_imagen", "(ruta: text) -> map"],
+    ["ia_imagen_de", "(bytes: [int]) -> map"],
+    ["ia_estructurada", "(ia: Ia, pregunta: text, descripcion: map, forma?: any, sistema?: text, imagenes?: [any], intentos?: int)"],
+    ["ia_esquema", "(descripcion: any) -> map"],
+    ["ia_errores", "(datos: any, descripcion: any, lugar?: text) -> [text]"],
+    ["ia_vectores", "(ia: Ia, textos: [text]) -> [[float]]"],
     ["ai_ollama", "(modelo: text, prompt: text) -> text"],
     ["ai_chat_payload", "(modelo: text, sistema: text, usuario: text) -> text"],
     ["ai_openai_chat", "(endpoint: text, api_key: text, modelo: text, prompt: text) -> text"],
     ["ai_respuesta", "(respuesta: text) -> text"]
+  ],
+  "std/aprender": [
+    ["modelo_lineal", "() -> ModeloLineal"],
+    ["modelo_ridge", "(alfa?: any) -> ModeloLineal"],
+    ["modelo_logistico", "(fuerza?: any) -> ModeloLogistico"],
+    ["modelo_vecinos", "(vecinos?: int, tarea?: text, por_distancia?: bool) -> ModeloVecinos"],
+    ["modelo_bayes", "(datos?: text) -> ModeloBayes"],
+    ["modelo_arbol", "(opciones?: map) -> ModeloArbol"],
+    ["modelo_bosque", "(opciones?: map) -> ModeloBosque"],
+    ["modelo_refuerzo", "(opciones?: map) -> ModeloRefuerzo"],
+    ["modelo_grupos", "(grupos: int, intentos?: int, semilla?: int) -> ModeloGrupos"],
+    ["modelo_densidad", "(radio?: any, minimo?: int) -> ModeloDensidad"],
+    ["modelo_componentes", "(cuantas?: int) -> ModeloComponentes"],
+    ["datos_csv", "(ruta: text, separador?: any, coma_decimal?: bool) -> [map]"],
+    ["datos_de_texto", "(contenido: text, separador?: any, coma_decimal?: bool) -> [map]"],
+    ["datos_separar", "(filas: [any], respuesta: text) -> map"],
+    ["datos_dividir", "(x: any, y: any, prueba?: any, semilla?: int, parejo?: bool) -> map"],
+    ["datos_escalador", "() -> Escalador"],
+    ["datos_preparador", "(opciones?: map) -> Preparador"],
+    ["modelo_tuberia", "(pasos: [any]) -> Tuberia"],
+    ["modelo_validar", "(crear: any, x: any, y: any, partes?: int, semilla?: int) -> map"],
+    ["modelo_buscar", "(crear: any, opciones: map, x: any, y: any, partes?: int, semilla?: int) -> map"],
+    ["medir_acierto", "(y: any, predicho: any) -> float"],
+    ["medir_confusion", "(y: any, predicho: any) -> map"],
+    ["medir_por_clase", "(y: any, predicho: any) -> [map]"],
+    ["medir_precision", "(y: any, predicho: any, clase?: any) -> float"],
+    ["medir_exhaustividad", "(y: any, predicho: any, clase?: any) -> float"],
+    ["medir_f1", "(y: any, predicho: any, clase?: any) -> float"],
+    ["medir_auc", "(y: any, puntajes: any, clase?: any) -> float"],
+    ["medir_mae", "(y: any, predicho: any) -> float"],
+    ["medir_rmse", "(y: any, predicho: any) -> float"],
+    ["medir_r2", "(y: any, predicho: any) -> float"],
+    ["medir_reporte_clases", "(y: any, predicho: any) -> text"],
+    ["medir_reporte_numeros", "(y: any, predicho: any) -> text"],
+    ["modelo_guardar", "(modelo: any, ruta: text)"],
+    ["modelo_cargar", "(ruta: text)"]
   ],
   "std/argumentos": [
     ["argumentos", "(programa: text, descripcion?: text) -> Argumentos"]
@@ -233,7 +361,11 @@
   ],
   "std/charts": [
     ["chart_barras", "(titulo: text, etiquetas: any, valores: any) -> text"],
-    ["chart_progreso", "(etiqueta: text, porcentaje: int) -> text"]
+    ["chart_progreso", "(etiqueta: text, porcentaje: int) -> text"],
+    ["chart_lineas", "(titulo: text, etiquetas: [any], series: map, opciones?: map) -> text"],
+    ["chart_dispersion", "(titulo: text, xs: [any], ys: [any], opciones?: map) -> text"],
+    ["chart_matriz", "(titulo: text, filas: [any], columnas: [any], numeros: [any], opciones?: map) -> text"],
+    ["chart_pagina", "(titulo: text, contenido: any) -> text"]
   ],
   "std/cli_ui": [
     ["cli_barra", "(etiqueta: text, actual: int, total: int, ancho?: int) -> text"],
@@ -278,9 +410,12 @@
     ["permutaciones", "(lista: [any]) -> [[any]]"],
     ["mapear_paralelo", "(lista: [any], accion_item: any, a_la_vez?: int) -> [any]"]
   ],
+  "std/comando": [
+    ["comando", "(partes: [text], valores: [any]) -> Comando"]
+  ],
   "std/components": [
     ["ui_alerta", "(tipo: text, mensaje: text) -> text"],
-    ["ui_modal", "(id: text, titulo: text, cuerpo: text) -> text"],
+    ["ui_modal", "(id: text, titulo: text, cuerpo: any) -> text"],
     ["ui_precio_card", "(plan: text, precio: text, beneficios: any, destacado: bool) -> text"],
     ["ui_toast_js", "() -> text"]
   ],
@@ -293,6 +428,19 @@
   ],
   "std/conjunto": [
     ["conjunto", "(lista?: [any]) -> Conjunto"]
+  ],
+  "std/conversaciones": [
+    ["conversaciones_leer", "(ruta: text) -> [Conversacion]"],
+    ["conversaciones_de_texto", "(contenido: text) -> [Conversacion]"],
+    ["conversaciones_crear", "(pares: [any], sistema?: text) -> [Conversacion]"],
+    ["conversaciones_a_texto", "(ejemplos: [Conversacion], formato?: text) -> text"],
+    ["conversaciones_guardar", "(ruta: text, ejemplos: [Conversacion], formato?: text) -> int"],
+    ["conversaciones_revisar", "(ejemplos: [Conversacion], opciones?: map) -> RevisionConversaciones"],
+    ["conversaciones_unicas", "(ejemplos: [Conversacion]) -> [Conversacion]"],
+    ["conversaciones_dividir", "(ejemplos: [Conversacion], validacion?: any, semilla?: int) -> map"],
+    ["personales_buscar", "(texto: text) -> [map]"],
+    ["personales_ocultar", "(texto: text) -> text"],
+    ["conversaciones_ocultar", "(ejemplos: [Conversacion]) -> [Conversacion]"]
   ],
   "std/cron": [
     ["cron_horario", "(texto: text) -> Horario"],
@@ -348,7 +496,9 @@
   ],
   "std/embeddings": [
     ["similitud_texto", "(a: text, b: text) -> float"],
-    ["rag_buscar", "(documentos: any, pregunta: text, umbral: float) -> [any]"]
+    ["rag_buscar", "(documentos: any, pregunta: text, umbral: float) -> [any]"],
+    ["texto_trozos", "(texto: text, largo?: int, repetido?: int) -> [text]"],
+    ["indice_documentos", "(ruta: text, vectores?: any, largo?: int, repetido?: int) -> IndiceDocumentos"]
   ],
   "std/estadistica": [
     ["media", "(datos: [any]) -> float"],
@@ -379,7 +529,7 @@
     ["form_numero", "(id: text, etiqueta: text, valor: int) -> text"],
     ["form_area", "(id: text, etiqueta: text, filas: int) -> text"],
     ["form_select", "(id: text, etiqueta: text, opciones: any) -> text"],
-    ["form_ventana", "(titulo: text, campos_html: text, texto_boton: text, ruta_envio: text) -> text"]
+    ["form_ventana", "(titulo: text, campos_html: any, texto_boton: text, ruta_envio: text) -> text"]
   ],
   "std/formulario": [
     ["campo_texto", "(minimo?: int, maximo?: int) -> Campo"],
@@ -408,15 +558,22 @@
     ["cifras_mostrar", "(cifras: text, formato: map) -> text"]
   ],
   "std/html": [
+    ["html", "(partes: [text], valores: [any]) -> Html"],
+    ["html_confiable", "(contenido: any) -> Html"],
+    ["html_unir", "(elementos: [any], separador?: any) -> Html"],
+    ["html_atributos", "(atributos: map) -> HtmlAtributos"],
+    ["html_datos", "(id: text, datos: any) -> Html"],
+    ["html_estilo", "(css: text, codigo_csp?: text) -> Html"],
+    ["html_script", "(js: text, codigo_csp?: text) -> Html"],
     ["escapar_html", "(texto: text) -> text"],
-    ["tag", "(nombre: text, attrs: text, contenido: text) -> text"],
-    ["div", "(clase: text, contenido: text) -> text"],
+    ["tag", "(nombre: text, attrs: text, contenido: any) -> text"],
+    ["div", "(clase: text, contenido: any) -> text"],
     ["h1", "(texto: text) -> text"],
     ["h2", "(texto: text) -> text"],
     ["p", "(texto: text) -> text"],
     ["badge", "(texto: text) -> text"],
-    ["card", "(titulo: text, cuerpo: text) -> text"],
-    ["layout_oscuro", "(titulo: text, cuerpo: text) -> text"]
+    ["card", "(titulo: text, cuerpo: any) -> text"],
+    ["layout_oscuro", "(titulo: text, cuerpo: any) -> text"]
   ],
   "std/image": [
     ["img_info", "(ruta: text) -> text"],
@@ -513,6 +670,50 @@
     ["torch_matmul_demo", "() -> text"],
     ["torch_entrenar_mlp", "(epocas: int) -> text"]
   ],
+  "std/red": [
+    ["red_semilla", "(semilla: int)"],
+    ["red_precision", "(precision: text)"],
+    ["red_sin_gradientes", "(tarea: any)"],
+    ["red_como_entrenando", "(entrenando: bool, tarea: any)"],
+    ["red_variable", "(valor: any) -> Variable"],
+    ["red_constante", "(valor: any) -> Variable"],
+    ["red_unir", "(partes: [any], eje?: int) -> Variable"],
+    ["red_revisar_gradiente", "(calculo: any, variables: [any], paso?: float) -> float"],
+    ["capa_densa", "(entradas: int, salidas: int, sesgo?: bool) -> CapaDensa"],
+    ["capa_convolucion", "(canales: int, filtros: int, tamano: int, paso?: int, relleno?: int) -> CapaConvolucion"],
+    ["capa_agrupar", "(ventana: int, paso?: any, modo?: text) -> CapaAgrupar"],
+    ["capa_aplanar", "() -> CapaAplanar"],
+    ["capa_normalizar", "(tamano: int) -> CapaNormalizar"],
+    ["capa_normalizar_lote", "(canales: int) -> CapaNormalizarLote"],
+    ["capa_descartar", "(probabilidad?: any) -> CapaDescartar"],
+    ["capa_incrustar", "(cantidad: int, tamano: int) -> CapaIncrustar"],
+    ["capa_posicion", "(largo: int, tamano: int) -> CapaPosicion"],
+    ["capa_recurrente", "(entradas: int, ocultas: int, todas?: bool) -> CapaRecurrente"],
+    ["capa_atencion", "(tamano: int, cabezas: int, causal?: bool, descartar?: any) -> CapaAtencion"],
+    ["capa_funcion", "(nombre: text) -> CapaFuncion"],
+    ["capa_relu", "() -> CapaFuncion"],
+    ["capa_tanh", "() -> CapaFuncion"],
+    ["capa_sigmoide", "() -> CapaFuncion"],
+    ["capa_gelu", "() -> CapaFuncion"],
+    ["capa_softmax", "() -> CapaFuncion"],
+    ["capa_residual", "(capas: [any]) -> CapaResidual"],
+    ["capa_transformador", "(tamano: int, cabezas: int, causal?: bool, descartar?: any) -> CapaSecuencia"],
+    ["capa_secuencia", "(capas: [any]) -> CapaSecuencia"],
+    ["perdida_clases", "(puntajes: Variable, y: any) -> Variable"],
+    ["perdida_si_no", "(puntajes: Variable, y: any) -> Variable"],
+    ["perdida_cuadrado", "(predicho: Variable, y: any) -> Variable"],
+    ["perdida_absoluta", "(predicho: Variable, y: any) -> Variable"],
+    ["optimizador_sgd", "(tasa?: any, momento?: any, decaimiento?: any) -> OptimizadorSGD"],
+    ["optimizador_adam", "(tasa?: any, decaimiento?: any) -> OptimizadorAdam"],
+    ["optimizador_adamw", "(tasa?: any, decaimiento?: any) -> OptimizadorAdam"],
+    ["red_recortar_gradientes", "(parametros: [any], maximo: any) -> float"],
+    ["plan_coseno", "(calentar?: any, minimo?: any)"],
+    ["plan_escalones", "(partes?: int, factor?: any)"],
+    ["red_secuencial", "(capas: [any]) -> Red"],
+    ["red_cargar", "(ruta: text) -> Red"],
+    ["red_ventanas", "(piezas: [int], largo: int, paso?: any) -> map"],
+    ["red_continuar", "(modelo: any, inicio: [int], cuantas: int, opciones?: map) -> [int]"]
+  ],
   "std/regex": [
     ["regex_coincide", "(patron: text, texto: text) -> bool"],
     ["regex_buscar_todos", "(patron: text, texto: text) -> [text]"],
@@ -524,13 +725,13 @@
     ["regex_escapar", "(texto: text) -> text"]
   ],
   "std/result": [
-    ["ok", "(valor: any)"],
-    ["err", "(mensaje: text)"],
+    ["ok", "(valor: T) -> Result<T, text>"],
+    ["err", "(mensaje: text) -> Result<any, text>"],
     ["es_ok", "(res: any) -> bool"],
     ["es_err", "(res: any) -> bool"],
-    ["obtener_o", "(res: any, defecto: any)"],
-    ["obtener", "(res: any)"],
-    ["map_ok", "(res: any, transformacion: any)"]
+    ["obtener_o", "(res: Result<T, E>, defecto: T) -> T"],
+    ["obtener", "(res: Result<T, E>) -> T"],
+    ["map_ok", "(res: Result<T, text>, transformacion: act(T) -> U) -> Result<U, text>"]
   ],
   "std/router": [
     ["router_nuevo", "()"],
@@ -556,20 +757,23 @@
     ["csrf_nuevo", "() -> text"],
     ["csrf_token", "(token_sesion: text) -> text"],
     ["csrf_campo", "(token_sesion: text) -> text"],
+    ["csrf_html", "(token_sesion: text) -> _html.Html"],
     ["csrf_valido", "(req: any, token_sesion: text) -> bool"]
   ],
   "std/site": [
     ["site_exportar", "(carpeta_salida: text, nombre_sitio: text, paginas: any)"]
   ],
   "std/sql": [
-    ["sql_exec", "(archivo_db: text, consulta: text) -> text"],
-    ["sql_exec_params", "(archivo_db: text, consulta: text, params: any) -> text"],
-    ["sql_query_params", "(archivo_db: text, consulta: text, params: any)"],
-    ["sql_query", "(archivo_db: text, consulta: text)"],
+    ["sql", "(partes: [text], valores: [any]) -> Consulta"],
+    ["sql_nombre", "(nombre: text, permitidos?: any) -> Consulta"],
+    ["sql_exec", "(archivo_db: text, consulta: any) -> text"],
+    ["sql_exec_params", "(archivo_db: text, consulta: any, params: any) -> text"],
+    ["sql_query_params", "(archivo_db: text, consulta: any, params: any)"],
+    ["sql_query", "(archivo_db: text, consulta: any)"],
     ["sql_transaccion", "(archivo_db: text, tarea: any)"]
   ],
   "std/ssr": [
-    ["ssr_si", "(condicion: bool, html_verdad: text, html_falso: text) -> text"],
+    ["ssr_si", "(condicion: bool, html_verdad: any, html_falso: any) -> text"],
     ["ssr_repetir", "(lista: any, render_item: any) -> text"],
     ["ssr_escapar_html", "(s: text) -> text"],
     ["ssr_tabla", "(columnas: any, filas: any) -> text"]
@@ -620,23 +824,30 @@
     ["parecido", "(a: text, b: text) -> float"],
     ["mas_parecido", "(s: text, opciones_validas: [text], minimo?: float) -> text?"]
   ],
+  "std/tokens": [
+    ["tokens_entrenar", "(textos: any, tamano?: int, especiales?: [text]) -> Tokenizador"],
+    ["tokens_cargar", "(ruta: text) -> Tokenizador"],
+    ["tokens_aproximados", "(texto: text) -> int"]
+  ],
   "std/ui": [
     ["ui_badge", "(texto: text) -> text"],
     ["ui_btn", "(etiqueta: text, onclick_js: text) -> text"],
     ["ui_btn_ghost", "(etiqueta: text, onclick_js: text) -> text"],
-    ["ui_navbar", "(marca: text, subtitulo: text, derecha: text) -> text"],
-    ["ui_hero", "(etiqueta: text, titulo: text, descripcion: text, acciones: text) -> text"],
+    ["ui_navbar", "(marca: text, subtitulo: text, derecha: any) -> text"],
+    ["ui_hero", "(etiqueta: text, titulo: text, descripcion: text, acciones: any) -> text"],
     ["ui_stat", "(valor: text, etiqueta: text) -> text"],
-    ["ui_card", "(titulo: text, cuerpo: text) -> text"],
-    ["ui_grid", "(cols: int, contenido: text) -> text"],
+    ["ui_card", "(titulo: text, cuerpo: any) -> text"],
+    ["ui_grid", "(cols: int, contenido: any) -> text"],
     ["ui_nav_item", "(id: text, icono: text, texto: text, activo: bool) -> text"],
     ["ui_css_moderno", "() -> text"],
-    ["ui_pagina", "(titulo: text, contenido: text, script_js: text) -> text"],
-    ["ui_app_layout", "(titulo: text, sidebar: text, main_html: text, script_js: text) -> text"]
+    ["ui_pagina", "(titulo: text, contenido: any, script_js: text) -> text"],
+    ["ui_app_layout", "(titulo: text, sidebar: any, main_html: any, script_js: text) -> text"]
   ],
   "std/upload": [
     ["upload_validar", "(nombre_archivo: text, extensiones_permitidas: any) -> bool"],
-    ["upload_guardar", "(carpeta: text, nombre_original: text, contenido: any, extensiones_permitidas: any, maximo_bytes?: int) -> map"]
+    ["upload_guardar", "(carpeta: text, nombre_original: text, contenido: any, extensiones_permitidas: any, maximo_bytes?: int) -> map"],
+    ["upload_recibir", "(req: any, campo: text, carpeta: text, extensiones_permitidas: any, maximo_bytes?: int) -> map"],
+    ["upload_recibir_todos", "(req: any, campo: text, carpeta: text, extensiones_permitidas: any, maximo_bytes?: int) -> [map]"]
   ],
   "std/validate": [
     ["es_email", "(s: text) -> bool"],
@@ -648,9 +859,11 @@
   "std/web": [
     ["ok_json", "(datos: any)"],
     ["error_json", "(mensaje: text)"],
-    ["pagina_html", "(titulo: text, contenido: text)"],
+    ["pagina_html", "(titulo: text, contenido: any)"],
     ["con_cabecera", "(respuesta: any, nombre: text, valor: text)"],
     ["con_codigo", "(respuesta: any, codigo: int)"],
+    ["csp_nonce", "() -> text"],
+    ["con_csp", "(respuesta: any, nonce?: text, ademas?: map)"],
     ["con_cookie", "(respuesta: any, nombre: text, valor: text, dias?: int?, segura?: bool)"],
     ["sin_cookie", "(respuesta: any, nombre: text)"],
     ["redirigir", "(destino: text)"],

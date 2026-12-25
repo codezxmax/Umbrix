@@ -115,9 +115,11 @@ fn mentioned_natives(program: &Program) -> Vec<(String, String)> {
 fn missing_in(host: Host, used: Vec<(String, String)>) -> Vec<String> {
     let missing = |module: &str, name: &str| match (module, name) {
         ("canal", "turno") => false,
-        ("puente" | "sqlite" | "canal", _)
+        ("puente" | "sqlite" | "canal" | "tensor", _)
         | ("os", "notify" | "launch_window")
         | ("web" | "http", "serve")
+        | ("http", "stream")
+        | ("umbrix", "firma")
         | ("web", "file" | "send" | "close")
         | ("crypto", "hash_password" | "verify_password") => true,
         ("http" | "lienzo", _) => host == Host::Node,
@@ -317,7 +319,7 @@ impl Generator {
                 js_str(name),
                 self.function(name, params, body, env)
             ),
-            StmtKind::EnumDecl { name, variants } => {
+            StmtKind::EnumDecl { name, variants, .. } => {
                 let set = js_str(name);
                 let variants: Vec<String> = variants
                     .iter()

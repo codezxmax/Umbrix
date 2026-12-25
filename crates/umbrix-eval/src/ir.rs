@@ -48,6 +48,8 @@ pub struct Param {
     pub name: Text,
     pub place: Place,
     pub default: Option<Node>,
+    /// As it was written, for `umbrix.firma`.
+    pub ty: Option<umbrix_ast::Type>,
 }
 
 #[derive(Debug, Default)]

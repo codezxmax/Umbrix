@@ -36,8 +36,9 @@ accion no_disponibles(ordenes: [Orden]) -> [text] => _menciones(ordenes)
     |> map(\mencion => mencion.modulo + (si mencion.modulo == "puente" { " " } sino { "." }) + mencion.nombre)
 
 accion _falta_en_node(modulo: text, nombre: text) -> bool => segun modulo {
-    "puente" | "sqlite" | "http" | "lienzo" => verdadero
+    "puente" | "sqlite" | "http" | "lienzo" | "tensor" => verdadero
     "canal" => nombre != "turno"
+    "umbrix" => nombre == "firma"
     "os" => contains(["notify", "launch_window"], nombre)
     "web" => contains(["serve", "file", "send", "close"], nombre)
     "crypto" => contains(["hash_password", "verify_password"], nombre)
@@ -193,7 +194,7 @@ estructura _Generador {
         ClaseOrden.Asigna(destino, valor) => self.asignacion(destino, self.expr(valor, donde), donde)
         ClaseOrden.Accion(funcion) =>
             "__def({donde}, {_js_texto(funcion.nombre)}, {self.funcion(funcion, funcion.parametros, donde)}, false);"
-        ClaseOrden.Opciones(nombre, variantes) =>
+        ClaseOrden.Opciones(nombre, _, variantes) =>
             "__def({donde}, {_js_texto(nombre)}, __options({_js_texto(nombre)}, {self.variantes(variantes)}), false);"
         ClaseOrden.Estructura(nombre, _, contratos, campos, metodos) =>
             self.forma(nombre, contratos, campos, self.metodos(metodos))

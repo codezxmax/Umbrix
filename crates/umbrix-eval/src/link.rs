@@ -404,7 +404,7 @@ impl Linker<'_> {
                 self.type_name(name, span);
                 args.iter_mut().for_each(|t| self.ty(t, span));
             }
-            Type::List(t) | Type::Optional(t) => self.ty(t, span),
+            Type::List(t) | Type::Map(t) | Type::Optional(t) => self.ty(t, span),
             Type::Act { params, ret, .. } => {
                 params.iter_mut().for_each(|t| self.ty(t, span));
                 self.ty(ret, span);
@@ -593,11 +593,17 @@ impl Linker<'_> {
                     self.method(&m.type_params, &mut m.params, &mut m.return_type, body, m.span);
                 }
             }
-            StmtKind::EnumDecl { name, variants } => {
+            StmtKind::EnumDecl {
+                name,
+                type_params,
+                variants,
+            } => {
                 self.declare_type(name, top, span);
+                self.generics.extend(type_params.iter().cloned());
                 for v in variants {
                     self.fields(&mut v.fields);
                 }
+                self.generics.truncate(self.generics.len() - type_params.len());
             }
             StmtKind::Use { .. } | StmtKind::Give(None) | StmtKind::Stop | StmtKind::Skip => {}
             StmtKind::Spawn { body } => self.action(body, |_| {}),

@@ -9,6 +9,7 @@ use crate::channel::Channel;
 use crate::ir::{Proto, VariantInfo};
 use crate::native::Native;
 use crate::task::Task;
+use crate::tensor::Tensor;
 use crate::text::Text;
 use crate::value::{CellRef, Closure, ShapeDef, ShapeInstance, Value, VariantValue};
 use crate::value_map::ValueMap;
@@ -27,6 +28,7 @@ enum Flat {
     Constructor(Arc<VariantInfo>),
     Task(Arc<Task>),
     Channel(Arc<Channel>),
+    Tensor(Arc<Tensor>),
     Void,
     /// Any value that others may share, by node number.
     Node(usize),
@@ -84,6 +86,7 @@ impl Freezer {
             Value::Constructor(v) => return Flat::Constructor(Arc::clone(v)),
             Value::Task(t) => return Flat::Task(Arc::clone(t)),
             Value::Channel(c) => return Flat::Channel(Arc::clone(c)),
+            Value::Tensor(t) => return Flat::Tensor(Arc::clone(t)),
             Value::Void => return Flat::Void,
             Value::List(l) => Rc::as_ptr(l).cast(),
             Value::Map(m) => Rc::as_ptr(m).cast(),
@@ -147,6 +150,7 @@ impl Thawer<'_> {
             Flat::Constructor(v) => return Value::Constructor(Arc::clone(v)),
             Flat::Task(t) => return Value::Task(Arc::clone(t)),
             Flat::Channel(c) => return Value::Channel(Arc::clone(c)),
+            Flat::Tensor(t) => return Value::Tensor(Arc::clone(t)),
             Flat::Void => return Value::Void,
             Flat::Node(i) => *i,
         };

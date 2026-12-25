@@ -107,6 +107,13 @@ impl Server {
         if let Some(comment) = analysis.comment_of(target) {
             text.push_str(&format!("\n\n{}", comment));
         }
+        if let Some(file) = analysis.file(target.0).filter(|f| !f.is_std) {
+            let line = file.source.line_of(target.1) + 1;
+            let overview = crate::explicar::Overview::new(&analysis.project);
+            if let Some(steps) = overview.brief(target.0, line) {
+                text.push_str(&format!("\n\n**Qué hace**\n\n{}", steps));
+            }
+        }
         if let (true, Some(file)) = (target.0 != 0, analysis.file(target.0)) {
             text.push_str(&format!("\n\n*{}*", module_name(file)));
         }

@@ -1,6 +1,9 @@
 //! `umbrix test`: runs each test file on its own, several at the same time.
 
+use crate::answers;
 use crate::coverage::{self, Report};
+use crate::isolation;
+use crate::lsp::json::{self, Json};
 use crate::program::find_programs;
 use std::collections::BTreeMap;
 use std::fs;
@@ -9,14 +12,16 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
+use umbrix_eval::Value;
 
-const USAGE: &str = "Uso: umbrix test [carpeta o archivo] [--cobertura] [--vigilar] [--filtro texto] [--hilos n]";
+const USAGE: &str = "Uso: umbrix test [carpeta o archivo] [--cobertura] [--vigilar] [--filtro texto] [--hilos n] [--json] [--aislado]";
 
 #[derive(Debug, PartialEq)]
 struct Options {
     target: PathBuf,
     coverage: bool,
     watch: bool,
+    json: bool,
     filter: Option<String>,
     threads: usize,
 }
@@ -27,6 +32,7 @@ impl Options {
             target: PathBuf::from("."),
             coverage: false,
             watch: false,
+            json: false,
             filter: None,
             threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
         };
@@ -36,6 +42,7 @@ impl Options {
             match arg.as_str() {
                 "--cobertura" => out.coverage = true,
                 "--vigilar" => out.watch = true,
+                "--json" => out.json = true,
                 "--filtro" => match args.next() {
                     Some(text) => out.filter = Some(text.to_lowercase()),
                     None => return Err("A '--filtro' le falta el texto que buscas".into()),
@@ -53,6 +60,9 @@ impl Options {
                 }
                 other => return Err(format!("Sobra '{}'\n{}", other, USAGE)),
             }
+        }
+        if out.json && (out.watch || out.coverage) {
+            return Err("'--json' no va con '--vigilar' ni con '--cobertura'".into());
         }
         Ok(out)
     }
@@ -84,6 +94,19 @@ fn is_test(path: &Path) -> bool {
         })
 }
 
+/// The tests of a file or a folder.
+pub fn tests_in(target: &Path) -> Vec<PathBuf> {
+    let options = Options {
+        target: target.to_path_buf(),
+        coverage: false,
+        watch: false,
+        json: false,
+        filter: None,
+        threads: 1,
+    };
+    find_tests(&options)
+}
+
 fn find_tests(options: &Options) -> Vec<PathBuf> {
     if options.target.is_file() {
         return vec![options.target.clone()];
@@ -106,24 +129,55 @@ struct Outcome {
     /// What helps to find the problem.
     details: Vec<String>,
     report: Report,
+    /// What `run --json` said, if it was asked for.
+    answer: String,
 }
 
-fn run_file(exe: &Path, file: &Path, with_coverage: bool) -> Outcome {
+impl Outcome {
+    fn into_answer(self, file: &Path) -> Value {
+        let answer = json::parse(&self.answer).unwrap_or(Value::Void);
+        json::object([
+            ("archivo", json::text(shown(file.strip_prefix("./").unwrap_or(file)))),
+            ("ok", Value::Bool(self.ok)),
+            ("segundos", Value::Float((self.seconds * 1000.0).round() / 1000.0)),
+            ("errores", json::list(answer.at("errores").items())),
+            ("detalle", json::list(self.details.iter().map(json::text))),
+        ])
+    }
+}
+
+fn run_file(exe: &Path, file: &Path, options: &Options) -> Outcome {
     let started = Instant::now();
     let mut command = Command::new(exe);
-    let notes = with_coverage.then(coverage::temporary_file);
-    match &notes {
-        Some(notes) => command.arg(coverage::COMMAND).arg(notes),
-        None => command.arg("run"),
+    let notes = options.coverage.then(coverage::temporary_file);
+    command.arg(if options.coverage { coverage::COMMAND } else { "run" });
+    // The table of the project is for the program: its tests need other things.
+    match isolation::flags().written {
+        flags if flags.is_empty() => command.arg(isolation::EVERYTHING),
+        flags => command.args(flags),
     };
+    if options.json {
+        command.arg("--json");
+    }
+    command.args(&notes);
     let result = command.arg(file).output();
     let seconds = started.elapsed().as_secs_f64();
     let report = notes.map(|n| Report::read_and_remove(&n)).unwrap_or_default();
+    let mut answer = String::new();
     let (ok, details) = match result {
         Ok(out) if out.status.success() => (true, Vec::new()),
         Ok(out) => {
             // Only what helps, not every test that passed.
-            let text = [out.stdout, out.stderr].map(|t| String::from_utf8_lossy(&t).to_string());
+            let mut text =
+                [out.stdout, out.stderr].map(|t| String::from_utf8_lossy(&t).to_string());
+            if options.json {
+                // Its answer is the last line, unless the program ended by itself.
+                let (before, last) = text[1].trim_end().rsplit_once('\n').unwrap_or(("", &text[1]));
+                if last.starts_with("{\"esquema\"") {
+                    answer = last.to_string();
+                    text[1] = before.to_string();
+                }
+            }
             let lines = text.iter().flat_map(|t| t.lines());
             let useful = lines.filter(|l| !l.trim_start().starts_with("[OK]"));
             (false, useful.map(String::from).collect())
@@ -135,22 +189,29 @@ fn run_file(exe: &Path, file: &Path, with_coverage: bool) -> Outcome {
         seconds,
         details,
         report,
+        answer,
     }
 }
 
 fn run_once(options: &Options) -> i32 {
     let files = find_tests(options);
     if files.is_empty() {
-        match &options.filter {
-            Some(text) => eprintln!(
+        let why = match &options.filter {
+            Some(text) => format!(
                 "Ninguna prueba de '{}' contiene '{}' en su nombre.",
                 options.target.display(),
                 text
             ),
-            None => eprintln!(
+            None => format!(
                 "No se encontraron pruebas en '{}'. Guárdalas en una carpeta 'tests' o llámalas test_algo.urx.",
                 options.target.display()
             ),
+        };
+        if options.json {
+            let errors = json::list([answers::plain_error(&why)]);
+            println!("{}", json::write(&answers::answer("test", errors)));
+        } else {
+            eprintln!("{}", why);
         }
         return 1;
     }
@@ -164,6 +225,7 @@ fn run_once(options: &Options) -> i32 {
     let start = Instant::now();
     let mut failed = 0;
     let mut report = Report::default();
+    let mut found = Vec::new();
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let (sender, results) = mpsc::channel();
@@ -175,7 +237,7 @@ fn run_once(options: &Options) -> i32 {
                 let Some(file) = files.get(i) else {
                     break;
                 };
-                let outcome = run_file(exe, file, options.coverage);
+                let outcome = run_file(exe, file, options);
                 if sender.send((i, outcome)).is_err() {
                     break;
                 }
@@ -188,18 +250,32 @@ fn run_once(options: &Options) -> i32 {
         for (i, outcome) in results {
             waiting.insert(i, outcome);
             while let Some(outcome) = waiting.remove(&turn) {
-                let file = files[turn].strip_prefix("./").unwrap_or(&files[turn]);
+                failed += usize::from(!outcome.ok);
+                turn += 1;
+                if options.json {
+                    found.push(outcome.into_answer(&files[turn - 1]));
+                    continue;
+                }
+                let file = files[turn - 1].strip_prefix("./").unwrap_or(&files[turn - 1]);
                 let mark = if outcome.ok { "[OK]   " } else { "[FALLA]" };
                 println!("  {} {} ({:.2} s)", mark, shown(file), outcome.seconds);
                 for line in &outcome.details {
                     println!("          {}", line);
                 }
-                failed += usize::from(!outcome.ok);
                 report.add(outcome.report);
-                turn += 1;
             }
         }
     });
+    if options.json {
+        let errors = found.iter().flat_map(|a| a.at("errores").items());
+        let answer = answers::answer("test", json::list(errors));
+        json::set(&answer, "ok", Value::Bool(failed == 0));
+        json::set(&answer, "correctos", json::int(files.len() - failed));
+        json::set(&answer, "fallas", json::int(failed));
+        json::set(&answer, "archivos", json::list(found));
+        println!("{}", json::write(&answer));
+        return i32::from(failed > 0);
+    }
     println!(
         "{} archivo(s): {} correctos, {} con fallas ({:.2} s)",
         files.len(),

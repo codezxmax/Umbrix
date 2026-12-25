@@ -240,6 +240,7 @@ fn the_compiler_written_in_umbrix_explains_errors_the_same_way() {
         "fijo x = 9223372036854775808",
         "si verdadero {\n fijo x = )\n bucle 2 { decir 1 + }\n decir 2 }\ndecir \"Total:\" 3\nfijo y = 5 5; decir y",
         "segun 2 { (1..=2) + 1 => 1 }",
+        "fijo m: map<int, text> = {}\nfijo n: map<text> = {}",
         "usar \"uno\" como u\nfijo u = 1",
         "usar \"uno\" como u\nu.leer = 2",
         &format!("fijo x = {}1", "(".repeat(500)),
@@ -522,8 +523,20 @@ fn the_checker_follows_what_each_path_knows() {
         ("segun \"a\" { 1..5 => decir 1, _ => decir 2 }", "Este caso nunca ocurre"),
         // Numbers of the other kind.
         ("fijo n: int = si falso { 1 } sino { 2.5 }", "'float'"),
-        ("fijo xs: [int] = [1, 2.5]", "'[float]'"),
+        ("fijo xs: [int] = [1, 2.5]", "Cada elemento debe ser 'int', no 'float'"),
         ("accion f<T>(a: T, b: T) => 1\nf(1, \"a\")", "se esperaba 'int'"),
+        // What maps, shapes and options hold.
+        ("fijo m: map<text, int> = { a: 1, b: \"x\" }", "El valor de 'b' debe ser 'int', no 'text'"),
+        ("dato m: map<text, int> = {}\nm.a = \"x\"", "a un mapa de 'int'"),
+        ("dato m: map<text, int> = {}\nm[\"a\"] = 2.5", "a un mapa de 'int'"),
+        ("fijo m: map<text, int> = { a: 1 }\ndecir upper(m.a)", "se esperaba 'text', se obtuvo 'int'"),
+        ("fijo m: map<int, int> = {}", "Las claves de un mapa siempre son 'text'"),
+        ("estructura Caja<T> { valor: T }\nfijo c = Caja { valor: 1 }\ndecir upper(c.valor)", "se obtuvo 'int'"),
+        ("estructura Caja<T> { valor: T }\nfijo c: Caja<text> = Caja { valor: 1 }", "espera 'text', se obtuvo 'int'"),
+        ("estructura Caja<T> { valor: T }\nfijo c: Caja<int, int> = Caja { valor: 1 }", "lleva 1 tipo(s)"),
+        ("estructura P { x: int }\nfijo p: P<int> = P { x: 1 }", "no lleva tipos"),
+        ("opciones R<T> { Bien(v: T), Mal }\naccion f(r: R<int>) -> text => segun r { R.Bien(v) => upper(v), R.Mal => \"\" }", "se obtuvo 'int'"),
+        ("opciones R<T> { Bien(v: T), Mal }\naccion f() -> R<int> => R.Bien(\"x\")", "'R<text>'"),
         // Shapes.
         ("estructura P { x: int\naccion m(self) { self = nulo } }", "'self' no se puede reemplazar"),
         ("estructura P { x: int\naccion m(self) => 1\naccion m(self) => 2 }", "'m' está repetido en 'P'"),
@@ -1369,6 +1382,19 @@ impl Server {
         s
     }
 
+    /// Sends these bytes as they are and returns the whole answer.
+    fn raw(&self, request: &[u8]) -> String {
+        let mut s = self.connect();
+        s.write_all(request).unwrap();
+        let mut answer = Vec::new();
+        s.read_to_end(&mut answer).unwrap();
+        String::from_utf8(answer).unwrap()
+    }
+
+    fn get(&self, path: &str) -> String {
+        self.raw(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+    }
+
     /// Sends a raw request (adding Host) and returns head and body.
     fn send(&self, first_line: &str, headers: &str, body: &str) -> (String, Vec<u8>) {
         let mut s = self.connect();
@@ -1441,6 +1467,98 @@ fn server_handles_headers_cookies_and_binary_files() {
     assert!(server.send("GET /nada", "", "").0.contains("404 Not Found"));
     let (_, body) = server.send("POST /eco", "", "añ");
     assert_eq!(body, "añ".as_bytes());
+}
+
+#[test]
+fn servers_with_workers_answer_several_at_once() {
+    let sb = Sandbox::new();
+    let routes = r#"
+        fs.mkdir("dentro")
+        accion lento(req) {
+            fs.write("dentro/{req.params.n}", "")
+            # Solo sigue cuando las cuatro peticiones están adentro a la vez.
+            dato intentos = 0
+            bucle mientras len(fs.list("dentro")) < 4 && intentos < 400 {
+                time.sleep(20)
+                intentos += 1
+            }
+            si intentos == 400 { dar "nadie más entró" }
+            dar "listo {req.params.n}"
+        }
+        fijo rutas = { "GET /lento/:n": lento, "GET /falla": \req => 1 / 0 }"#;
+    let server = Server::start(&sb, routes, ", { obreros: 4 }");
+    let answers: Vec<String> = std::thread::scope(|scope| {
+        let ask = |n| {
+            let server = &server;
+            scope.spawn(move || server.get(&format!("/lento/{n}")))
+        };
+        let asked: Vec<_> = (0..4).map(ask).collect();
+        asked.into_iter().map(|a| a.join().unwrap()).collect()
+    });
+    for (n, answer) in answers.iter().enumerate() {
+        assert!(answer.ends_with(&format!("listo {n}")), "{answer}");
+    }
+    assert!(server.get("/falla").starts_with("HTTP/1.1 500"));
+}
+
+#[test]
+fn files_sent_from_a_page_are_received_and_kept() {
+    let sb = Sandbox::new();
+    let routes = r#"
+        usar "std/upload"
+        accion subir(req) {
+            fijo r = upload_recibir(req, "foto", "fotos", ["png"], 100)
+            si !r.ok => dar web.status(422, r.error)
+            fijo antes = req.files[0].path
+            dar "{req.form.nota}|{r.original}|{r.bytes}|{fs.read_bytes(r.ruta)}|{fs.read_bytes(antes) == fs.read_bytes(r.ruta)}|{antes}"
+        }
+        fijo rutas = {
+            "POST /subir": subir,
+            "POST /datos": \req => "{req.form}|{req.files}|{req.body}",
+            "GET /existe": \req => fs.exists(req.query.ruta)
+        }"#;
+    let server = Server::start(&sb, routes, ", { max_mb: 1 }");
+    let send = |path: &str, kind: &str, body: &[u8]| {
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        server.raw(&[head.as_bytes(), body].concat())
+    };
+    let multipart = |name: &str, data: &[u8]| {
+        let mut body = b"--XY\r\nContent-Disposition: form-data; name=\"nota\"\r\n\r\n\xc3\xa1\r\n--XY\r\n".to_vec();
+        body.extend(format!("Content-Disposition: form-data; name=\"foto\"; filename=\"{name}\"\r\n\r\n").bytes());
+        body.extend(data);
+        body.extend(b"\r\n--XY--\r\n");
+        send("/subir", "multipart/form-data; boundary=XY", &body)
+    };
+    let kept = multipart("../../mi foto.PNG", b"\x00\xff\r\n-");
+    let (rest, temporary) = kept.rsplit_once('|').unwrap();
+    assert!(rest.ends_with("á|mi foto.PNG|5|[0, 255, 13, 10, 45]|true"), "{kept}");
+    // The copy of the server leaves with the request.
+    assert!(server.get(&format!("/existe?ruta={temporary}")).ends_with("false"));
+    assert!(multipart("a.exe", b"x").ends_with("Extensión no permitida: exe"));
+    assert!(multipart("a.png", &[0; 101]).ends_with("El archivo es demasiado grande"));
+    assert!(send("/subir", "multipart/form-data; boundary=XY", b"--XY\r\nroto").starts_with("HTTP/1.1 400"));
+    let form = send("/datos", "application/x-www-form-urlencoded", b"a=1&b=%C3%A1");
+    assert!(form.ends_with("{ a: 1, b: á }|[]|a=1&b=%C3%A1"), "{form}");
+    assert!(send("/datos", "text/plain", &[b'a'; 1024 * 1024 + 1]).starts_with("HTTP/1.1 413"));
+}
+
+#[test]
+fn unknown_server_options_are_explained() {
+    let sb = Sandbox::new();
+    for (options, message) in [
+        ("{ obrero: 2 }", "no tiene la opción 'obrero'"),
+        ("{ obreros: 0 }", "'obreros' de web.serve() va de 1 a 64"),
+        ("{ direccion: \"aqui\" }", "debe ser como \"0.0.0.0\""),
+    ] {
+        sb.write("a.urx", &format!("web.serve(0, \\req => \"\", {options})\n"));
+        let out = sb.umbrix(&["run", "a.urx"]);
+        assert!(!out.status.success());
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(error.contains(message), "{error}");
+    }
 }
 
 #[test]

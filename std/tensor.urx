@@ -1,6 +1,10 @@
 ###
   std/tensor.urx — Álgebra Lineal y Machine Learning puro en Umbrix (.urx)
   Vectores, producto punto, funciones de activación (ReLU, Sigmoid) y descenso de gradiente.
+
+  Está hecho con listas, para leerlo y entender cómo funciona. Para calcular en serio usa los
+  tensores del lenguaje (tensor.crear), std/red para redes neuronales y std/aprender para los
+  demás modelos.
 ###
 
 accion _mismo_largo(a: any, b: any) {

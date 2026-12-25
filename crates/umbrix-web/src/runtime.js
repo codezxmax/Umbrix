@@ -1092,7 +1092,8 @@ const __modules = {
   canal: { turno: (name, f) => { __want(name, "text", "canal.turno"); return __call(f, []); } },
   csv: { parse: (s, separator) => __csv(__want(s, "text", "csv.parse"), separator) },
   web: {
-    html: (s) => __response(200n, "text/html", s),
+    // The `Html` of std/html, or any other shape that knows how to be a text.
+    html: (s) => __response(200n, "text/html", __own(s, "text", []) ?? s),
     text: (s) => __response(200n, "text/plain", s),
     json: (v) => __response(200n, "application/json", __jsonText(v)),
     status: (code, s = "") => __response(code, "text/plain", __text(s)),
@@ -1120,7 +1121,7 @@ for (const [name, members] of Object.entries(__modules)) {
   module.native = name;
   __def($0, name, module, false);
 }
-for (const name of ["fs", "sqlite", "canal", "http", "umbrix", "lienzo"]) {
+for (const name of ["fs", "sqlite", "canal", "http", "umbrix", "lienzo", "tensor"]) {
   if (!__modules[name]) __def($0, name, new __Missing(name), false);
 }
 const __nativeNames = [...$0.vars.keys()];

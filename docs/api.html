@@ -571,7 +571,7 @@ clave: campo_clave(8),
 repetir: campo_clave()
 }).regla(&quot;repetir&quot;, \d =&gt; d.clave == d.repetir, &quot;Las claves no coinciden&quot;)</p>
 <p>accion inscribir(req) {
-fijo r = inscripcion.revisar(web.form(req.body))      # o json.parse(req.body)
+fijo r = inscripcion.revisar(req.form)                # o json.parse(req.body)
 si !r.ok =&gt; dar mostrar_formulario(r.valores, r.errores)
 guardar(r.datos.nombre, r.datos.edad)                 # edad ya es un int
 }</p>
@@ -920,15 +920,22 @@ obliga a releer el texto demasiadas veces, como &quot;a.*b|a&quot;.</p>
 <section id="result">
 <h2>result</h2>
 <pre class="usar"><code>usar "std/result"</code></pre>
-<p>Manejo de errores explícito estilo Result&lt;T, E&gt; de Rust en puro .urx</p>
+<p>Resultados que dicen si todo salió bien, estilo Result&lt;T, E&gt; de Rust</p>
+<p>accion dividir(a: int, b: int) -&gt; Result&lt;int, text&gt; {
+si b == 0 =&gt; dar err(&quot;No se puede dividir por cero&quot;)
+dar ok(a / b)
+}
+fijo r = dividir(7, 2)
+si es_ok(r) { decir r.valor + 1 } sino { decir r.error }</p>
 <dl>
-<dt><code>ok(valor: any)</code></dt>
-<dt><code>err(mensaje: text)</code></dt>
+<dt><code>estructura Result&lt;T, E&gt; { ok: bool, valor: T, error: E }</code></dt><dd>&#39;valor&#39; solo sirve si &#39;ok&#39; es verdadero, y &#39;error&#39; si es falso.</dd>
+<dt><code>ok&lt;T&gt;(valor: T) -&gt; Result&lt;T, text&gt;</code></dt>
+<dt><code>err(mensaje: text) -&gt; Result&lt;any, text&gt;</code></dt>
 <dt><code>es_ok(res: any) -&gt; bool</code></dt>
 <dt><code>es_err(res: any) -&gt; bool</code></dt>
-<dt><code>obtener_o(res: any, defecto: any)</code></dt>
-<dt><code>obtener(res: any)</code></dt><dd>El valor, o el error convertido en un fallo que se puede rescatar con ??.</dd>
-<dt><code>map_ok(res: any, transformacion: any)</code></dt>
+<dt><code>obtener_o&lt;T, E&gt;(res: Result&lt;T, E&gt;, defecto: T) -&gt; T</code></dt>
+<dt><code>obtener&lt;T, E&gt;(res: Result&lt;T, E&gt;) -&gt; T</code></dt><dd>El valor, o el error convertido en un fallo que se puede rescatar con ??.</dd>
+<dt><code>map_ok&lt;T, U&gt;(res: Result&lt;T, text&gt;, transformacion: act(T) -&gt; U) -&gt; Result&lt;U, text&gt;</code></dt>
 </dl>
 </section>
 <section id="router">
@@ -945,7 +952,7 @@ Las rutas pueden llevar parámetros: &quot;/usuarios/:id&quot; llega como req.pa
 <dt><code>router_patch(r: any, ruta: text, handler: any)</code></dt>
 <dt><code>router_delete(r: any, ruta: text, handler: any)</code></dt>
 <dt><code>router_ws(r: any, ruta: text, acciones: any)</code></dt><dd>Una ruta de WebSocket, con lo que hace al abrir, al recibir un mensaje y al cerrar. Los detalles están en std/ws.</dd>
-<dt><code>router_iniciar(r: any, puerto: int, opciones: map = …)</code></dt><dd>Las opciones son las de web.serve(): { cors, proxy, solo_local }.</dd>
+<dt><code>router_iniciar(r: any, puerto: int, opciones: map = …)</code></dt><dd>Las opciones son las de web.serve(): { cors, proxy, solo_local, obreros, max_mb, direccion }.</dd>
 </dl>
 </section>
 <section id="scrape">
@@ -1209,9 +1216,18 @@ Escrito 100% en Umbrix (.urx)</p>
 <p>Cada archivo se guarda con un nombre al azar: el que traía puede chocar con otro o apuntar a
 otra carpeta. No permitas &quot;html&quot; ni &quot;svg&quot; si después vas a mostrarlos en tu sitio, porque
 pueden llevar código.</p>
+<p># &lt;form method=&quot;post&quot; enctype=&quot;multipart/form-data&quot;&gt; con &lt;input type=&quot;file&quot; name=&quot;foto&quot;&gt;
+accion subir(req) {
+fijo foto = upload_recibir(req, &quot;foto&quot;, &quot;fotos&quot;, [&quot;png&quot;, &quot;jpg&quot;])
+si !foto.ok =&gt; dar web.status(422, foto.error)
+dar &quot;Guardada como {foto.nombre}&quot;
+}
+web.serve(8080, { &quot;POST /subir&quot;: subir }, { max_mb: 20 })</p>
 <dl>
 <dt><code>upload_validar(nombre_archivo: text, extensiones_permitidas: any) -&gt; bool</code></dt>
 <dt><code>upload_guardar(carpeta: text, nombre_original: text, contenido: any, extensiones_permitidas: any, maximo_bytes: int = …) -&gt; map</code></dt><dd>El contenido es un texto, o una lista de bytes para imágenes y otros binarios. Da { ok: verdadero, ruta, nombre } o { ok: falso, error }.</dd>
+<dt><code>upload_recibir(req: any, campo: text, carpeta: text, extensiones_permitidas: any, maximo_bytes: int = …) -&gt; map</code></dt><dd>Guarda el archivo que alguien eligió en el campo &#39;campo&#39; de un formulario. Da { ok: verdadero, ruta, nombre, original, bytes } o { ok: falso, error }.</dd>
+<dt><code>upload_recibir_todos(req: any, campo: text, carpeta: text, extensiones_permitidas: any, maximo_bytes: int = …) -&gt; [map]</code></dt><dd>Igual, para un campo que admite varios (&lt;input type=&quot;file&quot; multiple&gt;).</dd>
 </dl>
 </section>
 <section id="validate">

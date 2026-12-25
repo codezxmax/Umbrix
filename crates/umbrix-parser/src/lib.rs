@@ -424,6 +424,7 @@ impl Parser {
     fn parse_enum_decl(&mut self) -> Result<Stmt, Diagnostic> {
         let start = self.advance().span;
         let (name, _) = self.expect_ident("para el nombre de las opciones")?;
+        let type_params = self.parse_type_params()?;
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut variants: Vec<VariantDef> = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.is_eof() {
@@ -457,7 +458,11 @@ impl Parser {
         }
         let end = self.expect(&TokenKind::RBrace, "'}'")?;
         Ok(Stmt::new(
-            StmtKind::EnumDecl { name, variants },
+            StmtKind::EnumDecl {
+                name,
+                type_params,
+                variants,
+            },
             start.merge(end),
         ))
     }
@@ -1069,6 +1074,27 @@ impl Parser {
         Ok(ty)
     }
 
+    /// `<text, int>` after `map`, if it is there.
+    fn parse_map_type(&mut self) -> Result<Type, Diagnostic> {
+        if !self.match_kind(&TokenKind::Lt) {
+            return Ok(Type::any_map());
+        }
+        let at = self.peek().span;
+        let key = self.parse_type()?;
+        if key != Type::Text || !self.check(&TokenKind::Comma) {
+            return Err(Diagnostic::new(
+                DiagnosticKind::ParseError,
+                "Las claves de un mapa siempre son 'text'",
+                at,
+            )
+            .with_hint("Escribe el tipo de sus valores así: map<text, int>"));
+        }
+        self.advance();
+        let value = self.parse_type()?;
+        self.expect(&TokenKind::Gt, "'>'")?;
+        Ok(Type::Map(Box::new(value)))
+    }
+
     fn parse_plain_type(&mut self) -> Result<Type, Diagnostic> {
         if self.match_kind(&TokenKind::LBracket) {
             let inner = self.parse_type()?;
@@ -1112,7 +1138,8 @@ impl Parser {
                     "bool" => Ok(Type::Bool),
                     "text" => Ok(Type::Text),
                     "void" => Ok(Type::Void),
-                    "map" => Ok(Type::Map),
+                    "map" => self.parse_map_type(),
+                    "tensor" => Ok(Type::Tensor),
                     "any" => Ok(Type::Any),
                     shape_name => {
                         if self.match_kind(&TokenKind::Lt) {
@@ -1164,6 +1191,11 @@ impl Parser {
             }
             if self.check(&TokenKind::LBracket) && attached {
                 left = self.parse_index(left)?;
+                continue;
+            }
+            // `html"<p>{nombre}</p>"`: the text goes to the action just named.
+            if self.peek().is_tagged {
+                left = self.parse_tagged_text(left)?;
                 continue;
             }
             // Nothing else starts with a dot, so `.campo` may also go on the next line.
@@ -1232,6 +1264,14 @@ impl Parser {
                 self.advance();
                 let right = self.parse_expr(3)?;
                 let span = left.span.merge(right.span);
+                if right.as_tagged_text().is_some() {
+                    return Err(Diagnostic::new(
+                        DiagnosticKind::ParseError,
+                        "Un texto con etiqueta no recibe valores con '|>'",
+                        right.span,
+                    )
+                    .with_hint("Pon el valor dentro del texto, entre llaves: html\"<p>{valor}</p>\""));
+                }
                 left = desugar_pipe(left, right, span);
                 continue;
             }
@@ -1739,6 +1779,40 @@ impl Parser {
             ExprKind::Call {
                 callee: Box::new(callee),
                 args,
+            },
+            span,
+        ))
+    }
+
+    /// `etiqueta"a {x} b"` is `etiqueta(["a ", " b"], [x])`: the fixed pieces, always one more
+    /// than the values, and the values as they are.
+    fn parse_tagged_text(&mut self, tag: Expr) -> Result<Expr, Diagnostic> {
+        let tok = self.advance().clone();
+        let parts = match &tok.kind {
+            TokenKind::Text(s) => vec![TemplatePart::Literal(s.clone())],
+            TokenKind::TemplateText(raw) => parse_template_parts(raw, tok.span)?,
+            _ => Vec::new(),
+        };
+        let mut fixed = vec![String::new()];
+        let mut values = Vec::new();
+        for part in parts {
+            match part {
+                TemplatePart::Literal(s) => fixed.last_mut().expect("never empty").push_str(&s),
+                TemplatePart::Expr(e) => {
+                    values.push(e);
+                    fixed.push(String::new());
+                }
+            }
+        }
+        let fixed = fixed.into_iter().map(|s| Expr::new(ExprKind::Text(s), tok.span));
+        let lists = [fixed.collect(), values];
+        let span = tag.span.merge(tok.span);
+        Ok(Expr::new(
+            ExprKind::Call {
+                callee: Box::new(tag),
+                args: lists
+                    .map(|items| Expr::new(ExprKind::List(items), tok.span))
+                    .into(),
             },
             span,
         ))

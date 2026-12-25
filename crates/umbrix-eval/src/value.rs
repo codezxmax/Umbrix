@@ -2,6 +2,7 @@ use crate::channel::Channel;
 use crate::ir::{Proto, VariantInfo};
 use crate::native::Native;
 use crate::task::Task;
+use crate::tensor::Tensor;
 use crate::text::Text;
 use crate::value_map::ValueMap;
 use std::cell::RefCell;
@@ -82,6 +83,8 @@ pub enum Value {
     Task(Arc<Task>),
     /// Carries values between tasks.
     Channel(Arc<Channel>),
+    /// Many numbers in a grid. It never changes, so tasks may share it.
+    Tensor(Arc<Tensor>),
     /// `nulo`, also the result of actions that give nothing.
     Void,
 }
@@ -130,6 +133,7 @@ impl Value {
             Value::Variant(v) => v.info.set.to_string(),
             Value::Task(_) => "tarea".into(),
             Value::Channel(_) => "canal".into(),
+            Value::Tensor(_) => "tensor".into(),
             Value::Void => "void".into(),
         }
     }
@@ -218,6 +222,7 @@ impl Value {
             (Value::Action(a), Value::Action(b)) => Rc::ptr_eq(a, b),
             (Value::Task(a), Value::Task(b)) => Arc::ptr_eq(a, b),
             (Value::Channel(a), Value::Channel(b)) => Arc::ptr_eq(a, b),
+            (Value::Tensor(a), Value::Tensor(b)) => a.equals(b),
             // Options without data have nothing else to compare.
             (Value::Variant(a), Value::Variant(b)) if a.values.is_empty() => a.is(&b.info),
             // A shape may be equal to anything, if it says so.
@@ -331,6 +336,7 @@ impl Value {
             Value::Constructor(v) => write!(out, "<act {}.{}>", v.set, v.name),
             Value::Task(_) => out.write_str("<tarea>"),
             Value::Channel(_) => out.write_str("<canal>"),
+            Value::Tensor(t) => write!(out, "{}", t),
             _ => out.write_str("nulo"),
         };
     }

@@ -1,15 +1,16 @@
 //! Minimal HTTP/1.1 front end for `web.serve`.
 //!
 //! Each connection is read and written on its own thread with time and size limits,
-//! while handlers run one at a time on the interpreter thread. A slow or idle client
-//! therefore never blocks the others. WebSockets follow the same rule: their threads only
-//! read and write, and what they receive waits for its turn with the other requests.
+//! while the program answers one request at a time, so a slow or idle client never blocks
+//! the others. A program may also have several workers, each with its own copy of it, that
+//! share the requests. WebSockets always belong to the program that opened the server: their
+//! threads only read and write, and what they receive waits for its turn.
 
 use crate::websocket::{self, Message, Socket};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,15 +18,18 @@ const MAX_CONNECTIONS: usize = 256;
 /// Counted apart: they stay open for hours and must not leave the pages without room.
 const MAX_SOCKETS: usize = 1024;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
+/// Without `Options::max_body`.
 const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
-/// Memory for what clients are sending, together. The small things do not count, so a form
-/// always gets through.
+/// Memory for what clients are sending, together, if it is enough for two of the longest
+/// ones. The small things do not count, so a form always gets through.
 const MAX_INCOMING: usize = 128 * 1024 * 1024;
 const SMALL: usize = 64 * 1024;
 /// Longest silence of a client in the middle of something.
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
-/// For a whole request to arrive, however slowly.
+/// For a whole request to arrive, however slowly: a fixed part, plus a second for each of
+/// these bytes.
 const REQUEST_DEADLINE: Duration = Duration::from_secs(60);
+const SLOWEST_WRITER: u64 = 256 * 1024;
 /// For a whole answer to leave: a fixed part, plus a second for each of these bytes.
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(30);
 const SLOWEST_READER: u64 = 16 * 1024;
@@ -126,7 +130,7 @@ impl Cors {
 }
 
 /// How a server treats the ones that call it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Options {
     pub cors: Cors,
     /// Everyone arrives through a proxy, which notes in `X-Forwarded-For` who is asking.
@@ -134,9 +138,69 @@ pub struct Options {
     /// Only for this computer. A page of the internet can make its own name lead here, but
     /// the browser still says that name in `Host`.
     pub local_only: bool,
+    /// Headers for every answer that does not have its own. An empty one is not sent.
+    pub headers: Vec<(String, String)>,
+    /// Bytes that a request may have after its headers.
+    pub max_body: usize,
 }
 
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            cors: Cors::default(),
+            behind_proxy: false,
+            local_only: false,
+            headers: Vec::new(),
+            max_body: MAX_BODY_BYTES,
+        }
+    }
+}
+
+/// What every answer says to the browser unless the program decides otherwise.
+const PROTECTIONS: [(&str, &str); 3] = [
+    // To trust the type of the answer, and not to run as a page what says to be a picture.
+    ("X-Content-Type-Options", "nosniff"),
+    // No other site can show this one inside its own page to steal clicks.
+    ("X-Frame-Options", "SAMEORIGIN"),
+    // Links to other sites only tell the name of this one, not the whole address.
+    ("Referrer-Policy", "strict-origin-when-cross-origin"),
+];
+
 impl Options {
+    /// Completes the headers of an answer. `is_loose` lets an older program go on serving its
+    /// own scripts with `web.text`, which browsers accept as long as nobody says otherwise.
+    fn protect(&self, response: &mut Response, is_loose: bool) {
+        let has = |headers: &[(String, String)], name: &str| {
+            headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
+        };
+        let own_frames = response.headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("content-security-policy") && v.contains("frame-ancestors")
+        });
+        let is_text = response.headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("content-type") && v.starts_with("text/plain")
+        });
+        for (name, value) in &self.headers {
+            if !has(&response.headers, name) {
+                response.headers.push((name.clone(), value.clone()));
+            }
+        }
+        for (name, value) in PROTECTIONS {
+            let skip = match name {
+                "X-Frame-Options" => own_frames,
+                "X-Content-Type-Options" => is_loose && is_text,
+                _ => false,
+            };
+            if !skip && !has(&response.headers, name) {
+                response.headers.push((name.into(), value.into()));
+            }
+        }
+        let is_known = |name: &str| {
+            let own = self.headers.iter().map(|(k, _)| k.as_str());
+            own.chain(PROTECTIONS.map(|(k, _)| k)).any(|k| k.eq_ignore_ascii_case(name))
+        };
+        response.headers.retain(|(k, v)| !v.is_empty() || !is_known(k));
+    }
+
     fn refuses(&self, req: &Request) -> bool {
         self.local_only && !req.header("host").is_some_and(is_this_computer)
     }
@@ -193,18 +257,24 @@ impl Write for Timed<'_> {
 pub(crate) struct Room<'a> {
     used: usize,
     total: &'a AtomicUsize,
+    most: usize,
 }
 
 impl Room<'static> {
-    pub fn new() -> Self {
+    /// For someone that may send up to `longest` bytes.
+    pub fn new(longest: usize) -> Self {
         static TOTAL: AtomicUsize = AtomicUsize::new(0);
-        Self::in_total(&TOTAL)
+        Self::in_total(&TOTAL, longest)
     }
 }
 
 impl<'a> Room<'a> {
-    fn in_total(total: &'a AtomicUsize) -> Self {
-        Self { used: 0, total }
+    fn in_total(total: &'a AtomicUsize, longest: usize) -> Self {
+        Self {
+            used: 0,
+            total,
+            most: MAX_INCOMING.max(longest.saturating_mul(2)),
+        }
     }
 
     /// Notes that the client uses `size` bytes now. False when they do not fit.
@@ -216,7 +286,7 @@ impl<'a> Room<'a> {
             return true;
         }
         let more = size - before;
-        self.total.fetch_add(more, Ordering::Relaxed) + more <= MAX_INCOMING
+        self.total.fetch_add(more, Ordering::Relaxed) + more <= self.most
     }
 }
 
@@ -254,9 +324,63 @@ pub trait Handler {
     fn closed(&mut self, _socket: i64) {}
 }
 
-/// Serves forever. `handler` is used on the current thread.
-pub fn serve(listener: TcpListener, options: Options, handler: &mut impl Handler) {
-    let (jobs, inbox) = mpsc::sync_channel::<Job>(MAX_CONNECTIONS);
+/// What waits for an answer. Several workers may take from it.
+#[derive(Clone)]
+pub struct Inbox(Arc<Mutex<mpsc::Receiver<Job>>>);
+
+impl Inbox {
+    fn new() -> (mpsc::SyncSender<Job>, Self) {
+        let (jobs, inbox) = mpsc::sync_channel(MAX_CONNECTIONS);
+        (jobs, Self(Arc::new(Mutex::new(inbox))))
+    }
+
+    fn next(&self) -> Option<Job> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).recv().ok()
+    }
+
+    /// Answers with `handler`, on the current thread, for as long as the server lives.
+    pub fn attend(&self, handler: &mut impl Handler) {
+        while let Some(job) = self.next() {
+            match job {
+                Job::Request { request, reply } => {
+                    let _ = reply.send(handler.request(request));
+                }
+                Job::Open { request, socket, reply } => {
+                    let _ = reply.send(handler.open(request, &socket));
+                }
+                Job::Message(id, message) => handler.message(id, message),
+                Job::Closed(id) => handler.closed(id),
+            }
+        }
+    }
+}
+
+/// Where each connection leaves what it receives.
+#[derive(Clone)]
+struct Jobs {
+    requests: mpsc::SyncSender<Job>,
+    sockets: mpsc::SyncSender<Job>,
+}
+
+/// An open server, and who has to attend to it.
+pub struct Server {
+    /// For the program that opened it.
+    pub inbox: Inbox,
+    /// The requests, when they are for the workers.
+    pub requests: Option<Inbox>,
+}
+
+/// Starts to receive connections. Nothing is answered until someone attends to them.
+pub fn start(listener: TcpListener, options: Options, has_workers: bool) -> Server {
+    let (sockets, inbox) = Inbox::new();
+    let (requests, for_workers) = match has_workers {
+        true => {
+            let (requests, inbox) = Inbox::new();
+            (requests, Some(inbox))
+        }
+        false => (sockets.clone(), None),
+    };
+    let jobs = Jobs { requests, sockets };
     let options = Arc::new(options);
     thread::spawn(move || {
         let active = Arc::new(AtomicUsize::new(0));
@@ -284,17 +408,9 @@ pub fn serve(listener: TcpListener, options: Options, handler: &mut impl Handler
             });
         }
     });
-    for job in inbox {
-        match job {
-            Job::Request { request, reply } => {
-                let _ = reply.send(handler.request(request));
-            }
-            Job::Open { request, socket, reply } => {
-                let _ = reply.send(handler.open(request, &socket));
-            }
-            Job::Message(id, message) => handler.message(id, message),
-            Job::Closed(id) => handler.closed(id),
-        }
+    Server {
+        inbox,
+        requests: for_workers,
     }
 }
 
@@ -364,12 +480,12 @@ impl Drop for ActiveGuard {
 fn serve_connection(
     stream: TcpStream,
     options: &Options,
-    jobs: &mpsc::SyncSender<Job>,
+    jobs: &Jobs,
     active: ActiveGuard,
 ) -> io::Result<()> {
     // The body is in memory until the program answers.
-    let mut room = Room::new();
-    let (mut request, early) = match read_request(&stream, &mut room) {
+    let mut room = Room::new(options.max_body);
+    let (mut request, early) = match read_request(&stream, options.max_body, &mut room) {
         Ok(Some(r)) => r,
         Ok(None) => return Ok(()),
         Err(refusal) => return refuse(&stream, &refusal),
@@ -382,10 +498,12 @@ fn serve_connection(
     }
     let cors = &options.cors;
     if websocket::is_upgrade(&request) {
-        return serve_socket(stream, request, early, cors, jobs, active);
+        return serve_socket(stream, request, early, cors, &jobs.sockets, active);
     }
 
     let extra = cors.headers_for(&request);
+    let is_loose = request.header("sec-fetch-site") == Some("same-origin")
+        && matches!(request.header("sec-fetch-dest"), Some("script" | "style" | "worker"));
     let head_only = request.method == "HEAD";
     let mut response = if request.method == "OPTIONS" {
         Response {
@@ -397,7 +515,7 @@ fn serve_connection(
         Response::text(403, FOREIGN)
     } else {
         let (reply, answer) = mpsc::channel();
-        if jobs.send(Job::Request { request, reply }).is_err() {
+        if jobs.requests.send(Job::Request { request, reply }).is_err() {
             return Ok(());
         }
         match answer.recv() {
@@ -407,6 +525,7 @@ fn serve_connection(
     };
     drop(room);
     response.headers.extend(extra);
+    options.protect(&mut response, is_loose);
     answer_with(&stream, &response, head_only)
 }
 
@@ -480,7 +599,11 @@ fn serve_socket(
 /// A request, and whatever the client sent after it.
 type Received = (Request, Vec<u8>);
 
-fn read_request(stream: &TcpStream, room: &mut Room) -> Result<Option<Received>, Response> {
+fn read_request(
+    stream: &TcpStream,
+    max_body: usize,
+    room: &mut Room,
+) -> Result<Option<Received>, Response> {
     let mut reader = BufReader::new(Timed {
         stream,
         until: Instant::now() + REQUEST_DEADLINE,
@@ -537,9 +660,11 @@ fn read_request(stream: &TcpStream, room: &mut Room) -> Result<Option<Received>,
             .parse::<usize>()
             .map_err(|_| Response::text(400, "400 Content-Length inválido"))?,
     };
-    if length > MAX_BODY_BYTES {
-        return Err(Response::text(413, "413 Cuerpo demasiado grande (máximo 10 MB)"));
+    if length > max_body {
+        let most = max_body / (1024 * 1024);
+        return Err(Response::text(413, format!("413 Cuerpo demasiado grande (máximo {} MB)", most)));
     }
+    reader.get_mut().until += Duration::from_secs(length as u64 / SLOWEST_WRITER);
     if length > 0 && request.header("expect").is_some() {
         let _ = reader.get_mut().write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
     }
@@ -592,7 +717,7 @@ fn reason(status: i64) -> &'static str {
     }
 }
 
-fn valid_header_name(name: &str) -> bool {
+pub(crate) fn valid_header_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
@@ -685,13 +810,43 @@ mod tests {
     }
 
     #[test]
+    fn answers_are_protected_unless_the_program_says_otherwise() {
+        let sent = |options: &Options, own: &[(&str, &str)], is_loose| {
+            let mut res = Response::text(200, "");
+            let own = own.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+            res.headers.extend(own);
+            options.protect(&mut res, is_loose);
+            let all = res.headers.iter().skip(1).map(|(k, v)| format!("{k}: {v}"));
+            all.collect::<Vec<_>>().join("\n")
+        };
+        let plain = Options::default();
+        let all = "X-Content-Type-Options: nosniff\nX-Frame-Options: SAMEORIGIN\n\
+            Referrer-Policy: strict-origin-when-cross-origin";
+        assert_eq!(sent(&plain, &[], false), all);
+        assert!(!sent(&plain, &[], true).contains("nosniff"));
+        let own = sent(&plain, &[("x-frame-options", "DENY"), ("Referrer-Policy", "")], false);
+        assert_eq!(own, "x-frame-options: DENY\nX-Content-Type-Options: nosniff");
+        let policy = sent(&plain, &[("Content-Security-Policy", "frame-ancestors *")], false);
+        assert!(!policy.contains("X-Frame-Options"));
+        let options = Options {
+            headers: vec![("X-Frame-Options".into(), "".into()), ("X-Mia".into(), "1".into())],
+            ..Options::default()
+        };
+        let out = sent(&options, &[], false);
+        assert!(!out.contains("X-Frame-Options") && out.contains("X-Mia: 1"), "{out}");
+        assert!(sent(&options, &[("X-Mia", "2")], false).contains("X-Mia: 2"));
+    }
+
+    #[test]
     fn what_clients_send_has_a_limit_together() {
         let total = AtomicUsize::new(0);
-        let mut rooms: Vec<Room> = (0..13).map(|_| Room::in_total(&total)).collect();
+        let mut rooms: Vec<Room> = (0..13).map(|_| Room::in_total(&total, MAX_BODY_BYTES)).collect();
         let fit = rooms.iter_mut().filter_map(|r| r.set(MAX_BODY_BYTES).then_some(())).count();
         assert_eq!(fit, 12);
         // The small ones always fit, and what is given back serves for others.
-        assert!(Room::in_total(&total).set(SMALL));
+        assert!(Room::in_total(&total, 0).set(SMALL));
+        // Unless one alone may need more than that.
+        assert!(Room::in_total(&total, MAX_INCOMING).set(MAX_BODY_BYTES));
         rooms.truncate(5);
         assert!(rooms[0].set(100));
         assert_eq!(total.load(Ordering::Relaxed), 4 * MAX_BODY_BYTES);

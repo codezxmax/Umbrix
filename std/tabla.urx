@@ -58,9 +58,17 @@ estructura Base {
     # Una tarea creada adentro con 'paralelo' queda afuera de la transacción.
     accion transaccion(self, tarea: any) => sqlite.transaction(self.ruta, tarea)
 
-    # Para lo que no se pueda con las tablas. Usa ? en el lugar de cada valor.
-    accion consultar(self, sql: text, valores_sql: [any] = []) -> [any] => sqlite.query(self.ruta, sql, valores_sql)
-    accion ejecutar(self, sql: text, valores_sql: [any] = []) -> int => sqlite.exec(self.ruta, sql, valores_sql)
+    # Para lo que no se pueda con las tablas. Los datos van con la etiqueta sql de std/sql,
+    #   bd.consultar(sql"SELECT * FROM notas WHERE autor = \{autor\}")
+    # o con un ? en el lugar de cada uno: bd.consultar("... WHERE autor = ?", [autor])
+    accion consultar(self, sql: any, valores_sql: [any] = []) -> [any] {
+        fijo { texto, datos } = _consulta(sql, valores_sql)
+        dar sqlite.query(self.ruta, texto, datos)
+    }
+    accion ejecutar(self, sql: any, valores_sql: [any] = []) -> int {
+        fijo { texto, datos } = _consulta(sql, valores_sql)
+        dar sqlite.exec(self.ruta, texto, datos)
+    }
 
     # Los nombres de las tablas que hay en el archivo.
     accion tablas(self) -> [text] =>
@@ -354,8 +362,8 @@ estructura Cambios {
     base: Base
 
     accion existe(self, tabla: text) -> bool => contains(self.base.tablas(), tabla)
-    accion consultar(self, sql: text, valores_sql: [any] = []) -> [any] => self.base.consultar(sql, valores_sql)
-    accion ejecutar(self, sql: text, valores_sql: [any] = []) -> int => self.base.ejecutar(sql, valores_sql)
+    accion consultar(self, sql: any, valores_sql: [any] = []) -> [any] => self.base.consultar(sql, valores_sql)
+    accion ejecutar(self, sql: any, valores_sql: [any] = []) -> int => self.base.ejecutar(sql, valores_sql)
 
     accion renombrar_tabla(self, antes: text, despues: text) {
         si !self.existe(antes) => dar nulo
@@ -466,6 +474,14 @@ accion _es_nombre(s: text) -> bool {
         si codigo(c) < 128 && !contains("abcdefghijklmnopqrstuvwxyz0123456789_", c) => dar falso
     }
     dar !starts_with(lower(s), "sqlite_")
+}
+
+# El SQL y sus datos, juntos en una Consulta de std/sql o por separado.
+accion _consulta(sql: any, valores_sql: [any]) -> map => segun type_of(sql) {
+    "Consulta" si len(valores_sql) == 0 => { texto: sql.texto, datos: sql.datos }
+    "Consulta" => fallar("sql\"...\" ya lleva sus datos: no agregues una lista")
+    "text" => { texto: sql, datos: valores_sql }
+    _ => fallar("Se esperaba una consulta, no '{type_of(sql)}'")
 }
 
 accion _sql(nombre: text) -> text => "\"" + replace(nombre, "\"", "\"\"") + "\""
@@ -655,6 +671,7 @@ accion _rehacer(b: Base, tabla: text, columnas: [any]) {
     fijo adjuntos = b.consultar("SELECT name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND tbl_name = ? AND sql IS NOT NULL", [tabla])
     fijo unicas = _unicas(b, tabla)
     fijo cuenta = b.consultar("SELECT seq FROM sqlite_sequence WHERE name = ?", [tabla])[0].seq ?? 0
+    # auditar: acepto SEG-SQL porque los tipos salen del esquema de esta misma base
     b.ejecutar("CREATE TABLE {_sql(provisional)} ({join(["id INTEGER PRIMARY KEY AUTOINCREMENT", ...partes], ", ")})")
     b.ejecutar("INSERT INTO {_sql(provisional)} ({copiadas}) SELECT {copiadas} FROM {_sql(tabla)}")
     fijo quedan = map(columnas, \c => c.nombre)

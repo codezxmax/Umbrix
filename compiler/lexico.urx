@@ -16,7 +16,12 @@ opciones ClaseFicha {
     Fin
 }
 
-estructura Ficha { clase: ClaseFicha, lugar: Lugar }
+estructura Ficha {
+    clase: ClaseFicha,
+    lugar: Lugar,
+    # Un texto que sigue a un nombre sin un espacio, como en 'html"<p>\{x\}</p>"'.
+    etiquetado: bool = falso
+}
 
 # Las partes de un texto con interpolaciones.
 opciones Pieza {
@@ -501,6 +506,8 @@ accion leer_fichas(codigo: text, inicio: Lugar) -> Lectura {
     }
     fijo lectura = Lectura { fichas: [], errores: [] }
     dato tras_punto = falso
+    # Dónde termina el nombre que se acaba de leer.
+    dato fin_de_nombre = -1
     bucle mientras verdadero {
         intentar {
             lector.saltar_blancos()
@@ -514,6 +521,14 @@ accion leer_fichas(codigo: text, inicio: Lugar) -> Lectura {
             tras_punto = segun ficha.clase {
                 ClaseFicha.Signo("." | "?.") => verdadero
                 _ => falso
+            }
+            segun ficha.clase {
+                ClaseFicha.Texto | ClaseFicha.Plantilla => ficha.etiquetado = desde == fin_de_nombre
+                _ => {}
+            }
+            fin_de_nombre = segun ficha.clase {
+                ClaseFicha.Nombre => lector.pos
+                _ => -1
             }
             push(lectura.fichas, ficha)
         } si_falla motivo {

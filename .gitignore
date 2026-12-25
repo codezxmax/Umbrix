@@ -4,3 +4,6 @@
 *.sqlite
 .DS_Store
 inventario_datos/
+
+# Lo que dejan los ejemplos de examples/entrenamiento
+resultado_*/

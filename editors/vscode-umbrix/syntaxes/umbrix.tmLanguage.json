@@ -7,6 +7,9 @@
       "include": "#comments"
     },
     {
+      "include": "#tagged"
+    },
+    {
       "include": "#strings"
     },
     {
@@ -103,6 +106,138 @@
         },
         {
           "include": "$self"
+        }
+      ]
+    },
+    "tagged": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.umbrix meta.embedded.inline.html.umbrix",
+          "begin": "(?<![A-Za-zÁÉÍÓÚÑÜáéíóúñü_0-9])(html)(\"\"\")",
+          "end": "\"\"\"",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.function.tag.umbrix"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escape"
+            },
+            {
+              "include": "#interpolation"
+            },
+            {
+              "include": "#html_inside"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.umbrix meta.embedded.inline.html.umbrix",
+          "begin": "(?<![A-Za-zÁÉÍÓÚÑÜáéíóúñü_0-9])(html)(\")",
+          "end": "\"|$",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.function.tag.umbrix"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escape"
+            },
+            {
+              "include": "#interpolation"
+            },
+            {
+              "include": "#html_inside"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.umbrix meta.embedded.inline.sql.umbrix",
+          "begin": "(?<![A-Za-zÁÉÍÓÚÑÜáéíóúñü_0-9])(sql)(\"\"\")",
+          "end": "\"\"\"",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.function.tag.umbrix"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escape"
+            },
+            {
+              "include": "#interpolation"
+            },
+            {
+              "include": "#sql_inside"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.umbrix meta.embedded.inline.sql.umbrix",
+          "begin": "(?<![A-Za-zÁÉÍÓÚÑÜáéíóúñü_0-9])(sql)(\")",
+          "end": "\"|$",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.function.tag.umbrix"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escape"
+            },
+            {
+              "include": "#interpolation"
+            },
+            {
+              "include": "#sql_inside"
+            }
+          ]
+        },
+        {
+          "name": "entity.name.function.tag.umbrix",
+          "match": "(?<![A-Za-zÁÉÍÓÚÑÜáéíóúñü_0-9])(?!(?:act|accion|acción|give|dar|say|decir|when|si|else|sino|loop|bucle|in|en|while|mientras|stop|parar|skip|seguir|true|verdadero|false|falso|null|nulo|or|si_falla|shape|estructura|match|segun|según|bridge|puente|use|usar|spawn|paralelo|def|fijo|var|dato)\\b)[A-Za-zÁÉÍÓÚÑÜáéíóúñü_][A-Za-zÁÉÍÓÚÑÜáéíóúñü_0-9]*(?=\"|''')"
+        }
+      ]
+    },
+    "html_inside": {
+      "patterns": [
+        {
+          "name": "comment.block.html",
+          "begin": "<!--",
+          "end": "-->|(?=\")"
+        },
+        {
+          "match": "(</?)([A-Za-z][A-Za-z0-9-]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.tag.html"
+            },
+            "2": {
+              "name": "entity.name.tag.html"
+            }
+          }
+        },
+        {
+          "name": "entity.other.attribute-name.html",
+          "match": "(?<=\\s)[A-Za-z_:][A-Za-z0-9_:.-]*(?=\\s*=)"
+        },
+        {
+          "name": "punctuation.definition.tag.html",
+          "match": "/?>"
+        }
+      ]
+    },
+    "sql_inside": {
+      "patterns": [
+        {
+          "name": "keyword.other.sql",
+          "match": "(?i)\\b(select|from|where|insert|into|values|update|set|delete|create|table|index|drop|alter|add|column|if|not|exists|null|primary|key|unique|default|references|join|left|inner|outer|cross|on|and|or|in|is|like|between|as|order|by|group|having|limit|offset|distinct|union|all|case|when|then|else|end|asc|desc|collate|with|returning|pragma|begin|commit|rollback)\\b"
+        },
+        {
+          "name": "support.function.sql",
+          "match": "(?i)\\b(count|sum|avg|min|max|coalesce|length|lower|upper|date|datetime|strftime)(?=\\s*\\()"
         }
       ]
     },
@@ -206,7 +341,7 @@
       "patterns": [
         {
           "name": "variable.other.property.umbrix",
-          "match": "(?<=\\.)(?<!\\.\\.)[A-Za-zÁÉÍÓÚÑÜáéíóúñü_][A-Za-zÁÉÍÓÚÑÜáéíóúñü0-9_]*(?!\\s*\\()"
+          "match": "(?<=\\.)(?<!\\.\\.)[A-Za-zÁÉÍÓÚÑÜáéíóúñü_][A-Za-zÁÉÍÓÚÑÜáéíóúñü0-9_]*\\b(?!\\s*\\()"
         },
         {
           "name": "keyword.control.umbrix",
@@ -218,7 +353,7 @@
         },
         {
           "name": "support.function.builtin.umbrix",
-          "match": "\\b(decir|say|print|input|len|type_of|push|pop|filter|sum|upper|lower|reverse|trim|split|join|replace|contains|starts_with|ends_with|ordenar|sort|ordenar_por|sort_by|claves|keys|valores|values|quitar|remove|cortar|slice|posicion|index_of|fallar|fail|intentar|attempt|esperar|wait|rango|range|formatear|format|reducir|reduce|codigo|char_code|caracter|from_code)\\b(?=\\s*[(|)]|\\s*$)|\\b(map|text|int|float)(?=\\s*\\()|\\b(math|fs|path|json|csv|time|crypto|regex|http|web|os|sqlite|canal|umbrix|bits|lienzo)(?=\\.)|\\b(say|decir|print)\\b"
+          "match": "\\b(decir|say|print|input|len|type_of|push|pop|filter|sum|upper|lower|reverse|trim|split|join|replace|contains|starts_with|ends_with|ordenar|sort|ordenar_por|sort_by|claves|keys|valores|values|quitar|remove|cortar|slice|posicion|index_of|fallar|fail|intentar|attempt|esperar|wait|rango|range|formatear|format|reducir|reduce|codigo|char_code|caracter|from_code)\\b(?=\\s*[(|)]|\\s*$)|\\b(map|text|int|float)(?=\\s*\\()|\\b(math|fs|path|json|csv|time|crypto|regex|http|web|os|sqlite|canal|umbrix|bits|lienzo|tensor)(?=\\.)|\\b(say|decir|print)\\b"
         },
         {
           "name": "constant.language.boolean.umbrix",
@@ -236,7 +371,7 @@
     },
     "types": {
       "name": "entity.name.type.umbrix",
-      "match": "\\b(int|float|bool|text|void|any|map(?=\\s*[,)=?\\]}]|\\s*$)|[A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü0-9_]*)\\b"
+      "match": "\\b(int|float|bool|text|void|any|tensor(?![\\w.])|map(?=\\s*[,)=?\\]}]|\\s*$)|[A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü0-9_]*)\\b"
     },
     "numbers": {
       "name": "constant.numeric.umbrix",

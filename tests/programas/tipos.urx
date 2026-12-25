@@ -1,0 +1,86 @@
+# Mapas, estructuras y opciones que saben qué guardan.
+
+fijo precios: map<text, int> = { pan: 1000, leche: 900 }
+precios["té"] = 1500
+precios.pan += 100
+dato total = 0
+bucle nombre, precio en precios {
+    total += precio
+    decir "{nombre}: {precio:miles}"
+}
+decir total + sum(valores(precios))
+
+accion mayor(m: map<text, int>) -> text? {
+    dato mejor: text? = nulo
+    bucle clave, valor en m {
+        si mejor == nulo || valor > m[mejor] { mejor = clave }
+    }
+    dar mejor
+}
+decir mayor(precios)
+decir mayor({}) ?? "vacío"
+
+fijo ventas: map<text, [int]> = { ana: [1, 2], leo: [] }
+push(ventas.leo, 5)
+decir map(claves(ventas), \k => sum(ventas[k]))
+fijo anidado: map<text, map<text, float>> = { chile: { santiago: 6.9 } }
+decir anidado.chile.santiago + 0.1
+fijo { pan, ...otros } = precios
+decir [pan + 1, otros]
+
+# ---------- Estructuras ----------
+estructura Pila<T> {
+    elementos: [T] = []
+    accion meter(self, x: T) { push(self.elementos, x) }
+    accion sacar(self) -> T? => si len(self.elementos) == 0 { nulo } sino { pop(self.elementos) }
+    accion con<U>(self, f: accion(T) -> U) -> Pila<U> => Pila { elementos: map(self.elementos, f) }
+}
+fijo numeros: Pila<int> = Pila {}
+numeros.meter(3)
+numeros.meter(4)
+fijo ultimo = numeros.sacar()
+si ultimo != nulo { decir ultimo * 2 }
+fijo textos = numeros.con(\n => "n{n}")
+decir textos.elementos
+
+estructura Par<A, B> { uno: A, otro: B }
+fijo par = Par { uno: 1, otro: "dos" }
+decir [par.uno + 1, upper(par.otro)]
+accion dar_vuelta<A, B>(p: Par<A, B>) -> Par<B, A> => Par { uno: p.otro, otro: p.uno }
+decir upper(dar_vuelta(par).uno)
+
+# ---------- Opciones ----------
+opciones Resultado<T> { Bien(valor: T), Mal(motivo: text), Pendiente }
+accion dividir(a: int, b: int) -> Resultado<int> {
+    si b == 0 { dar Resultado.Mal("entre cero") }
+    dar Resultado.Bien(a / b)
+}
+accion o_defecto<T>(r: Resultado<T>, defecto: T) -> T => segun r {
+    Resultado.Bien(v) => v
+    Resultado.Mal(_) | Resultado.Pendiente => defecto
+}
+decir [o_defecto(dividir(7, 2), 0) + 1, o_defecto(dividir(1, 0), -1)]
+fijo todos: [Resultado<int>] = [dividir(9, 3), Resultado.Pendiente]
+bucle r en todos {
+    segun r {
+        Resultado.Bien(v) => decir v + 1
+        Resultado.Mal(m) => decir m
+        Resultado.Pendiente => decir "pendiente"
+    }
+}
+decir map([1, 2], Resultado.Bien)
+
+# ---------- Con la librería ----------
+usar "std/result"
+accion leer_edad(s: text) -> Result<int, text> {
+    fijo n = int(s) ?? nulo
+    si n == nulo { dar err("'{s}' no es un número") }
+    dar ok(n)
+}
+bucle s en ["41", "x"] {
+    fijo r = leer_edad(s)
+    decir si es_ok(r) { "{r.valor + 1}" } sino { r.error }
+}
+decir obtener_o(map_ok(leer_edad("20"), \n => n * 2), 0) + 1
+decir obtener(leer_edad("?")) ?? "sin edad"
+decir type_of(leer_edad("1"))

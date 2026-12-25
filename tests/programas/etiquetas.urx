@@ -1,0 +1,56 @@
+# Textos con etiqueta: un nombre pegado a un texto lo recibe en vez de unirlo.
+accion ver(partes: [text], valores: [any]) -> text => json.stringify([partes, valores])
+
+fijo x = 5
+fijo nombre = "Ñandú 🚀"
+decir ver"hola {x}, {nombre}: {x * 2:.2}."
+decir ver"{x}{nombre}"
+decir ver""
+decir ver"sin valores"
+decir ver"escapes \{ \} \" \\ \t{x}"
+decir ver'''crudo {x} \n "tal cual"'''
+decir ver"""
+    <ul class="lista">
+      {map([1, 2], \n =>
+          ver"<li>{n}</li>")}
+    </ul>
+    """
+
+# Dentro de otro texto, también con las comillas escapadas de los programas antiguos.
+decir "uno {ver"a{x}b"} dos {ver\"c{x}\"}"
+decir [ver"a", ver"b{1}"][1]
+
+# Los tipos de los valores son los que pide la acción.
+accion total(_partes: [text], valores: [int]) -> int => sum(valores)
+decir total"{x} y {3}" + 1
+accion juntar<T>(_partes: [text], valores: [T]) -> [T] => valores
+decir juntar"{1}{2}"
+decir total(["a", "b"], [7])
+
+# La etiqueta puede ser de una estructura, de un mapa o de un módulo.
+estructura Marco {
+    signo: text
+    accion poner(self, partes: [text], valores: [any]) -> text {
+        dato todo = partes[0]
+        bucle i, v en valores { todo += self.signo + text(v) + self.signo + partes[i + 1] }
+        dar todo
+    }
+}
+fijo marco = Marco { signo: "*" }
+decir marco.poner"a {x} b {nombre}"
+fijo m = { t: ver }
+decir m.t"{x}"
+fijo etiqueta = ver
+decir etiqueta"z{x}"
+# Después de un punto cualquier palabra es un nombre.
+fijo palabras = { en: ver }
+decir palabras.en"{x}"
+
+# Una palabra del lenguaje pegada a un texto sigue siendo la palabra.
+decir "pegado"
+accion corta() -> text { dar "dado" }
+decir corta()
+fijo elegido = si "a" == "a" { ver"si" } sino { ver"no" }
+decir elegido
+decir ver"a" + ver"b"
+decir len(ver"{x}") ?? 0

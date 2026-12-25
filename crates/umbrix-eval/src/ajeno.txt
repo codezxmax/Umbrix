@@ -1,0 +1,687 @@
+# Lo que las personas y los asistentes escriben por costumbre de otros lenguajes, y cómo se
+# escribe en Umbrix. Solo se mira la línea de un error, con los textos y comentarios tapados
+# con '·', y gana la primera regla que coincide.
+#
+#   U0002                      el código, con su página en explicar/errores.md
+#   ante: =>                   solo si lo que no se entendió es este signo o palabra (opcional)
+#   si: … no definido …        para errores de tipos o al ejecutar, cuyo mensaje se parece a
+#                              esto. Sin esta línea, la regla vale para lo que no se pudo leer
+#   sin: ^\s*accion\b         la línea no debe ser así (opcional)
+#   línea: \breturn\b          expresión regular; $1... son sus grupos y $0 todo
+#   aviso: ...                 lo que se dice
+#   ayuda: ...                 cómo se escribe
+#   cambio: dar                reemplazo de lo encontrado (opcional); un espacio al final es ␣
+
+# ---------- Condiciones y listas en una línea, antes que `if` y `for` sueltos ----------
+U0014
+línea: =\s*([^=?]+?)\s+if\s+(.+?)\s+else\s+(.+?)\s*$
+aviso: Un valor que depende de una condición se escribe con 'si' primero
+ayuda: Escribe: si $2 { $1 } sino { $3 }
+cambio: = si $2 { $1 } sino { $3 }
+
+U0014
+ante: ?
+línea: =\s*([^=?]+?)\s*\?\s*(.+?)\s*:\s*(.+?)\s*;?\s*$
+aviso: Umbrix no tiene 'condición ? a : b'
+ayuda: Escribe: si $1 { $2 } sino { $3 }
+cambio: = si $1 { $2 } sino { $3 }
+
+U0014
+ante: ?
+línea: (\S+)\s*\?\s*(\S+)\s*:\s*(\S+)
+aviso: Umbrix no tiene 'condición ? a : b'
+ayuda: Escribe: si condición { a } sino { b }
+
+U0018
+línea: \[\s*(.+?)\s+for\s+(\w+)\s+in\s+(.+?)\s+if\s+(.+?)\s*\]
+aviso: Umbrix no arma listas con 'for' entre corchetes
+ayuda: Usa filter y map: $3 |> filter(\$2 => $4) |> map(\$2 => $1)
+cambio: ($3 |> filter(\$2 => $4) |> map(\$2 => $1))
+
+U0018
+línea: \[\s*(.+?)\s+for\s+(\w+)\s+in\s+(.+?)\s*\]
+aviso: Umbrix no arma listas con 'for' entre corchetes
+ayuda: Usa map: map($3, \$2 => $1)
+cambio: map($3, \$2 => $1)
+
+U0018
+línea: ([\w.]+)\[\s*(-?\w+)\s*:\s*(-?\w+)\s*\]
+aviso: Umbrix no corta listas ni textos con ':' entre corchetes
+ayuda: Usa cortar(lista, desde, hasta): cortar($1, $2, $3)
+cambio: cortar($1, $2, $3)
+
+U0018
+línea: ([\w.]+)\[\s*(-?\w+)\s*:\s*\]
+aviso: Umbrix no corta listas ni textos con ':' entre corchetes
+ayuda: Usa cortar(lista, desde, hasta): cortar($1, $2)
+cambio: cortar($1, $2)
+
+U0018
+línea: ([\w.]+)\[\s*:\s*(-?\w+)\s*\]
+aviso: Umbrix no corta listas ni textos con ':' entre corchetes
+ayuda: Usa cortar(lista, desde, hasta): cortar($1, 0, $2)
+cambio: cortar($1, 0, $2)
+
+U0018
+línea: ([\w.]+)\[\s*::\s*-1\s*\]
+aviso: Umbrix no corta listas ni textos con ':' entre corchetes
+ayuda: Para darla vuelta: reverse($1)
+cambio: reverse($1)
+
+U0018
+si: Índice -… fuera de rango …
+línea: ([\w.]+)\[\s*-\s*(\w+)\s*\]
+aviso: Una posición no puede ser negativa: se cuenta desde 0
+ayuda: Desde el final se escribe: $1[len($1) - $2]
+cambio: $1[len($1) - $2]
+
+# ---------- Funciones ----------
+U0001
+línea: \b(?:async\s+)?(def|function|func|fn|fun|funcion|función|sub|proc)\s+(\w+)\s*\(
+aviso: Una acción se declara con 'accion', no con '$1'
+ayuda: Escribe: accion $2(dato: text) -> text { ... }
+cambio: accion $2(
+
+U0001
+línea: \b(?:public|private|protected|static)\s+.*?(\w+)\s*\(
+aviso: Una acción se declara solo con 'accion', sin permisos ni tipo delante
+ayuda: Escribe: accion $1(dato: text) -> text { ... }. Las que empiezan con '_' son privadas
+
+U0015
+línea: \blambda\s*([\w, ]*?)\s*:\s*
+aviso: Una acción sin nombre se escribe con '\', no con 'lambda'
+ayuda: Escribe: \$1 => resultado
+cambio: \$1 =>␣
+
+U0015
+línea: \bfunction\s*\(\s*([\w, ]*?)\s*\)\s*\{
+aviso: Una acción sin nombre se escribe con '\', no con 'function'
+ayuda: Escribe: \$1 { ... dar resultado }
+cambio: \$1 {
+
+U0015
+línea: \(\s*(\w+\s*,[\w, ]*?)\s*\)\s*=>
+aviso: Una acción sin nombre empieza con '\' y no lleva paréntesis
+ayuda: Escribe: \$1 => resultado
+cambio: \$1 =>
+
+U0015
+ante: =>
+línea: \(\s*([\w, ]*?)\s*\)\s*=>
+aviso: Una acción sin nombre empieza con '\' y no lleva paréntesis
+ayuda: Escribe: \$1 => resultado
+cambio: \$1 =>
+
+U0015
+ante: =>
+sin: ^\s*(?:accion|acción|act)\b
+línea: \b(\w+)\s*=>
+aviso: Una acción sin nombre empieza con '\'
+ayuda: Escribe: \$1 => resultado
+cambio: \$1 =>
+
+U0002
+línea: \b(return|retornar|retorna|devolver|devuelve|regresar)\b
+aviso: El resultado de una acción se entrega con 'dar', no con '$1'
+ayuda: Escribe: dar resultado
+cambio: dar
+
+# ---------- Mostrar ----------
+U0003
+si: … no definido …
+línea: \bconsole\s*\.\s*\w+\s*\(
+aviso: Para mostrar algo se usa 'decir'
+ayuda: Escribe: decir "Total: {total}"
+cambio: decir(
+
+U0003
+si: … no definido …
+línea: \bSystem\s*\.\s*out\s*\.\s*print\w*\s*\(
+aviso: Para mostrar algo se usa 'decir'
+ayuda: Escribe: decir "Total: {total}"
+cambio: decir(
+
+U0003
+línea: \b(println|printf|puts|alert|imprimir|mostrar|escribir)\s*\(
+si: … no definido …
+aviso: Para mostrar algo se usa 'decir', no '$1'
+ayuda: Escribe: decir "Total: {total}"
+cambio: decir(
+
+U0003
+línea: ^(\s*)(print|println|echo|puts|imprimir|mostrar|escribir)\s+
+aviso: Para mostrar algo se usa 'decir', no '$2'
+ayuda: Escribe: decir "Total: {total}"
+cambio: $1decir␣
+
+U0003
+ante: ,
+línea: \b(?:decir|say)\s*\(([^()]*,[^()]*)\)
+aviso: 'decir' muestra un solo valor
+ayuda: Pon los demás dentro del texto: decir "Total: {total}"
+cambio: decir join([$1], " ")
+
+# ---------- Módulos ----------
+U0008
+línea: ^\s*(?:import|from|include|using|importar|incluir)\b|\brequire\s*\(
+aviso: Otro archivo se importa con 'usar' y su ruta entre comillas
+ayuda: Escribe: usar "std/math", o usar "mi_archivo" como otro. Los módulos están en 'umbrix guia-ia'
+
+# ---------- Variables ----------
+U0004
+línea: ^(\s*)(?:export\s+)?(const|let|final|constante)\s+(\w+)
+aviso: Una variable se declara con 'fijo' si no cambia, o con 'dato' si cambia
+ayuda: Escribe: fijo $3 = valor
+cambio: $1fijo $3
+
+U0004
+línea: ^(\s*)(?:int|integer|string|String|str|float|double|bool|boolean|auto|char|long|variable|definir)\s+(\w+)\s*=
+aviso: Una variable se declara con 'fijo' o 'dato', y el tipo va después del nombre
+ayuda: Escribe: fijo $2: int = valor. El tipo se puede omitir
+cambio: $1fijo $2 =
+
+U0004
+línea: ^(\s*)(\w+)\s*:=
+aviso: Una variable se declara con 'fijo' si no cambia, o con 'dato' si cambia
+ayuda: Escribe: fijo $2 = valor
+cambio: $1fijo $2 =
+
+U0004
+ante: :
+línea: ^(\s*)(\w+)\s*:\s*([\w\[\]]+)\s*=
+aviso: Una variable se declara con 'fijo' si no cambia, o con 'dato' si cambia
+ayuda: Escribe: fijo $2: $3 = valor
+cambio: $1fijo $2: $3 =
+
+U0022
+ante: ,
+línea: ^\s*(\w+)\s*,\s*(\w+)\s*=\s*(.+?)\s*,\s*(.+?)\s*$
+aviso: Para dar varios valores a la vez se usan corchetes
+ayuda: Escribe: fijo [$1, $2] = [$3, $4]
+cambio: fijo [$1, $2] = [$3, $4]
+
+U0022
+ante: ,
+línea: ^(\s*)(fijo|dato|def|var)\s+(\w+)\s*,\s*(\w+)\s*=\s*(.+?)\s*$
+aviso: Para recibir varios valores a la vez se usan corchetes
+ayuda: Escribe: $2 [$3, $4] = $5. A la derecha va una lista, también entre corchetes
+cambio: $1$2 [$3, $4] = $5
+
+U0022
+ante: ,
+línea: (\bdar\s|\breturn\s|=>)\s*([^\[\](){},]+(?:,[^\[\](){},]+)+)$
+aviso: Umbrix no tiene tuplas: varios valores juntos son una lista
+ayuda: Escribe: [$2]
+cambio: $1 [$2]
+
+U0022
+ante: ,
+línea: =\s*\((.+)\)\s*$
+aviso: Umbrix no tiene tuplas: varios valores juntos son una lista
+ayuda: Escribe: [$1]
+cambio: = [$1]
+
+U0004
+si: Variable no definida '…'
+línea: ^(\s*)(\w+)\s*=
+aviso: '$2' no está declarada: la primera vez lleva 'fijo' o 'dato' delante
+ayuda: Escribe: dato $2 = valor si va a cambiar, o fijo $2 = valor si no
+cambio: $1dato $2 =
+
+# ---------- Errores ----------
+U0007
+línea: ^(\s*)except\b.*?\bas\s+(\w+)\s*:?
+aviso: Los errores se atienden con 'intentar { ... } si_falla motivo { ... }'
+ayuda: Escribe: } si_falla $2 {
+cambio: $1} si_falla $2 {
+
+U0007
+línea: \bcatch\s*\(?\s*(\w+)[^){]*\)?
+aviso: Los errores se atienden con 'intentar { ... } si_falla motivo { ... }'
+ayuda: Escribe: } si_falla $1 {
+cambio: si_falla $1
+
+U0007
+línea: ^\s*(?:\}\s*)?(except|catch|finally|rescue|ensure)\b
+aviso: Los errores se atienden con 'intentar { ... } si_falla motivo { ... }'
+ayuda: 'motivo' recibe el mensaje del error. No hay '$1'
+
+U0007
+línea: ^\s*(?:try|intentar)\s*:
+aviso: Los errores se atienden con 'intentar { ... } si_falla motivo { ... }'
+ayuda: 'motivo' recibe el mensaje del error, y el bloque va entre llaves
+
+U0007
+línea: \b(throw|raise|lanzar)\s+(?:new\s+)?\w+\s*\(\s*(.+?)\s*\)\s*;?\s*$
+aviso: Un error se produce con 'fallar(mensaje)', no con '$1'
+ayuda: Escribe: fallar($2)
+cambio: fallar($2)
+
+U0007
+línea: \b(throw|raise|lanzar)\s+(.+?)\s*;?\s*$
+aviso: Un error se produce con 'fallar(mensaje)', no con '$1'
+ayuda: Escribe: fallar($2)
+cambio: fallar($2)
+
+# ---------- Bucles ----------
+U0006
+línea: \b(?:for|para)\s+(\w+)\s+(?:in|en)\s+(?:range|rango)\s*\(\s*([^(),]+?)\s*\)\s*:?
+aviso: Para repetir se usa 'bucle'
+ayuda: Escribe: bucle $1 en 0..$2 { ... }
+cambio: bucle $1 en 0..$2
+
+U0006
+línea: \b(?:for|para)\s+(\w+)\s+(?:in|en)\s+(?:range|rango)\s*\(\s*([^(),]+?)\s*,\s*([^(),]+?)\s*\)\s*:?
+aviso: Para repetir se usa 'bucle'
+ayuda: Escribe: bucle $1 en $2..$3 { ... }
+cambio: bucle $1 en $2..$3
+
+U0006
+línea: \b(?:for|para)\s+(\w+)\s+(?:in|en)\s+(?:range|rango)\s*\(\s*([^(),]+?)\s*,\s*([^(),]+?)\s*,\s*([^(),]+?)\s*\)\s*:?
+aviso: Para repetir se usa 'bucle'
+ayuda: Escribe: bucle $1 en $2..$3 paso $4 { ... }
+cambio: bucle $1 en $2..$3 paso $4
+
+U0006
+línea: \bfor\s+(\w+)\s*,\s*(\w+)\s+in\s+enumerate\s*\(\s*(.+?)\s*\)\s*:?
+aviso: Para repetir se usa 'bucle'
+ayuda: Escribe: bucle $1, $2 en $3 { ... }
+cambio: bucle $1, $2 en $3
+
+U0006
+línea: \bfor\s+(\w+)\s*,\s*(\w+)\s+in\s+([\w.]+?)\.items\(\)\s*:?
+aviso: Para repetir se usa 'bucle'
+ayuda: Escribe: bucle $1, $2 en $3 { ... }
+cambio: bucle $1, $2 en $3
+
+U0006
+línea: \bfor\s*\(\s*(?:\w+\s+)?(\w+)\s*=\s*([^;]+?)\s*;\s*\w+\s*<\s*([^;]+?)\s*;[^)]*\)
+aviso: Para repetir se usa 'bucle'
+ayuda: Escribe: bucle $1 en $2..$3 { ... }
+cambio: bucle $1 en $2..$3
+
+U0006
+línea: \bfor\s*\(\s*(?:\w+\s+)?(\w+)\s*=\s*([^;]+?)\s*;\s*\w+\s*<=\s*([^;]+?)\s*;[^)]*\)
+aviso: Para repetir se usa 'bucle'
+ayuda: Escribe: bucle $1 en $2..=$3 { ... }
+cambio: bucle $1 en $2..=$3
+
+U0006
+línea: \bfor(?:each)?\s*\(\s*(?:const\s+|let\s+|var\s+)?(\w+)\s+(?:of|in)\s+(.+)\)\s*\{
+aviso: Para repetir se usa 'bucle'
+ayuda: Escribe: bucle $1 en $2 { ... }
+cambio: bucle $1 en $2 {
+
+U0006
+línea: \b(?:for|foreach|para)\s+(\w+)\s+(?:in|en)\b
+aviso: Para repetir se usa 'bucle'
+ayuda: Escribe: bucle $1 en lista { ... }
+cambio: bucle $1 en
+
+U0006
+línea: ^\s*(for|foreach|para|repetir|repeat|do|hacer)\s*[\w({]
+aviso: Para repetir se usa 'bucle', no '$1'
+ayuda: Escribe: bucle 3 { ... }, bucle i en 0..10 { ... } o bucle mientras condición { ... }
+
+U0006
+línea: ^(\s*)(?:while|mientras)\b
+aviso: 'mientras' va después de 'bucle'
+ayuda: Escribe: bucle mientras condición { ... }
+cambio: $1bucle mientras
+
+# ---------- Condiciones ----------
+U0005
+línea: \b(?:elif|elsif|elseif|else\s+if|sinosi)\b
+aviso: Otra condición se agrega con 'sino si'
+ayuda: Escribe: } sino si condición {
+cambio: sino si
+
+U0005
+línea: ^(\s*)if\b
+aviso: Una condición empieza con 'si', no con 'if'
+ayuda: Escribe: si condición { ... } sino { ... }
+cambio: $1si
+
+U0005
+línea: ^\s*(switch|case|default|cuando|caso)\b
+aviso: Para elegir entre varios casos se usa 'segun'
+ayuda: Escribe: segun valor { 1 => decir "uno", _ => decir "otro" }
+
+U0011
+ante: en
+línea: ([\w."·]+)\s+(?:not\s+|no\s+)?(?:in|en)\s+(\[.*?\]|[\w.]+)
+aviso: Para saber si algo está en una lista, un texto o un mapa se usa contains
+ayuda: Escribe: contains($2, $1)
+
+U0011
+línea: \bis\s+not\b
+aviso: Para comparar se usa '!=', no 'is not'
+ayuda: Escribe: a != b
+cambio: !=
+
+U0011
+línea: \b(?:is|equals|es)\b
+aviso: Para comparar se usa '=='
+ayuda: Escribe: a == b
+
+U0011
+línea: \band\b
+aviso: 'Y además' se escribe '&&', no 'and'
+ayuda: Escribe: a && b
+cambio: &&
+
+U0011
+ante: y
+línea: \by\b
+aviso: 'Y además' se escribe '&&', no 'y'
+ayuda: Escribe: a && b
+cambio: &&
+
+U0011
+ante: o
+línea: \bo\b
+aviso: 'O bien' se escribe '||', no 'o'
+ayuda: Escribe: a || b
+cambio: ||
+
+U0011
+línea: \b(not|no)\s+
+aviso: Lo contrario se escribe '!', no '$1'
+ayuda: Escribe: !condición
+cambio: !
+
+# ---------- Tipos propios ----------
+U0009
+línea: ^(\s*)(?:export\s+|pub\s+)?(class|struct|record|clase|type)\s+(\w+)
+aviso: Un tipo con campos y acciones se declara con 'estructura', no con '$2'
+ayuda: Escribe: estructura $3 { nombre: text, accion saludar(self) -> text => "Hola {self.nombre}" }
+cambio: $1estructura $3
+
+U0009
+línea: ^(\s*)(?:export\s+|pub\s+)?(interface|trait|protocol|interfaz)\s+(\w+)
+aviso: Las acciones que otros deben tener se declaran con 'contrato', no con '$2'
+ayuda: Escribe: contrato $3 { accion nombre(self) -> text }
+cambio: $1contrato $3
+
+U0021
+línea: \b(?:new|nuevo|nueva)\s+(\w+)\s*\(
+aviso: Una estructura se crea con sus campos entre llaves, sin 'new'
+ayuda: Escribe: $1 { campo: valor }
+
+U0021
+línea: \b(await)\s+
+aviso: Las acciones de Umbrix esperan solas: no hace falta 'await'
+ayuda: Quita 'await'. Para hacer algo mientras tanto está 'paralelo { ... }'
+cambio:
+
+# ---------- Signos ----------
+U0010
+línea: ===
+aviso: Para comparar se usa '==', no '==='
+ayuda: '==' ya compara sin convertir los tipos
+cambio: ==
+
+U0010
+línea: !==
+aviso: Para comparar se usa '!=', no '!=='
+ayuda: '!=' ya compara sin convertir los tipos
+cambio: !=
+
+U0010
+línea: <>
+aviso: Para comparar se usa '!=', no '<>'
+ayuda: Escribe: a != b
+cambio: !=
+
+U0012
+línea: ^(\s*)//+
+aviso: Un comentario empieza con '#', no con '//'
+ayuda: Escribe: # comentario
+cambio: $1#
+
+U0012
+línea: \S\s*//
+aviso: Un comentario empieza con '#', no con '//'
+ayuda: Si querías dividir sin decimales, con dos enteros basta '/'
+
+U0012
+línea: ^\s*(?:/\*|\*/|\*\s)|/\*|\*/
+aviso: Un comentario de varias líneas va entre '###' y '###', no entre '/*' y '*/'
+ayuda: Escribe: ### comentario ###
+
+U0012
+línea: ^(\s*)--\s
+aviso: Un comentario empieza con '#', no con '--'
+ayuda: Escribe: # comentario
+cambio: $1#␣
+
+# Con una letra delante es una etiqueta, que es una acción: falla porque no existe.
+U0013
+si: Identificador no definido 'f'
+línea: \bf"
+aviso: Los textos no llevan una letra delante: '{...}' siempre muestra un valor
+ayuda: Escribe: "Hola {nombre}". Una llave tal cual se escribe '\{'
+cambio: "
+
+U0013
+si: Identificador no definido 'r'
+línea: \br"
+aviso: Los textos no llevan una letra delante: '{...}' siempre muestra un valor
+ayuda: Escribe: "Hola {nombre}". Una llave tal cual se escribe '\{'
+cambio: "
+
+U0013
+si: Identificador no definido 'b'
+línea: \bb"
+aviso: Los textos no llevan una letra delante: '{...}' siempre muestra un valor
+ayuda: Escribe: "Hola {nombre}". Una llave tal cual se escribe '\{'
+cambio: "
+
+U0013
+si: Identificador no definido 'u'
+línea: \bu"
+aviso: Los textos no llevan una letra delante: '{...}' siempre muestra un valor
+ayuda: Escribe: "Hola {nombre}". Una llave tal cual se escribe '\{'
+cambio: "
+
+U0013
+si: … no sirve como etiqueta de un texto
+línea: \b[fFrRbBuU]"
+aviso: Los textos no llevan una letra delante: '{...}' siempre muestra un valor
+ayuda: Escribe: "Hola {nombre}". Una llave tal cual se escribe '\{'
+cambio: "
+
+U0013
+línea: `[^`]*`?
+aviso: Los textos van entre comillas dobles, no entre '`'
+ayuda: Escribe: "Hola {nombre}", sin '$'. Para varias líneas usa tres comillas: """..."""
+
+U0016
+línea: \b([\w.]+)\+\+
+aviso: Umbrix no tiene '++'
+ayuda: Escribe: $1 += 1
+cambio: $1 += 1
+
+U0016
+línea: \b([\w.]+)--
+aviso: Umbrix no tiene '--'
+ayuda: Escribe: $1 -= 1
+cambio: $1 -= 1
+
+U0016
+línea: ([\w.]+)\s*\*\*\s*([\w.]+)
+aviso: Una potencia se calcula con math.pow, no con '**'
+ayuda: Escribe: math.pow($1, $2)
+cambio: math.pow($1, $2)
+
+U0017
+ante: :
+línea: :\s*$
+aviso: Un bloque va entre '{' y '}', no con ':' y sangría
+ayuda: Abre con '{' al final de esta línea y cierra con '}' en su propia línea
+
+U0017
+línea: ^\s*(end|endif|fi|done|fin|finsi)\s*$
+aviso: Un bloque termina con '}', no con '$1'
+ayuda: Escribe: si condición { ... }
+
+U0017
+línea: \b(then|entonces)\b
+aviso: Umbrix no usa '$1': el bloque empieza con '{'
+ayuda: Escribe: si condición { ... }
+
+U0023
+línea: ^\s*(with|global|nonlocal|del|assert|yield|pass|goto)\b
+aviso: Umbrix no tiene '$1'
+ayuda: Mira cómo se hace en 'umbrix explicar U0023'
+
+# ---------- Acciones que otros lenguajes ponen después de un punto ----------
+U0019
+si: … campo '…' en …
+línea: ([\w.]+(?:\[[^\[\]]*\])?)\.(?:append|push|add|push_back)\(
+aviso: Para agregar a una lista se usa push(lista, valor)
+ayuda: Escribe: push($1, valor)
+cambio: push($1,␣
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+(?:\[[^\[\]]*\])?|"[^"]*")\.(?:length|size|count|len|largo)\b(?:\(\))?
+aviso: El largo se pide con len(valor)
+ayuda: Escribe: len($1)
+cambio: len($1)
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+(?:\[[^\[\]]*\])?|"[^"]*")\.(?:upper|toUpperCase|to_uppercase)\(\)
+aviso: Las mayúsculas se piden con upper(texto)
+ayuda: Escribe: upper($1)
+cambio: upper($1)
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+(?:\[[^\[\]]*\])?|"[^"]*")\.(?:lower|toLowerCase|to_lowercase)\(\)
+aviso: Las minúsculas se piden con lower(texto)
+ayuda: Escribe: lower($1)
+cambio: lower($1)
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+(?:\[[^\[\]]*\])?|"[^"]*")\.(?:trim|strip)\(\)
+aviso: Los espacios de los lados se quitan con trim(texto)
+ayuda: Escribe: trim($1)
+cambio: trim($1)
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+(?:\[[^\[\]]*\])?|"[^"]*")\.(?:toString|to_string)\(\)
+aviso: Un valor se convierte en texto con text(valor)
+ayuda: Escribe: text($1), o "{$1}"
+cambio: text($1)
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+(?:\[[^\[\]]*\])?|"[^"]*")\.(?:startswith|startsWith|starts_with)\(
+aviso: El comienzo de un texto se revisa con starts_with(texto, inicio)
+ayuda: Escribe: starts_with($1, inicio)
+cambio: starts_with($1,␣
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+(?:\[[^\[\]]*\])?|"[^"]*")\.(?:endswith|endsWith|ends_with)\(
+aviso: El final de un texto se revisa con ends_with(texto, final)
+ayuda: Escribe: ends_with($1, final)
+cambio: ends_with($1,␣
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+(?:\[[^\[\]]*\])?|"[^"]*")\.(?:includes|contains|has|has_key)\(
+aviso: Para saber si algo está se usa contains(donde, que)
+ayuda: Escribe: contains($1, valor)
+cambio: contains($1,␣
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+(?:\[[^\[\]]*\])?|"[^"]*")\.(?:indexOf|index|find)\(
+aviso: El lugar de algo se busca con posicion(donde, que)
+ayuda: Escribe: posicion($1, valor). Da -1 si no está
+cambio: posicion($1,␣
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+(?:\[[^\[\]]*\])?|"[^"]*")\.(?:slice|substring|substr)\(
+aviso: Una parte se saca con cortar(valor, desde, hasta)
+ayuda: Escribe: cortar($1, desde, hasta)
+cambio: cortar($1,␣
+
+U0019
+si: … campo 'join' en …
+línea: ("[^"]*")\.join\(\s*([\w.]+)\s*\)
+aviso: Una lista se une con join(lista, separador)
+ayuda: Escribe: join($2, $1)
+cambio: join($2, $1)
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+(?:\[[^\[\]]*\])?|"[^"]*")\.(split|join|replace|map|filter|reduce|pop|sort|reverse)\(\s*\)
+aviso: '$2' no va después de un punto: recibe el valor entre los paréntesis
+ayuda: Escribe: $2($1)
+cambio: $2($1)
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+(?:\[[^\[\]]*\])?|"[^"]*")\.(split|join|replace|map|filter|reduce|pop|sort|reverse)\(
+aviso: '$2' no va después de un punto: recibe el valor entre los paréntesis
+ayuda: Escribe: $2($1, ...), o $1 |> $2(...)
+cambio: $2($1,␣
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+)\.(?:keys|values|items|entries)\(\)
+aviso: Las claves de un mapa se piden con claves(mapa), y los valores con valores(mapa)
+ayuda: Para recorrer los dos: bucle clave, valor en $1 { ... }
+
+U0019
+si: El mapa no contiene la clave …
+línea: ([\w.]+)\.(?:keys|values|items|entries)\(\)
+aviso: Las claves de un mapa se piden con claves(mapa), y los valores con valores(mapa)
+ayuda: Para recorrer los dos: bucle clave, valor en $1 { ... }
+
+U0019
+si: El mapa no contiene la clave …
+línea: ([\w.]+)\.get\(\s*(.+?)\s*,\s*(.+?)\s*\)
+aviso: Un mapa se lee con corchetes, y el respaldo va después de '??'
+ayuda: Escribe: $1[$2] ?? $3
+cambio: ($1[$2] ?? $3)
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+)\.(?:forEach|each)\(
+aviso: Una lista se recorre con 'bucle'
+ayuda: Escribe: bucle x en $1 { ... }
+
+U0019
+si: … campo '…' en …
+línea: ([\w.]+)\.toFixed\(\s*(\d+)\s*\)
+aviso: Los decimales se eligen dentro del texto
+ayuda: Escribe: "{$1:.$2}"
+cambio: "{$1:.$2}"
+
+U0019
+si: … campo '…' en …
+línea: ("[^"]*")\.format\(
+aviso: Los valores se ponen dentro del texto con '{...}'
+ayuda: Escribe: "Hola {nombre}"
+
+# ---------- Nombres que aquí se llaman de otra forma ----------
+U0023
+si: Identificador no definido 'pass'
+línea: \bpass\b
+aviso: Umbrix no tiene 'pass'
+ayuda: Un bloque que no hace nada se escribe { }
+
+U0020
+si: Identificador no definido '…'
+nombres: println=decir printf=decir return=dar break=parar continue=seguir True=verdadero TRUE=verdadero False=falso FALSE=falso None=nulo nil=nulo undefined=nulo NULL=nulo NaN=nulo str=text String=text Number=float Boolean=text parseInt=int parseFloat=float Math=math JSON=json fetch=http.get this=self isinstance=type_of typeof=type_of sorted=ordenar abs=math.abs round=math.round min=math.min max=math.max floor=math.floor sqrt=math.sqrt pow=math.pow ord=codigo chr=caracter reversed=reverse largo=len longitud=len tamano=len texto=text entero=int decimal=float raiz=math.sqrt mayusculas=upper minusculas=lower leer=input
+aviso: '$1' no existe en Umbrix: aquí es '$2'
+ayuda: Escribe: $2
+cambio: $2

@@ -1,6 +1,7 @@
 //! Handle to a function of the native catalogue: a number, so copying and comparing it
 //! costs nothing.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 use umbrix_ast::natives::NATIVES;
 
@@ -23,6 +24,8 @@ pub enum Hot {
     Sqrt,
     Abs,
     Floor,
+    /// Any of the module `tensor`.
+    Tensor,
     /// Any other one.
     No,
 }
@@ -57,6 +60,7 @@ fn table() -> &'static [Entry] {
                     "math.sqrt" => Hot::Sqrt,
                     "math.abs" => Hot::Abs,
                     "math.floor" => Hot::Floor,
+                    _ if n.module == "tensor" => Hot::Tensor,
                     _ => Hot::No,
                 };
                 Entry { full_name, hot }
@@ -75,6 +79,17 @@ impl Native {
     pub fn named(full_name: &str) -> Option<Self> {
         let at = table().iter().position(|e| e.full_name == full_name)?;
         Some(Self::at(at))
+    }
+
+    /// The function of `tensor` called like that.
+    pub fn of_tensors(name: &str) -> Option<Self> {
+        static FOUND: OnceLock<HashMap<&str, Native>> = OnceLock::new();
+        let all = FOUND.get_or_init(|| {
+            let numbered = (0..).map(Self::at).zip(NATIVES);
+            let ours = numbered.filter(|(_, n)| n.module == "tensor");
+            ours.map(|(native, n)| (n.name, native)).collect()
+        });
+        all.get(name).copied()
     }
 
     /// Without its module.

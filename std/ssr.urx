@@ -2,10 +2,7 @@
   std/ssr.urx — Renderizado Web del Lado del Servidor (estilo PHP / Laravel Blade) en puro .urx
 ###
 
-accion ssr_si(condicion: bool, html_verdad: text, html_falso: text) -> text {
-    si condicion => dar html_verdad
-    dar html_falso
-}
+accion ssr_si(condicion: bool, html_verdad: any, html_falso: any) -> text => text(si condicion { html_verdad } sino { html_falso })
 
 accion ssr_repetir(lista: any, render_item: any) -> text {
     dato out = ""

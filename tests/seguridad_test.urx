@@ -1,0 +1,58 @@
+# Lo que hace seguras las páginas por defecto: la política de contenido, los componentes con
+# html"..." y los formularios.
+usar "std/test"
+usar "std/html"
+usar "std/web"
+usar "std/session"
+usar "std/ui"
+usar "std/components"
+usar "std/forms"
+usar "std/ssr"
+usar "std/template"
+
+fijo malo = "<script>x</script>"
+fijo escapado = "&lt;script&gt;x&lt;/script&gt;"
+
+# ---------- Política de contenido ----------
+fijo nonce = csp_nonce()
+test_igual("un nonce nuevo cada vez", [len(nonce), nonce == csp_nonce()], [32, falso])
+fijo politica = con_csp(web.html("x"), nonce).headers["Content-Security-Policy"]
+test_contiene("scripts propios o con el nonce", politica, "script-src 'self' 'nonce-{nonce}'")
+test_contiene("nadie de afuera la muestra dentro de la suya", politica, "frame-ancestors 'self'")
+test_verdad("sin permitir cualquier script", !contains(replace(politica, "style-src-attr 'unsafe-inline'", ""), "unsafe"))
+fijo sola = con_csp(web.html("x")).headers["Content-Security-Policy"]
+test_contiene("sin nonce, solo los del sitio", sola, "script-src 'self';")
+fijo con_mas = con_csp(web.html("x"), nonce, { "connect-src": "'self' https://api.cl", "img-src": "*" }).headers["Content-Security-Policy"]
+test_verdad("se agregan y se cambian reglas", contains(con_mas, "connect-src 'self' https://api.cl") && contains(con_mas, "img-src *") && !contains(con_mas, "data:"))
+test_falla("un dato no agrega reglas", \() => con_csp(web.html("x"), nonce, { "img-src": "a.cl; script-src *" }), "por separado")
+test_falla("ni cierra el nonce", \() => con_csp(web.html("x"), "a' 'unsafe-inline"), "csp_nonce()")
+
+# ---------- Con los componentes ----------
+fijo adentro = html"<b>{malo}</b>"
+bucle nombre, pagina en {
+    pagina_html: pagina_html(malo, adentro).body,
+    ui_card: ui_card(malo, adentro),
+    ui_grid: ui_grid(2, adentro),
+    ui_hero: ui_hero("a", malo, malo, adentro),
+    ui_navbar: ui_navbar(malo, malo, adentro),
+    ui_pagina: ui_pagina(malo, adentro, ""),
+    ui_app_layout: ui_app_layout(malo, adentro, adentro, ""),
+    ui_modal: ui_modal(malo, malo, adentro),
+    form_ventana: form_ventana(malo, adentro, malo, "/x"),
+    ssr_si: ssr_si(verdadero, adentro, ""),
+    card: card(malo, adentro),
+    plantilla_html: plantilla_html("<i>\{\{a\}\}</i>\{\{b\}\}", { a: adentro, b: malo })
+} {
+    test_verdad("{nombre} recibe html\"...\" y escapa el resto", contains(pagina, "<b>{escapado}</b>") && !contains(pagina, malo))
+}
+test_igual("lo que ya era texto sigue igual", ui_card("a", "<b>c</b>"), "<div class=\"ux-glass\"><div class=\"ux-glass-title\">a</div><div class=\"ux-glass-body\"><b>c</b></div></div>")
+test_igual("dentro de html\"...\" un componente se marca", text(html"<p>{html_confiable(ui_badge(malo))}</p>"), "<p><span class=\"ux-pill\">{escapado}</span></p>")
+test_igual("y si se olvida, se ve como texto", text(html"{ui_badge("a")}"), "&lt;span class=&quot;ux-pill&quot;&gt;a&lt;/span&gt;")
+
+# ---------- Formularios ----------
+fijo token = "uxs_abc"
+test_igual("el código de la sesión", text(html"<form>{csrf_html(token)}</form>"), "<form>{csrf_campo(token)}</form>")
+fijo enviado = { headers: { "content-type": "application/x-www-form-urlencoded" }, body: "_csrf={csrf_token(token)}" }
+test_igual("vale solo para esa sesión", [csrf_valido(enviado, token), csrf_valido(enviado, "otra")], [verdadero, falso])
+test_igual("web.escape y Html", web.escape(html"<b>"), "&lt;b&gt;")
+test_resumen()

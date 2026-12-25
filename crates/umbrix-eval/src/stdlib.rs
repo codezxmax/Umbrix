@@ -1,8 +1,10 @@
 use crate::collections;
 use crate::datetime;
 use crate::http;
+use crate::limits;
 use crate::native_crypto;
 use crate::native_regex;
+use crate::permissions;
 use crate::sqlite;
 use crate::native::Native;
 use crate::value::{Value, MAX_VALUE_DEPTH};
@@ -17,7 +19,7 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use umbrix_ast::natives::{self, NATIVES};
-use umbrix_ast::{Diagnostic, DiagnosticKind, Span};
+use umbrix_ast::{codes, Diagnostic, DiagnosticKind, Span};
 
 /// Everything in the native catalogue: global functions with their aliases, and one map per
 /// module.
@@ -484,7 +486,7 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
             } else {
                 sqlite::query(&db, &sql, &params).map(list_value)
             }
-            .map_err(|e| runtime_error(e, span))
+            .map_err(|e| runtime_error(e, span).with_code(codes::SQLITE))
         })()),
 
         "crypto.sha256" => Some((|| {
@@ -603,16 +605,6 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
         "web.form" => Some(
             text_arg(args, 0, name, span).map(|body| map_value(crate::web::parse_form(&body))),
         ),
-        "web.escape" => Some((|| {
-            let val = args.first().ok_or_else(|| {
-                Diagnostic::new(
-                    DiagnosticKind::RuntimeError,
-                    "web.escape() espera 1 argumento",
-                    span,
-                )
-            })?;
-            Ok(Value::text(escape_html(&val.to_string())))
-        })()),
         "web.html" => Some((|| {
             let body = text_arg(args, 0, "web.html", span)?;
             Ok(make_web_response(200, "text/html; charset=utf-8", body))
@@ -726,6 +718,7 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
         "os.run" => Some((|| {
             let program = text_arg(args, 0, name, span)?;
             let mut cmd = Command::new(&program);
+            permissions::clean_env(&mut cmd);
             match args.get(1) {
                 None | Some(Value::Void) => {}
                 Some(Value::List(l)) => {
@@ -874,6 +867,8 @@ fn notify(title: &str, message: &str) -> Result<(), String> {
             .env("UMBRIX_NOTIFY_TITLE", title)
             .env("UMBRIX_NOTIFY_TEXT", message);
     } else if cfg!(target_os = "macos") {
+        // Where a text that starts with '-' would be an option, and there are some that run code.
+        let plain = |t: &str| if t.starts_with('-') { format!("\u{200b}{t}") } else { t.into() };
         cmd = Command::new("osascript");
         cmd.args([
             "-e",
@@ -882,9 +877,8 @@ fn notify(title: &str, message: &str) -> Result<(), String> {
             "display notification (item 2 of argv) with title (item 1 of argv)",
             "-e",
             "end run",
-            title,
-            message,
-        ]);
+        ])
+        .args([plain(title), plain(message)]);
     } else {
         cmd = Command::new("notify-send");
         cmd.args(["--app-name=Umbrix", "--", title, message]);
@@ -930,6 +924,7 @@ pub(crate) fn run_with_input(cmd: &mut Command, input: &str) -> std::io::Result<
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    let _noted = limits::Child::note(child.id());
     let stdin = child.stdin.take();
     // Written from another thread: a child that prints before reading everything
     // would otherwise deadlock with us.
@@ -1003,6 +998,7 @@ fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Re
         | Value::Task(_)
         | Value::Channel(_) => out.push_str("null"),
         Value::Text(s) => quote_json(s, out),
+        Value::Tensor(t) => write_json(&crate::tensor::to_list(t), out, parents)?,
         Value::Variant(v) if v.values.is_empty() => quote_json(&v.info.name, out),
         // `Circulo(radio: 2)` is {"tipo":"Circulo","radio":2}.
         Value::Variant(v) => {
@@ -1035,7 +1031,7 @@ fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Re
     Ok(())
 }
 
-fn quote_json(s: &str, out: &mut String) {
+pub(crate) fn quote_json(s: &str, out: &mut String) {
     out.push('"');
     for c in s.chars() {
         match c {
@@ -1320,6 +1316,14 @@ impl JsonParser {
 /// Writes a file aside and puts it in its place, so nobody ever finds half of it. It keeps
 /// who can read the old one.
 fn replace_file(path: &Path, content: &str) -> std::io::Result<()> {
+    replace_file_with(path, |file| file.write_all(content.as_bytes()))
+}
+
+/// The same for content that is written little by little.
+pub(crate) fn replace_file_with(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     // Of a link, the file it leads to is the one that changes.
     let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let old = fs::metadata(&real).ok();
@@ -1336,7 +1340,7 @@ fn replace_file(path: &Path, content: &str) -> std::io::Result<()> {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     }
     let result = options.open(&fresh).and_then(|mut file| {
-        file.write_all(content.as_bytes())?;
+        write(&mut file)?;
         if let Some(old) = &old {
             #[cfg(unix)]
             {
@@ -1366,6 +1370,10 @@ fn walk_dir(dir: &Path, out: &mut Vec<Value>, depth: usize) {
         let p = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
         if matches!(name.as_str(), ".git" | "target" | "node_modules") {
+            continue;
+        }
+        // A link may lead out of the folder that a confined program can read.
+        if entry.file_type().is_ok_and(|t| t.is_symlink()) && !permissions::may_read(&p) {
             continue;
         }
         if p.is_dir() {

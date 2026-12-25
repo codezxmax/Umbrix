@@ -1,7 +1,7 @@
 {
   "name": "umbrix-lang",
   "displayName": "Umbrix (.urx)",
-  "description": "Soporte oficial para Umbrix (.urx): errores mientras escribes, autocompletado, ir a la definición, renombrar y botón Ejecutar",
+  "description": "Soporte oficial para Umbrix (.urx): errores mientras escribes, autocompletado, ir a la definición, renombrar, depurar y botón Ejecutar",
   "version": "1.2.0",
   "publisher": "codezxmax",
   "author": {
@@ -15,10 +15,12 @@
   "categories": [
     "Programming Languages",
     "Formatters",
-    "Linters"
+    "Linters",
+    "Debuggers"
   ],
   "activationEvents": [
-    "onLanguage:umbrix"
+    "onLanguage:umbrix",
+    "onDebugResolve:umbrix"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -49,6 +51,11 @@
         "icon": "$(play)"
       },
       {
+        "command": "umbrix.debugFile",
+        "title": "Umbrix: Depurar archivo (.urx)",
+        "icon": "$(debug-alt)"
+      },
+      {
         "command": "umbrix.testFile",
         "title": "Umbrix: Ejecutar como prueba (.urx)"
       },
@@ -72,6 +79,11 @@
           "command": "umbrix.runFile",
           "when": "editorLangId == umbrix",
           "group": "navigation"
+        },
+        {
+          "command": "umbrix.debugFile",
+          "when": "editorLangId == umbrix",
+          "group": "navigation"
         }
       ]
     },
@@ -91,7 +103,86 @@
         "editor.tabSize": 4,
         "editor.insertSpaces": true
       }
-    }
+    },
+    "breakpoints": [
+      {
+        "language": "umbrix"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "umbrix",
+        "label": "Umbrix",
+        "languages": [
+          "umbrix"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "El archivo .urx que se ejecuta.",
+                "default": "${file}"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Lo que recibe el programa en os.args().",
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "description": "La carpeta desde la que se ejecuta.",
+                "default": "${workspaceFolder}"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Detenerse en la primera línea.",
+                "default": false
+              },
+              "console": {
+                "type": "string",
+                "enum": [
+                  "terminal",
+                  "interna"
+                ],
+                "enumDescriptions": [
+                  "En una terminal: el programa puede pedir datos.",
+                  "En la consola de depuración."
+                ],
+                "description": "Dónde se ve lo que escribe el programa.",
+                "default": "terminal"
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "umbrix",
+            "request": "launch",
+            "name": "Depurar este archivo",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Umbrix: Depurar un archivo",
+            "description": "Ejecuta un programa y se detiene en los puntos que marques",
+            "body": {
+              "type": "umbrix",
+              "request": "launch",
+              "name": "Depurar este archivo",
+              "program": "^\"\\${file}\""
+            }
+          }
+        ]
+      }
+    ]
   },
   "license": "MIT",
   "repository": {

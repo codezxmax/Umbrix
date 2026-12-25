@@ -178,10 +178,17 @@ impl fmt::Display for TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
+    /// A text written right after a name, without a space: `html"<p>{x}</p>"`. The name is
+    /// the action that receives it.
+    pub is_tagged: bool,
 }
 
 impl Token {
     pub fn new(kind: TokenKind, span: Span) -> Self {
-        Self { kind, span }
+        Self {
+            kind,
+            span,
+            is_tagged: false,
+        }
     }
 }

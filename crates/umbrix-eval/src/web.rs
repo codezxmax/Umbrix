@@ -1,15 +1,20 @@
 //! Runs the web server for an Umbrix program: turns requests into calls to its actions.
 
 use crate::exec::{fail, Res};
+use crate::multipart::{self, Folder};
 use crate::server::{self, Request, Response};
 use crate::value::Value;
 use crate::value_map::ValueMap;
 use crate::websocket::{self, Message, Socket};
-use crate::{stdlib, Canvas, Interpreter, CANVAS_HOOK, EXIT_HOOK};
+use crate::{permissions, stdlib, Canvas, Interpreter, Seed, CANVAS_HOOK, EXIT_HOOK, SPAWN_STACK};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
-use std::net::TcpListener;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+use std::sync::Arc;
+use std::thread;
 use umbrix_ast::Span;
 
 impl Interpreter {
@@ -25,22 +30,33 @@ impl Interpreter {
             ));
         };
 
-        let addr = format!("127.0.0.1:{}", port);
-        let listener = TcpListener::bind(&addr).map_err(|e| {
+        let options = server_options(args.get(2)).map_err(|e| fail(e, span))?;
+        let port = u16::try_from(*port)
+            .map_err(|_| fail(format!("El puerto {} no existe: va de 0 a 65535", port), span))?;
+        let addr = SocketAddr::new(options.address, port);
+        permissions::may_serve(addr).map_err(|r| Box::new(r.at(span)))?;
+        let listener = TcpListener::bind(addr).map_err(|e| {
             fail(format!("No se pudo abrir el servidor en {}: {}", addr, e),
                 span,
             )
         })?;
         self.emit_line(&format!("Servidor Umbrix escuchando en http://{}", addr));
 
-        let options = server_options(args.get(2)).map_err(|e| fail(e, span))?;
-        let mut site = Site {
-            program: self,
-            target: handler_or_routes,
-            sockets: HashMap::new(),
-            span,
-        };
-        server::serve(listener, options, &mut site);
+        let server = server::start(listener, options.server, options.workers > 0);
+        if let Some(requests) = server.requests {
+            let seed = Arc::new(self.seed(&handler_or_routes));
+            for _ in 0..options.workers {
+                let (seed, requests) = (Arc::clone(&seed), requests.clone());
+                thread::Builder::new()
+                    .stack_size(SPAWN_STACK)
+                    .spawn(move || {
+                        // A worker that breaks leaves its place to a new one.
+                        while catch_unwind(AssertUnwindSafe(|| work(&seed, &requests, span))).is_err() {}
+                    })
+                    .map_err(|e| fail(format!("No se pudo iniciar un obrero: {}", e), span))?;
+            }
+        }
+        server.inbox.attend(&mut Site::new(self, handler_or_routes, span));
         Ok(Value::Void)
     }
 
@@ -84,9 +100,26 @@ impl Interpreter {
     }
 }
 
-/// The last argument of `web.serve`: `{ cors, proxy, solo_local }`.
-fn server_options(given: Option<&Value>) -> Result<server::Options, String> {
-    let mut out = server::Options::default();
+/// Answers requests with a copy of the program.
+fn work(seed: &Seed, requests: &server::Inbox, span: Span) {
+    let (mut program, target) = seed.wake();
+    requests.attend(&mut Site::new(&mut program, target, span));
+}
+
+struct ServeOptions {
+    server: server::Options,
+    address: IpAddr,
+    /// How many copies of the program answer. Zero is the program itself, one at a time.
+    workers: i64,
+}
+
+/// The last argument of `web.serve`.
+fn server_options(given: Option<&Value>) -> Result<ServeOptions, String> {
+    let mut out = ServeOptions {
+        server: server::Options::default(),
+        address: Ipv4Addr::LOCALHOST.into(),
+        workers: 0,
+    };
     let options = match given {
         None => return Ok(out),
         Some(Value::Map(options)) => options.borrow(),
@@ -94,7 +127,16 @@ fn server_options(given: Option<&Value>) -> Result<server::Options, String> {
             return Err("Las opciones de web.serve() deben ser un mapa, por ejemplo { cors: \"*\" }".into())
         }
     };
-    out.cors.origins = match options.get("cors") {
+    const KNOWN: [&str; 7] =
+        ["cors", "proxy", "solo_local", "obreros", "max_mb", "direccion", "cabeceras"];
+    if let Some((unknown, _)) = options.iter().find(|(k, _)| !KNOWN.contains(&k.as_str())) {
+        return Err(format!(
+            "web.serve() no tiene la opción '{}'. Tiene: {}",
+            unknown,
+            KNOWN.join(", ")
+        ));
+    }
+    out.server.cors.origins = match options.get("cors") {
         None => Vec::new(),
         Some(Value::List(l)) => l.borrow().iter().map(|v| v.to_string()).collect(),
         Some(v) => vec![v.to_string()],
@@ -104,8 +146,31 @@ fn server_options(given: Option<&Value>) -> Result<server::Options, String> {
         Some(Value::Bool(b)) => Ok(*b),
         Some(_) => Err(format!("La opción '{}' de web.serve() es verdadero o falso", name)),
     };
-    out.behind_proxy = flag("proxy")?;
-    out.local_only = flag("solo_local")?;
+    out.server.headers = match options.get("cabeceras") {
+        None => Vec::new(),
+        Some(Value::Map(m)) => {
+            m.borrow().iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        }
+        Some(_) => {
+            return Err("La opción 'cabeceras' de web.serve() es un mapa: { \"X-Frame-Options\": \"DENY\" }".into())
+        }
+    };
+    out.server.behind_proxy = flag("proxy")?;
+    out.server.local_only = flag("solo_local")?;
+    let number = |name: &str, most: i64| match options.get(name) {
+        None => Ok(None),
+        Some(Value::Int(n)) if (1..=most).contains(n) => Ok(Some(*n)),
+        Some(_) => Err(format!("La opción '{}' de web.serve() va de 1 a {}", name, most)),
+    };
+    out.workers = number("obreros", 64)?.unwrap_or(0);
+    if let Some(mb) = number("max_mb", 1024)? {
+        out.server.max_body = mb as usize * 1024 * 1024;
+    }
+    if let Some(address) = options.get("direccion") {
+        out.address = address.to_string().parse().map_err(|_| {
+            format!("La opción 'direccion' de web.serve() debe ser como \"0.0.0.0\", no \"{}\"", address)
+        })?;
+    }
     Ok(out)
 }
 
@@ -119,7 +184,16 @@ struct Site<'p> {
     span: Span,
 }
 
-impl Site<'_> {
+impl<'p> Site<'p> {
+    fn new(program: &'p mut Interpreter, target: Value, span: Span) -> Self {
+        Self {
+            program,
+            target,
+            sockets: HashMap::new(),
+            span,
+        }
+    }
+
     fn failure(&self, error: &umbrix_ast::Diagnostic) -> Response {
         eprint!("{}", self.program.format_error(error));
         // The message may say names of files or pieces of a query.
@@ -157,8 +231,15 @@ impl server::Handler for Site<'_> {
             );
         };
         let mut value = request_value(&req, path, query, params);
-        let body = String::from_utf8_lossy(&req.body).into_owned();
-        value.insert("body", Value::text(body));
+        let sent = match Sent::read(&req) {
+            Ok(sent) => sent,
+            Err(refusal) => return refusal,
+        };
+        value.insert("body", Value::text(sent.body));
+        value.insert("form", Value::map(sent.form));
+        value.insert("files", Value::list(sent.files));
+        // Until the program has answered.
+        let _folder = sent.folder;
         let args = vec![Value::map(value)];
         match self.program.invoke_value(&handler, args, self.span) {
             Ok(Value::Map(m)) if stdlib::is_web_response(&m.borrow()) => {
@@ -224,7 +305,61 @@ impl server::Handler for Site<'_> {
     }
 }
 
-/// What the program sees of a request, except its body.
+/// What a request brings, read according to how it was sent.
+#[derive(Default)]
+struct Sent {
+    body: String,
+    /// What was written in a form.
+    form: ValueMap,
+    files: Vec<Value>,
+    folder: Option<Folder>,
+}
+
+impl Sent {
+    fn read(req: &Request) -> Result<Self, Response> {
+        let mut out = Self::default();
+        let Some(parts) = multipart::parts(req) else {
+            out.body = String::from_utf8_lossy(&req.body).into_owned();
+            let kind = req.header("content-type").unwrap_or_default();
+            if kind.to_ascii_lowercase().starts_with("application/x-www-form-urlencoded") {
+                out.form = parse_form(&out.body);
+            }
+            return Ok(out);
+        };
+        let parts =
+            parts.map_err(|e| Response::text(400, format!("400 El formulario {}", e)))?;
+        let unsaved = |e: io::Error| {
+            eprintln!("No se pudo guardar un archivo recibido: {}", e);
+            Response::text(500, "500 No se pudo guardar el archivo")
+        };
+        for part in parts {
+            let Some(name) = &part.file else {
+                let text = String::from_utf8_lossy(part.data).into_owned();
+                out.form.insert(part.field, Value::text(text));
+                continue;
+            };
+            // An empty field for files also comes, without a name.
+            if name.is_empty() && part.data.is_empty() {
+                continue;
+            }
+            let folder = match &mut out.folder {
+                Some(folder) => folder,
+                empty => empty.insert(Folder::new().map_err(unsaved)?),
+            };
+            let path = folder.save(out.files.len(), &part).map_err(unsaved)?;
+            out.files.push(Value::map(ValueMap::from([
+                ("field", Value::text(part.field.clone())),
+                ("name", Value::text(name.clone())),
+                ("type", Value::text(part.kind.clone())),
+                ("size", Value::Int(part.data.len() as i64)),
+                ("path", Value::text(path.to_string_lossy().into_owned())),
+            ])));
+        }
+        Ok(out)
+    }
+}
+
+/// What the program sees of a request, except what it brings.
 fn request_value(req: &Request, path: String, query: ValueMap, params: ValueMap) -> ValueMap {
     let mut headers = ValueMap::new();
     for (name, value) in &req.headers {
@@ -362,7 +497,7 @@ fn build_response(m: &ValueMap) -> Response {
         .map(|v| v.to_string())
         .unwrap_or_else(|| "text/plain; charset=utf-8".to_string());
     let body = match m.get("file") {
-        Some(path) => fs::read(path.to_string()).unwrap_or_else(|_| {
+        Some(path) => read_streamed(&path.to_string()).unwrap_or_else(|| {
             status = 404;
             content_type = "text/plain; charset=utf-8".to_string();
             b"404 Archivo no disponible".to_vec()
@@ -398,6 +533,15 @@ fn build_response(m: &ValueMap) -> Response {
         headers,
         body,
     }
+}
+
+/// The file of a `web.file`. The program could have changed which one after making it.
+fn read_streamed(path: &str) -> Option<Vec<u8>> {
+    let _turn = permissions::files_turn();
+    if !permissions::may_read(Path::new(path)) {
+        return None;
+    }
+    fs::read(path).ok()
 }
 
 fn parse_path_and_query(raw: &str) -> (String, ValueMap) {

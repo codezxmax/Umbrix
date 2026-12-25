@@ -3,13 +3,13 @@
 use crate::ir::*;
 use crate::link::declared;
 use crate::modules;
-use crate::native::Hot;
+use crate::native::{Hot, Native};
 use crate::text::Text;
 use crate::value::{
     compare_int_float, CellRef, Closure, ShapeDef, ShapeInstance, Value, VariantValue,
 };
 use crate::value_map::ValueMap;
-use crate::{builtins, collections, resolve, Interpreter};
+use crate::{builtins, collections, permissions, resolve, tensor, Interpreter};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -487,6 +487,18 @@ impl Interpreter {
                 }
             }
         }
+        // `x.suma()` is `tensor.suma(x)`.
+        if let Value::Tensor(_) = &this {
+            let Some(native) = Native::of_tensors(name) else {
+                return self.field(&this, name, span);
+            };
+            self.stack.push(this);
+            if let Err(e) = self.push_args(args) {
+                self.stack.pop();
+                return Err(e);
+            }
+            return self.call_native(native, args.len() + 1, span);
+        }
         let f = self.field(&this, name, span)?;
         self.push_args(args)?;
         self.invoke(&f, args.len(), span)
@@ -782,6 +794,10 @@ impl Interpreter {
                         .map(Value::Int)
                         .zip(s.chars().map(Value::text))
                         .collect(),
+                    Value::Tensor(t) if t.axes() > 0 => (0..t.shape()[0])
+                        .map(|i| Ok((Value::Int(i as i64), tensor::at(t, i)?)))
+                        .collect::<Result<_, String>>()
+                        .map_err(|e| fail(e, iterable.span))?,
                     Value::Map(_) | Value::Shape(_) => collections::keys_and_values(&source)
                         .map_err(|e| fail(e, iterable.span))?
                         .into_iter()
@@ -851,6 +867,15 @@ impl Interpreter {
                 while let crate::channel::Received::Value(v) = c.receive(None) {
                     self.renew(&body.fresh);
                     self.set(var, v.value(), false);
+                    after_turn!(self.steps(&body.steps)?);
+                }
+                return Ok(Flow::Next);
+            }
+            Value::Tensor(t) if t.axes() > 0 => {
+                for i in 0..t.shape()[0] {
+                    let item = tensor::at(t, i).map_err(|e| fail(e, iterable.span))?;
+                    self.renew(&body.fresh);
+                    self.set(var, item, false);
                     after_turn!(self.steps(&body.steps)?);
                 }
                 return Ok(Flow::Next);
@@ -1334,6 +1359,10 @@ impl Interpreter {
                     .map(Value::Int)
                     .ok_or_else(|| too_big(format!("-({})", v), node.span)),
                 Value::Float(v) => Ok(Value::Float(-v)),
+                Value::Tensor(t) => {
+                    let minus = Value::Int(-1);
+                    self.binary(BinaryOp::Mul, Value::Tensor(t), minus, node.span)
+                }
                 Value::Shape(s) if s.def.method_named(["negar", "negate"]).is_some() => {
                     let method = s.def.method_named(["negar", "negate"]).cloned();
                     let method = method.expect("just checked");
@@ -1510,6 +1539,18 @@ impl Interpreter {
                     format!("La opción '{}' no lleva el dato '{}'", v.info.name, name),
                     span,
                 )
+            }),
+            Value::Tensor(_) => Err(match Native::of_tensors(name) {
+                Some(_) => fail_with(
+                    format!("'{}' es una función de los tensores, no un campo", name),
+                    &format!("Llámala con paréntesis: x.{}()", name),
+                    span,
+                ),
+                None => fail_with(
+                    format!("Los tensores no tienen la función '{}'", name),
+                    "Mira las que hay con: claves(tensor)",
+                    span,
+                ),
             }),
             Value::Void => Err(fail_with(
                 format!("No se puede leer el campo '{}' de 'nulo'", name),
@@ -1712,6 +1753,13 @@ impl Interpreter {
                 // Comparing with NaN is always false; other values cannot be compared.
                 let is_number = |v: &Value| matches!(v, Value::Int(_) | Value::Float(_));
                 if order.is_none() && !(is_number(&a) && is_number(&b)) {
+                    if matches!(a, Value::Tensor(_)) || matches!(b, Value::Tensor(_)) {
+                        return Err(fail_with(
+                            "Un tensor tiene muchos números y no se puede comparar entero",
+                            "Para comparar número por número usa tensor.mayor(a, b) o tensor.menor(a, b)",
+                            span,
+                        ));
+                    }
                     return Err(fail(
                         format!(
                             "No se pueden comparar '{}' y '{}'",
@@ -1758,6 +1806,15 @@ impl Interpreter {
                 _ => x % y,
             }));
         }
+        let is_grid = |v: &Value| matches!(v, Value::Tensor(_));
+        if (is_grid(&a) && (is_grid(&b) || number(&b).is_some()))
+            || (is_grid(&b) && number(&a).is_some())
+        {
+            if let Some(result) = tensor::operate(op, a, b) {
+                return result.map_err(|e| fail(e, span));
+            }
+            unreachable!("the other operators were handled before");
+        }
         let (names, verb) = match op {
             BinaryOp::Add => (["mas", "plus"], "sumar"),
             BinaryOp::Sub => (["menos", "minus"], "restar"),
@@ -1785,6 +1842,9 @@ impl Interpreter {
             b.type_name()
         );
         Err(match (&a, &b, op) {
+            (Value::Tensor(_), Value::List(_), _) | (Value::List(_), Value::Tensor(_), _) => {
+                fail_with(message, "Convierte antes la lista: tensor.crear(lista)", span)
+            }
             (Value::Text(_), _, BinaryOp::Add) | (_, Value::Text(_), BinaryOp::Add) => fail_with(
                 message,
                 "Para unir textos y otros valores usa la interpolación: \"Total: {total}\"",
@@ -1846,6 +1906,16 @@ impl Interpreter {
         if let Some(v) = quick {
             self.stack.truncate(at);
             return Ok(v);
+        }
+        if native.hot() == Hot::Tensor {
+            // The same look at the permissions that `call_builtin` does.
+            let args = &self.stack[at..];
+            let result = match permissions::check(native.full_name(), args, span) {
+                Ok(_turn) => tensor::call(native.name(), args).map_err(|e| fail(e, span)),
+                Err(refusal) => Err(Box::new(refusal)),
+            };
+            self.stack.truncate(at);
+            return result;
         }
         let args: Vec<Value> = self.stack.drain(at..).collect();
         self.call_builtin(native.full_name(), args, span)
@@ -2051,6 +2121,7 @@ fn add_in_place(old: &mut Value, more: &Value) -> bool {
         },
         (Value::Float(a), Value::Float(b)) => *a += b,
         (Value::Text(a), Value::Text(b)) => a.push_str(b),
+        (Value::Tensor(a), Value::Tensor(b)) => return tensor::add_in_place(a, b),
         _ => return false,
     }
     true
@@ -2130,6 +2201,14 @@ fn get_index(this: &Value, index: &Value, index_span: Span, span: Span) -> Res<V
                 .map(Value::Text)
                 .ok_or_else(|| out_of_range(i, s.char_count(), span))
         }
+        Value::Tensor(t) if t.axes() > 0 => {
+            let i = int_index(index, index_span)?;
+            let size = t.shape()[0];
+            match usize::try_from(i).ok().filter(|i| *i < size) {
+                Some(i) => tensor::at(t, i).map_err(|e| fail(e, span)),
+                None => Err(out_of_range(i, size, span)),
+            }
+        }
         other => Err(fail(
             format!("No se puede indexar '{}'", other.type_name()),
             span,
@@ -2163,6 +2242,11 @@ fn set_index(this: &Value, index: &Value, v: Value, index_span: Span, span: Span
             s.fields.borrow_mut().insert(key, v);
             Ok(())
         }
+        Value::Tensor(_) => Err(fail_with(
+            "Los números de un tensor no se pueden cambiar uno por uno",
+            "Haz otro tensor con una operación, o usa una lista y conviértela al final con tensor.crear(lista)",
+            span,
+        )),
         other => Err(fail(
             format!("No se puede asignar por índice a '{}'", other.type_name()),
             span,

@@ -1,0 +1,1455 @@
+###
+  std/aprender.urx — Modelos que aprenden de ejemplos: clasificar, predecir números, agrupar
+
+    usar "std/aprender"
+
+    fijo filas = datos_csv("casas.csv")
+    fijo { x, y } = datos_separar(filas, "precio")
+    fijo d = datos_dividir(x, y, prueba: 0.25, semilla: 1)
+
+    fijo modelo = modelo_tuberia([datos_preparador(), modelo_ridge(1.0)])
+    modelo.entrenar(d.x, d.y)
+    decir modelo.puntaje(d.x_prueba, d.y_prueba)
+    decir medir_reporte_numeros(d.y_prueba, modelo.predecir(d.x_prueba))
+    modelo_guardar(modelo, "casas.safetensors")
+    decir modelo_cargar("casas.safetensors").predecir(x)[0]
+
+  Todos los modelos se usan igual:
+    .entrenar(x, y)    aprende. x tiene una fila por ejemplo; y, una respuesta por fila
+    .predecir(x)       una lista con una respuesta por fila
+    .puntaje(x, y)     qué tan bien le va: de 0 a 1 al elegir clases, R² al predecir números
+
+  Para elegir clases (las respuestas pueden ser textos o enteros):
+    modelo_logistico  modelo_vecinos  modelo_bayes  modelo_arbol  modelo_bosque  modelo_refuerzo
+  Para predecir números:
+    modelo_lineal  modelo_ridge, y con tarea: "numeros" también vecinos, arbol, bosque y refuerzo
+  Sin respuestas, solo con x:
+    modelo_grupos  modelo_densidad  modelo_componentes
+###
+
+# ---------- Lo común ----------
+
+# Lo que debe tener un modelo para usarlo con lo demás de este módulo.
+contrato Modelo {
+    accion entrenar(self, x: any, y: any)
+    accion predecir(self, x: any) -> [any]
+    accion puntaje(self, x: any, y: any) -> float
+}
+
+# Una fila por ejemplo y una columna por dato.
+accion _tabla(x: any) -> tensor {
+    si type_of(x) == "list" && len(x) > 0 && type_of(x[0]) == "map" => fallar("Los datos son mapas: conviértelos en números con datos_preparador()")
+    si type_of(x) != "tensor" && type_of(x) != "list" => fallar("x debe ser una lista de filas o un tensor, no '{type_of(x)}'")
+    fijo t = tensor.crear(x, "f64")
+    si len(t.forma()) != 2 => fallar("x debe tener una fila por ejemplo. Si hay un solo dato por ejemplo escribe [[1], [2], [3]]")
+    si len(t) == 0 || t.forma()[1] == 0 => fallar("No hay datos con que trabajar")
+    si !(tensor.suma(t * 0) == 0.0) => fallar("Los datos tienen números que faltan (NaN) o infinitos: complétalos antes con datos_preparador()")
+    dar t
+}
+
+accion _tabla_de(x: any, columnas: int) -> tensor {
+    si columnas == 0 => fallar("Este modelo todavía no ha aprendido: llama antes a .entrenar(x, y)")
+    fijo t = _tabla(x)
+    si t.forma()[1] != columnas => fallar("El modelo aprendió con {columnas} columnas y ahora recibe {t.forma()[1]}")
+    dar t
+}
+
+accion _numeros_de(y: any, filas: int) -> tensor {
+    fijo t = tensor.crear(y, "f64")
+    si len(t.forma()) != 1 => fallar("Las respuestas son una lista con un número por ejemplo")
+    si len(t) != filas => fallar("Hay {filas} ejemplos y {len(t)} respuestas: debe haber una por ejemplo")
+    si !(tensor.suma(t * 0) == 0.0) => fallar("Hay respuestas que faltan (NaN) o infinitas")
+    dar t
+}
+
+accion _lista(y: any) -> [any] => si type_of(y) == "tensor" { _enteros_si_puede(y) } sino { y }
+
+accion _enteros_si_puede(t: tensor) -> [any] => si t.redondear() == t { t.enteros() } sino { t.lista() }
+
+# Las clases distintas, ordenadas, y el número de la de cada ejemplo.
+accion _leer_clases(y: any, filas: int) -> map {
+    fijo lista = _lista(y)
+    si len(lista) != filas => fallar("Hay {filas} ejemplos y {len(lista)} respuestas: debe haber una por ejemplo")
+    bucle v en lista {
+        fijo tipo = type_of(v)
+        si tipo == "float" && float(math.floor(v)) != v => fallar("Las respuestas son números con decimales ({v}): para predecir cantidades usa un modelo lineal o la opción tarea: \"numeros\"")
+        si tipo == "void" => fallar("Hay ejemplos sin respuesta (nulo)")
+        si !contains(["text", "int", "float", "bool"], tipo) => fallar("Una clase puede ser un texto, un entero o un bool, no '{tipo}'")
+    }
+    fijo clases = _distintas(lista)
+    si len(clases) < 2 => fallar("Todas las respuestas son iguales: hacen falta al menos dos clases")
+    dar { clases: clases, indices: _indices_de(clases, lista) }
+}
+
+accion _indices_de(clases: [any], lista: [any]) -> tensor {
+    fijo lugar = {}
+    bucle i, c en clases { lugar[text(c)] = i }
+    dar tensor.crear(map(lista, \v => lugar[text(v)] ?? -1))
+}
+
+accion _elegidas(clases: [any], indices: tensor) -> [any] => map(indices.enteros(), \i => clases[i])
+
+accion _tarea(tarea: text) -> text {
+    si !contains(["clases", "numeros"], tarea) => fallar("La tarea es \"clases\" o \"numeros\", no '{tarea}'")
+    dar tarea
+}
+
+accion _entero(nombre: text, n: any, minimo: int) -> int {
+    si type_of(n) != "int" || n < minimo => fallar("'{nombre}' debe ser un entero desde {minimo}, no {n}")
+    dar n
+}
+
+accion _positivo(nombre: text, n: any, admite_cero: bool = falso) -> float {
+    fijo valor = float(n)
+    si !(valor > 0.0 || (admite_cero && valor == 0.0)) => fallar("'{nombre}' debe ser un número mayor que 0, no {n}")
+    dar valor
+}
+
+accion _puntaje_clases(modelo: any, x: any, y: any) -> float => medir_acierto(y, modelo.predecir(x))
+
+# La distancia al cuadrado de cada fila de a con cada fila de b.
+accion _distancias(a: tensor, b: tensor) -> tensor {
+    fijo de_a = tensor.suma(a * a, 1, verdadero)
+    fijo de_b = tensor.suma(b * b, 1)
+    fijo d = de_a + de_b - a.producto(b, falso, verdadero) * 2
+    dar d * d.mayor(0)
+}
+
+# ---------- Lineales ----------
+
+# Un número como suma de cada dato por su peso, más un inicio.
+estructura ModeloLineal: Modelo {
+    alfa: float = 0.0
+    pesos: any = nulo
+    inicio: float = 0.0
+    columnas: int = 0
+
+    accion entrenar(self, x: any, y: any) -> ModeloLineal {
+        fijo t = _tabla(x)
+        fijo r = _numeros_de(y, len(t))
+        fijo medias = t.media(0)
+        fijo media_y = r.media()
+        fijo { u, s, v } = tensor.svd(t - medias)
+        # Lo que es puro redondeo se ignora: así dos columnas iguales no dan pesos enormes.
+        fijo limite = s.max() * float(math.max(len(t), t.forma()[1])) * 2.220446049250313e-16
+        fijo sirve = s.mayor(limite)
+        fijo factores = tensor.elegir(sirve, s, 0) / tensor.elegir(sirve, s * s + self.alfa, 1)
+        self.pesos = v.producto(tensor.transponer(u).producto(r - media_y) * factores)
+        self.inicio = media_y - tensor.suma(self.pesos * medias)
+        self.columnas = t.forma()[1]
+        dar self
+    }
+    accion predecir(self, x: any) -> [any] => tensor.lista(_tabla_de(x, self.columnas).producto(self.pesos) + self.inicio)
+    accion puntaje(self, x: any, y: any) -> float => medir_r2(y, self.predecir(x))
+}
+
+accion modelo_lineal() -> ModeloLineal => ModeloLineal {}
+
+# Como el lineal, pero prefiere pesos chicos: se equivoca menos con datos nuevos cuando hay
+# muchas columnas o se parecen entre sí. Escala antes los datos.
+accion modelo_ridge(alfa: any = 1.0) -> ModeloLineal => ModeloLineal { alfa: _positivo("alfa", alfa, verdadero) }
+
+# La probabilidad de cada clase a partir de una suma de pesos.
+estructura ModeloLogistico: Modelo {
+    # Cuánto confía en los datos frente a tener pesos chicos.
+    fuerza: float = 1.0
+    clases: [any] = []
+    pesos: any = nulo
+    inicios: any = nulo
+    columnas: int = 0
+
+    accion entrenar(self, x: any, y: any) -> ModeloLogistico {
+        fijo t = _tabla(x)
+        fijo n = len(t)
+        fijo d = t.forma()[1]
+        fijo leidas = _leer_clases(y, n)
+        fijo k = len(leidas.clases)
+        fijo filas = si k == 2 { 1 } sino { k }
+        fijo correctas = si k == 2 { leidas.indices.reformar([-1, 1]) } sino { tensor.uno_de(leidas.indices, k) }
+        fijo peso = 1.0 / (self.fuerza * float(n))
+        accion costo(p: tensor) -> [any] {
+            fijo w = p.cortar(0, 0, filas * d).reformar([filas, d])
+            fijo z = t.producto(w, falso, verdadero) + p.cortar(0, filas * d)
+            dato perdida = 0.0
+            dato sobra = nulo
+            si k == 2 {
+                perdida = tensor.media(z.relu() - z * correctas + tensor.log(tensor.exp(-z.abs()) + 1))
+                sobra = z.sigmoide() - correctas
+            } sino {
+                perdida = -tensor.suma(z.log_softmax() * correctas) / float(n)
+                sobra = z.softmax() - correctas
+            }
+            fijo gw = sobra.producto(t, verdadero) / n + w * peso
+            fijo valor = perdida + 0.5 * peso * tensor.suma(w * w)
+            dar [valor, tensor.unir([gw.reformar([-1]), tensor.suma(sobra, 0) / n])]
+        }
+        fijo p = _minimizar(costo, tensor.ceros([filas * d + filas]))
+        self.pesos = p.cortar(0, 0, filas * d).reformar([filas, d])
+        self.inicios = p.cortar(0, filas * d)
+        self.clases = leidas.clases
+        self.columnas = d
+        dar self
+    }
+    # Una columna por clase, en el orden de .clases
+    accion probabilidades(self, x: any) -> tensor {
+        fijo z = _tabla_de(x, self.columnas).producto(self.pesos, falso, verdadero) + self.inicios
+        si len(self.clases) > 2 => dar z.softmax()
+        dar tensor.unir([tensor.sigmoide(-z), z.sigmoide()], 1)
+    }
+    accion predecir(self, x: any) -> [any] => _elegidas(self.clases, self.probabilidades(x).posicion_max(1))
+    accion puntaje(self, x: any, y: any) -> float => _puntaje_clases(self, x, y)
+}
+
+accion modelo_logistico(fuerza: any = 1.0) -> ModeloLogistico => ModeloLogistico { fuerza: _positivo("fuerza", fuerza) }
+
+# Busca dónde una función es más baja (L-BFGS). 'costo' da el valor y su gradiente.
+accion _minimizar(costo: accion, inicio: tensor, vueltas: int = 500, tolerancia: float = 0.0000001) -> tensor {
+    dato p = inicio
+    dato [valor, g] = costo(p)
+    dato pasos: [any] = []
+    bucle vueltas {
+        si tensor.max(g.abs()) <= tolerancia { parar }
+        # La dirección que habría tomado conociendo la curvatura, estimada de los pasos previos.
+        dato q = g
+        fijo alfas = []
+        bucle i en (len(pasos) - 1)..=0 paso -1 {
+            fijo a = pasos[i].rho * tensor.suma(pasos[i].s * q)
+            q = q - pasos[i].y * a
+            push(alfas, a)
+        }
+        si len(pasos) > 0 {
+            fijo u = pasos[len(pasos) - 1]
+            q = q / (u.rho * tensor.suma(u.y * u.y))
+        }
+        bucle i, u en pasos {
+            fijo b = u.rho * tensor.suma(u.y * q)
+            q = q + u.s * (alfas[len(pasos) - 1 - i] - b)
+        }
+        fijo pendiente = -tensor.suma(g * q)
+        si !(pendiente < 0.0) { parar }
+        dato largo = si len(pasos) == 0 { float(math.min(1.0, 1.0 / tensor.suma(g.abs()))) } sino { 1.0 }
+        dato nuevo = nulo
+        bucle 40 {
+            fijo candidato = p - q * largo
+            fijo [v, h] = costo(candidato)
+            si v <= valor + 0.0001 * largo * pendiente {
+                nuevo = { p: candidato, valor: v, g: h }
+                parar
+            }
+            largo = largo * 0.5
+        }
+        si nuevo == nulo { parar }
+        fijo s = nuevo.p - p
+        fijo y = nuevo.g - g
+        fijo sy = tensor.suma(s * y)
+        si sy > 1e-300 { push(pasos, { s: s, y: y, rho: 1.0 / sy }) }
+        si len(pasos) > 10 { pasos = cortar(pasos, 1) }
+        p = nuevo.p
+        valor = nuevo.valor
+        g = nuevo.g
+    }
+    dar p
+}
+
+# ---------- Vecinos ----------
+
+# Responde lo mismo que los ejemplos más parecidos.
+estructura ModeloVecinos: Modelo {
+    vecinos: int
+    tarea: text
+    # Verdadero si los más cercanos cuentan más.
+    por_distancia: bool
+    clases: [any] = []
+    ejemplos: any = nulo
+    respuestas: any = nulo
+    columnas: int = 0
+
+    accion entrenar(self, x: any, y: any) -> ModeloVecinos {
+        fijo t = _tabla(x)
+        si self.vecinos > len(t) => fallar("Se piden {self.vecinos} vecinos y solo hay {len(t)} ejemplos")
+        si self.tarea == "clases" {
+            fijo leidas = _leer_clases(y, len(t))
+            self.clases = leidas.clases
+            self.respuestas = tensor.uno_de(leidas.indices, len(leidas.clases))
+        } sino {
+            self.respuestas = tensor.reformar(_numeros_de(y, len(t)), [-1, 1])
+        }
+        self.ejemplos = t
+        self.columnas = t.forma()[1]
+        dar self
+    }
+    # Lo que votan los vecinos de cada fila.
+    accion _votos(self, x: any) -> tensor {
+        fijo t = _tabla_de(x, self.columnas)
+        fijo partes = []
+        bucle desde en 0..len(t) paso 256 {
+            fijo d = _distancias(t.cortar(0, desde, desde + 256), self.ejemplos)
+            fijo cerca = tensor.orden(d).cortar(1, 0, self.vecinos)
+            fijo suyas = self.respuestas.tomar(cerca)
+            si self.por_distancia {
+                # Un ejemplo idéntico decide solo.
+                fijo largo = tensor.raiz(d.juntar(cerca))
+                fijo iguales = largo.igual(0)
+                fijo hay = iguales.max(1, verdadero)
+                fijo pesos = tensor.elegir(hay, iguales, 1 / tensor.elegir(iguales, 1, largo))
+                fijo juntos = tensor.suma(suyas * pesos.reformar([len(largo), self.vecinos, 1]), 1)
+                push(partes, juntos / pesos.suma(1, verdadero))
+            } sino {
+                push(partes, suyas.media(1))
+            }
+        }
+        dar tensor.unir(partes)
+    }
+    accion probabilidades(self, x: any) -> tensor => self._votos(x)
+    accion predecir(self, x: any) -> [any] {
+        fijo votos = self._votos(x)
+        si self.tarea == "numeros" => dar tensor.lista(votos.reformar([-1]))
+        dar _elegidas(self.clases, votos.posicion_max(1))
+    }
+    accion puntaje(self, x: any, y: any) -> float => _puntaje_segun(self, x, y)
+}
+
+accion _puntaje_segun(modelo: any, x: any, y: any) -> float =>
+    si modelo.tarea == "numeros" { medir_r2(y, modelo.predecir(x)) } sino { _puntaje_clases(modelo, x, y) }
+
+# Escala antes los datos: si una columna tiene números mucho más grandes, decide ella sola.
+accion modelo_vecinos(vecinos: int = 5, tarea: text = "clases", por_distancia: bool = falso) -> ModeloVecinos =>
+    ModeloVecinos { vecinos: _entero("vecinos", vecinos, 1), tarea: _tarea(tarea), por_distancia: por_distancia }
+
+# ---------- Bayes ----------
+
+# Mira cada columna por separado y junta lo que dicen. Muy rápido y bueno para empezar.
+estructura ModeloBayes: Modelo {
+    datos: text
+    clases: [any] = []
+    # Logaritmo de lo común que es cada clase.
+    comunes: any = nulo
+    medias: any = nulo
+    varianzas: any = nulo
+    columnas: int = 0
+
+    accion entrenar(self, x: any, y: any) -> ModeloBayes {
+        fijo t = _tabla(x)
+        fijo leidas = _leer_clases(y, len(t))
+        fijo de_clase = tensor.uno_de(leidas.indices, len(leidas.clases))
+        fijo cuantos = de_clase.suma(0)
+        fijo sumas = de_clase.producto(t, verdadero)
+        si self.datos == "conteos" {
+            si t.min() < 0.0 => fallar("Con datos: \"conteos\" los números no pueden ser negativos")
+            # Un caso de regalo para cada columna: lo que nunca se vio no es imposible.
+            fijo veces = sumas + 1
+            self.medias = tensor.log(veces / veces.suma(1, verdadero))
+        } sino {
+            fijo por_clase = cuantos.reformar([-1, 1])
+            fijo medias = sumas / por_clase
+            fijo sobra = t - medias.tomar(leidas.indices)
+            # Un mínimo para las columnas que no cambian dentro de una clase.
+            fijo minimo = tensor.max(t.varianza(0)) * 0.000000001
+            self.varianzas = de_clase.producto(sobra * sobra, verdadero) / por_clase + minimo
+            si self.varianzas.min() <= 0.0 => fallar("Todas las columnas tienen siempre el mismo número: no hay de qué aprender")
+            self.medias = medias
+        }
+        self.comunes = tensor.log(cuantos / len(t))
+        self.clases = leidas.clases
+        self.columnas = t.forma()[1]
+        dar self
+    }
+    accion probabilidades(self, x: any) -> tensor {
+        fijo t = _tabla_de(x, self.columnas)
+        si self.datos == "conteos" => dar tensor.softmax(t.producto(self.medias, falso, verdadero) + self.comunes)
+        fijo dobles = 1 / (self.varianzas * 2)
+        fijo cuadrados = tensor.producto(t * t, dobles, falso, verdadero)
+        fijo cruces = t.producto(self.medias * dobles * 2, falso, verdadero)
+        fijo fijos = tensor.suma(self.medias * self.medias * dobles + tensor.log(self.varianzas * (2.0 * math.pi)) / 2, 1)
+        dar tensor.softmax(cruces - cuadrados - fijos + self.comunes)
+    }
+    accion predecir(self, x: any) -> [any] => _elegidas(self.clases, self.probabilidades(x).posicion_max(1))
+    accion puntaje(self, x: any, y: any) -> float => _puntaje_clases(self, x, y)
+}
+
+# datos: "normal" para medidas, o "conteos" para veces que aparece algo, como palabras.
+accion modelo_bayes(datos: text = "normal") -> ModeloBayes {
+    si !contains(["normal", "conteos"], datos) => fallar("Los datos son \"normal\" o \"conteos\", no '{datos}'")
+    dar ModeloBayes { datos: datos }
+}
+
+# ---------- Árboles ----------
+
+# Hace crecer un árbol. 'y' tiene una columna por número a predecir (una por clase, con unos
+# y ceros). En cada nodo prueba todos los cortes de todas las columnas a la vez y elige el que
+# deja grupos más parejos.
+accion _crecer_arbol(x: tensor, y: tensor, o: map) -> map {
+    fijo d = x.forma()[1]
+    fijo columnas: [any] = [0]
+    fijo cortes: [any] = [0.0]
+    fijo izquierda: [any] = [0]
+    fijo derecha: [any] = [0]
+    fijo valores_nodo: [any] = [nulo]
+    fijo hojas: [any] = []
+    dato importancia = tensor.ceros([d])
+    fijo pendientes: [any] = [{ nodo: 0, filas: tensor.rango(0, len(x)), nivel: 0 }]
+    dato semilla = o.semilla
+    bucle mientras len(pendientes) > 0 {
+        fijo { nodo, filas, nivel } = pop(pendientes)
+        fijo n = len(filas)
+        fijo suyas = y.tomar(filas)
+        fijo suma = suyas.suma(0)
+        valores_nodo[nodo] = suma / n
+        fijo base = tensor.suma(suma * suma) / float(n)
+        # Lo distintos que son entre sí; con unos y ceros es el índice de Gini.
+        fijo mezcla = tensor.suma(suyas * suyas) - base
+        dato corte = nulo
+        si nivel < o.profundidad && n >= o.minimo_dividir && n >= 2 * o.minimo_hoja && mezcla > 0.0000000001 * float(n) {
+            semilla += 1
+            corte = _mejor_corte(x.tomar(filas), suyas, suma, o, semilla)
+        }
+        si corte == nulo {
+            push(hojas, { nodo: nodo, filas: filas })
+        } sino {
+            fijo nuevo = len(columnas)
+            columnas[nodo] = corte.columna
+            cortes[nodo] = corte.valor
+            izquierda[nodo] = nuevo
+            derecha[nodo] = nuevo + 1
+            bucle lado, propias en [corte.izquierda, corte.derecha] {
+                push(columnas, 0)
+                push(cortes, 0.0)
+                push(izquierda, nuevo + lado)
+                push(derecha, nuevo + lado)
+                push(valores_nodo, nulo)
+                push(pendientes, { nodo: nuevo + lado, filas: filas.tomar(propias), nivel: nivel + 1 })
+            }
+            importancia = importancia + tensor.uno_de(corte.columna, d) * (corte.logro - base)
+        }
+    }
+    fijo arbol = {
+        columnas: tensor.crear(columnas),
+        cortes: tensor.crear(cortes),
+        izquierda: tensor.crear(izquierda),
+        derecha: tensor.crear(derecha),
+        valores: tensor.apilar(valores_nodo),
+        importancia: importancia
+    }
+    dar { arbol: arbol, hojas: hojas }
+}
+
+accion _mejor_corte(x: tensor, y: tensor, suma: tensor, o: map, semilla: int) -> map? {
+    fijo d = x.forma()[1]
+    si o.columnas >= d => dar _mejor_corte_en(x, y, suma, o, nulo)
+    # Solo mira algunas columnas, sorteadas; si ninguna sirve sigue con las demás.
+    fijo sorteo = tensor.permutacion(d, semilla)
+    bucle desde en 0..d paso o.columnas {
+        fijo elegidas = sorteo.cortar(0, desde, desde + o.columnas)
+        fijo corte = _mejor_corte_en(x.tomar(elegidas, 1), y, suma, o, elegidas)
+        si corte != nulo => dar corte
+    }
+    dar nulo
+}
+
+accion _mejor_corte_en(x: tensor, y: tensor, suma: tensor, o: map, elegidas: any) -> map? {
+    fijo [n, m] = x.forma()
+    fijo orden = x.orden(0)
+    fijo v = x.juntar(orden, 0)
+    # Cortar después de la fila i deja i + 1 ejemplos a la izquierda.
+    fijo primero = o.minimo_hoja - 1
+    fijo final = n - o.minimo_hoja
+    fijo a_la_izquierda = y.tomar(orden).acumulada(0).cortar(0, primero, final)
+    fijo a_la_derecha = suma - a_la_izquierda
+    fijo cuantos = tensor.reformar(tensor.rango(primero + 1, final + 1), [-1, 1])
+    fijo logros = tensor.suma(a_la_izquierda * a_la_izquierda, 2) / cuantos + tensor.suma(a_la_derecha * a_la_derecha, 2) / (n - cuantos)
+    # Entre dos números iguales no se puede cortar.
+    fijo se_puede = v.cortar(0, primero, final).menor(v.cortar(0, primero + 1, final + 1))
+    fijo posibles = tensor.elegir(se_puede, logros, -1e308)
+    fijo mejor = posibles.posicion_max()
+    fijo logro = posibles.reformar([-1])[mejor]
+    si logro <= -1e307 => dar nulo
+    fijo fila = mejor / m + primero
+    fijo columna = mejor % m
+    fijo abajo = v[fila][columna]
+    fijo arriba = v[fila + 1][columna]
+    fijo medio = abajo + (arriba - abajo) / 2.0
+    fijo lugares = orden.cortar(1, columna, columna + 1).reformar([-1])
+    dar {
+        columna: si elegidas == nulo { columna } sino { int(elegidas[columna]) },
+        valor: si medio < arriba { medio } sino { abajo },
+        logro: logro,
+        izquierda: lugares.cortar(0, 0, fila + 1),
+        derecha: lugares.cortar(0, fila + 1)
+    }
+}
+
+# Baja por el árbol con todas las filas a la vez. En una hoja se queda en el mismo lugar.
+accion _bajar_arbol(arbol: map, x: tensor) -> tensor {
+    dato nodos = tensor.ceros([len(x)])
+    dato siguientes = _bajar_un_nivel(arbol, x, nodos)
+    bucle mientras siguientes != nodos {
+        nodos = siguientes
+        siguientes = _bajar_un_nivel(arbol, x, nodos)
+    }
+    dar arbol.valores.tomar(nodos)
+}
+
+accion _bajar_un_nivel(arbol: map, x: tensor, nodos: tensor) -> tensor {
+    fijo mirados = x.juntar(tensor.reformar(arbol.columnas.tomar(nodos), [-1, 1])).reformar([-1])
+    dar tensor.elegir(mirados.menor_igual(arbol.cortes.tomar(nodos)), arbol.izquierda.tomar(nodos), arbol.derecha.tomar(nodos))
+}
+
+accion _opciones_arbol(opciones: map, usuales: map) -> map {
+    bucle nombre en opciones {
+        si !contains(usuales, nombre) => fallar("La opción '{nombre}' no existe. Hay: {join(claves(usuales), ", ")}")
+    }
+    fijo o = { ...usuales, ...opciones }
+    _tarea(o.tarea)
+    _entero("profundidad", o.profundidad, 1)
+    _entero("minimo_dividir", o.minimo_dividir, 2)
+    _entero("minimo_hoja", o.minimo_hoja, 1)
+    si o.columnas != nulo { _entero("columnas", o.columnas, 1) }
+    _entero("semilla", o.semilla, 0)
+    dar o
+}
+
+accion _proporciones(importancia: tensor) -> [float] {
+    fijo total = importancia.suma()
+    dar si total > 0.0 { tensor.lista(importancia / total) } sino { importancia.lista() }
+}
+
+# Una cadena de preguntas sobre los datos: ¿la edad es menor que 30?
+estructura ModeloArbol: Modelo {
+    opciones: map
+    tarea: text
+    clases: [any] = []
+    arbol: any = nulo
+    columnas: int = 0
+
+    accion entrenar(self, x: any, y: any) -> ModeloArbol {
+        fijo t = _tabla(x)
+        fijo r = _respuestas_arbol(self, y, len(t))
+        self.arbol = _crecer_arbol(t, r, { ...self.opciones, columnas: self.opciones.columnas ?? t.forma()[1] }).arbol
+        self.columnas = t.forma()[1]
+        dar self
+    }
+    accion probabilidades(self, x: any) -> tensor => _bajar_arbol(self.arbol, _tabla_de(x, self.columnas))
+    accion predecir(self, x: any) -> [any] => _responder_arbol(self, _bajar_arbol(self.arbol, _tabla_de(x, self.columnas)))
+    accion puntaje(self, x: any, y: any) -> float => _puntaje_segun(self, x, y)
+    # Cuánto ayudó cada columna, de 0 a 1.
+    accion importancia(self) -> [float] => _proporciones(self.arbol.importancia)
+    # Las preguntas que hace, para leerlas.
+    accion explicar(self, nombres: any = nulo) -> text {
+        si self.columnas == 0 => fallar("Este árbol todavía no ha aprendido")
+        fijo a = self.arbol
+        fijo lineas = []
+        fijo pila: [any] = [{ nodo: 0, nivel: 0, antes: "" }]
+        bucle mientras len(pila) > 0 {
+            fijo { nodo, nivel, antes } = pop(pila)
+            fijo margen = join(map(0..nivel, \_i => "    "), "")
+            si int(a.izquierda[nodo]) == nodo {
+                push(lineas, "{margen}{antes}{_nombre_respuesta(self, a.valores[nodo])}")
+            } sino {
+                fijo c = int(a.columnas[nodo])
+                fijo nombre = si nombres == nulo { "columna {c}" } sino { nombres[c] }
+                push(lineas, "{margen}{antes}¿{nombre} <= {math.round(a.cortes[nodo], 4)}?")
+                push(pila, { nodo: int(a.derecha[nodo]), nivel: nivel + 1, antes: "no: " })
+                push(pila, { nodo: int(a.izquierda[nodo]), nivel: nivel + 1, antes: "sí: " })
+            }
+        }
+        dar join(lineas, "\n")
+    }
+}
+
+accion _nombre_respuesta(modelo: any, valor: tensor) -> text =>
+    si modelo.tarea == "numeros" { text(math.round(valor[0], 4)) } sino { text(modelo.clases[valor.posicion_max()]) }
+
+accion _respuestas_arbol(modelo: any, y: any, filas: int) -> tensor {
+    si modelo.tarea == "numeros" => dar tensor.reformar(_numeros_de(y, filas), [-1, 1])
+    fijo leidas = _leer_clases(y, filas)
+    modelo.clases = leidas.clases
+    dar tensor.uno_de(leidas.indices, len(leidas.clases))
+}
+
+accion _responder_arbol(modelo: any, valores_filas: tensor) -> [any] =>
+    si modelo.tarea == "numeros" { tensor.lista(valores_filas.reformar([-1])) } sino { _elegidas(modelo.clases, valores_filas.posicion_max(1)) }
+
+# Opciones: tarea ("clases" o "numeros"), profundidad, minimo_dividir, minimo_hoja, columnas
+# (cuántas mira en cada pregunta) y semilla.
+accion modelo_arbol(opciones: map = {}) -> ModeloArbol {
+    fijo o = _opciones_arbol(opciones, { tarea: "clases", profundidad: 30, minimo_dividir: 2, minimo_hoja: 1, columnas: nulo, semilla: 0 })
+    dar ModeloArbol { opciones: o, tarea: o.tarea }
+}
+
+# Muchos árboles, cada uno con ejemplos y columnas al azar, que votan juntos. Suele andar
+# bien sin ajustar nada.
+estructura ModeloBosque: Modelo {
+    opciones: map
+    tarea: text
+    clases: [any] = []
+    arboles: [any] = []
+    columnas: int = 0
+
+    accion entrenar(self, x: any, y: any) -> ModeloBosque {
+        fijo t = _tabla(x)
+        fijo r = _respuestas_arbol(self, y, len(t))
+        fijo d = t.forma()[1]
+        fijo usuales = si self.tarea == "clases" { int(math.max(1, math.floor(math.sqrt(d)))) } sino { d }
+        fijo o = { ...self.opciones, columnas: self.opciones.columnas ?? usuales }
+        accion plantar(i: int) -> map {
+            fijo semilla = (o.semilla * 1_000_003 + i) * 10_007
+            fijo sorteadas = tensor.piso(tensor.azar([len(t)], semilla) * len(t))
+            dar _crecer_arbol(t.tomar(sorteadas), r.tomar(sorteadas), { ...o, semilla: semilla }).arbol
+        }
+        # Repartidos entre los procesadores. Cada árbol depende solo de su número.
+        fijo tareas = int(math.min(o.arboles, tensor.hilos()))
+        fijo grupos = esperar(map(0..tareas, \t0 => paralelo { dar map(t0..o.arboles paso tareas, plantar) }))
+        self.arboles = map(0..o.arboles, \i => grupos[i % tareas][i / tareas])
+        self.columnas = d
+        dar self
+    }
+    accion _juntos(self, x: any) -> tensor {
+        fijo t = _tabla_de(x, self.columnas)
+        dar reducir(self.arboles, tensor.ceros([1, 1]), \total, a => total + _bajar_arbol(a, t)) / len(self.arboles)
+    }
+    accion probabilidades(self, x: any) -> tensor => self._juntos(x)
+    accion predecir(self, x: any) -> [any] => _responder_arbol(self, self._juntos(x))
+    accion puntaje(self, x: any, y: any) -> float => _puntaje_segun(self, x, y)
+    accion importancia(self) -> [float] {
+        fijo partes = map(self.arboles, \a => tensor.crear(_proporciones(a.importancia)))
+        dar _proporciones(tensor.suma(tensor.apilar(partes), 0))
+    }
+}
+
+# Las opciones de modelo_arbol y además arboles: 100.
+accion modelo_bosque(opciones: map = {}) -> ModeloBosque {
+    fijo o = _opciones_arbol(opciones, { tarea: "clases", arboles: 100, profundidad: 30, minimo_dividir: 2, minimo_hoja: 1, columnas: nulo, semilla: 0 })
+    _entero("arboles", o.arboles, 1)
+    dar ModeloBosque { opciones: o, tarea: o.tarea }
+}
+
+# Árboles chicos en fila: cada uno corrige lo que falló el anterior. De lo más exacto que hay
+# para tablas.
+estructura ModeloRefuerzo: Modelo {
+    opciones: map
+    tarea: text
+    clases: [any] = []
+    inicio: any = nulo
+    # Una lista por vuelta, con un árbol por clase (o uno solo).
+    vueltas: [any] = []
+    columnas: int = 0
+
+    accion entrenar(self, x: any, y: any) -> ModeloRefuerzo {
+        fijo t = _tabla(x)
+        fijo n = len(t)
+        fijo o = { ...self.opciones, columnas: self.opciones.columnas ?? t.forma()[1] }
+        dato reales = _respuestas_arbol(self, y, n)
+        dato k = reales.forma()[1]
+        si self.tarea == "numeros" {
+            self.inicio = reales.media(0)
+        } sino si k == 2 {
+            # Con dos clases basta un puntaje: el de la segunda.
+            reales = reales.cortar(1, 1)
+            k = 1
+            fijo p = reales.media()
+            self.inicio = tensor.crear([math.log(p / (1.0 - p))])
+        } sino {
+            self.inicio = tensor.log(reales.media(0))
+        }
+        dato puntajes = tensor.expandir(self.inicio, [n, k])
+        fijo vueltas: [any] = []
+        bucle vuelta en 0..o.arboles {
+            fijo sobra = si self.tarea == "numeros" { reales - puntajes } sino si k == 1 { reales - puntajes.sigmoide() } sino { reales - puntajes.softmax() }
+            fijo arboles = []
+            fijo cambios = []
+            bucle c en 0..k {
+                fijo suya = sobra.cortar(1, c, c + 1)
+                fijo hecho = _crecer_arbol(t, suya, { ...o, semilla: (o.semilla * 1_000_003 + vuelta * k + c) * 10_007 })
+                fijo arbol = hecho.arbol
+                si self.tarea == "clases" { arbol.valores = _valores_refuerzo(hecho, suya, reales.cortar(1, c, c + 1), k) }
+                arbol.valores = arbol.valores * o.tasa
+                push(arboles, arbol)
+                push(cambios, _bajar_arbol(arbol, t))
+            }
+            puntajes = puntajes + tensor.unir(cambios, 1)
+            push(vueltas, arboles)
+        }
+        self.vueltas = vueltas
+        self.columnas = t.forma()[1]
+        dar self
+    }
+    accion _puntajes(self, x: any) -> tensor {
+        fijo t = _tabla_de(x, self.columnas)
+        dato total = tensor.expandir(self.inicio, [len(t), len(self.inicio)])
+        bucle arboles en self.vueltas { total = total + tensor.unir(map(arboles, \a => _bajar_arbol(a, t)), 1) }
+        dar total
+    }
+    accion probabilidades(self, x: any) -> tensor {
+        si self.tarea == "numeros" => fallar("Este modelo predice números: no tiene probabilidades")
+        fijo z = self._puntajes(x)
+        si len(self.clases) > 2 => dar z.softmax()
+        dar tensor.unir([tensor.sigmoide(-z), z.sigmoide()], 1)
+    }
+    accion predecir(self, x: any) -> [any] {
+        si self.tarea == "numeros" => dar tensor.lista(self._puntajes(x).reformar([-1]))
+        dar _elegidas(self.clases, self.probabilidades(x).posicion_max(1))
+    }
+    accion puntaje(self, x: any, y: any) -> float => _puntaje_segun(self, x, y)
+    accion importancia(self) -> [float] {
+        dato total = tensor.ceros([self.columnas])
+        bucle arboles en self.vueltas {
+            bucle a en arboles { total = total + a.importancia }
+        }
+        dar _proporciones(total)
+    }
+}
+
+# Lo que suma cada hoja: un paso de Newton hacia los puntajes que habrían acertado.
+accion _valores_refuerzo(hecho: map, sobra: tensor, reales: tensor, k: int) -> tensor {
+    fijo nuevos = tensor.lista(hecho.arbol.valores)
+    bucle hoja en hecho.hojas {
+        fijo r = sobra.tomar(hoja.filas)
+        fijo p = reales.tomar(hoja.filas) - r
+        fijo curva = tensor.suma(p * (1 - p))
+        fijo ajuste = si k == 1 { 1.0 } sino { float(k - 1) / float(k) }
+        nuevos[hoja.nodo] = [si curva < 1e-150 { 0.0 } sino { ajuste * r.suma() / curva }]
+    }
+    dar tensor.crear(nuevos)
+}
+
+# Las opciones de modelo_arbol (profundidad: 3) y además arboles: 100 y tasa: 0.1. Con una
+# tasa más baja hacen falta más árboles.
+accion modelo_refuerzo(opciones: map = {}) -> ModeloRefuerzo {
+    fijo o = _opciones_arbol(opciones, { tarea: "clases", arboles: 100, tasa: 0.1, profundidad: 3, minimo_dividir: 2, minimo_hoja: 1, columnas: nulo, semilla: 0 })
+    _entero("arboles", o.arboles, 1)
+    o.tasa = _positivo("tasa", o.tasa)
+    dar ModeloRefuerzo { opciones: o, tarea: o.tarea }
+}
+
+# ---------- Sin respuestas ----------
+
+# Reparte los ejemplos en k grupos alrededor de sus centros (k-means).
+estructura ModeloGrupos {
+    grupos: int
+    intentos: int
+    semilla: int
+    centros: any = nulo
+    # El grupo de cada ejemplo con que aprendió.
+    etiquetas: [int] = []
+    # Suma de las distancias al cuadrado de cada ejemplo a su centro.
+    inercia: float = 0.0
+    columnas: int = 0
+
+    accion entrenar(self, x: any, _y: any = nulo) -> ModeloGrupos {
+        fijo t = _tabla(x)
+        si self.grupos > len(t) => fallar("No se pueden hacer {self.grupos} grupos con {len(t)} ejemplos")
+        dato mejor = nulo
+        bucle intento en 0..self.intentos {
+            fijo r = _agrupar(t, _primeros_centros(t, self.grupos, (self.semilla * 1_000_003 + intento) * 10_007))
+            si mejor == nulo || r.inercia < mejor.inercia { mejor = r }
+        }
+        self.centros = mejor.centros
+        self.etiquetas = mejor.etiquetas.enteros()
+        self.inercia = mejor.inercia
+        self.columnas = t.forma()[1]
+        dar self
+    }
+    accion predecir(self, x: any) -> [any] => tensor.enteros(tensor.posicion_min(_distancias(_tabla_de(x, self.columnas), self.centros), 1))
+    # Mientras más cerca de 0, más juntos están los ejemplos de cada grupo.
+    accion puntaje(self, x: any, _y: any = nulo) -> float => -tensor.suma(tensor.min(_distancias(_tabla_de(x, self.columnas), self.centros), 1))
+}
+
+accion modelo_grupos(grupos: int, intentos: int = 5, semilla: int = 0) -> ModeloGrupos =>
+    ModeloGrupos { grupos: _entero("grupos", grupos, 1), intentos: _entero("intentos", intentos, 1), semilla: _entero("semilla", semilla, 0) }
+
+# Cada centro nuevo se sortea entre los ejemplos, con más opción mientras más lejos esté de
+# los ya elegidos (k-means++).
+accion _primeros_centros(t: tensor, k: int, semilla: int) -> tensor {
+    fijo sorteo = tensor.azar([k], semilla)
+    fijo elegidos = [int(sorteo[0] * float(len(t)))]
+    dato cerca = tensor.reformar(_distancias(t, t.tomar(elegidos)), [-1])
+    bucle i en 1..k {
+        fijo suma = cerca.acumulada()
+        fijo total = suma[len(t) - 1]
+        # Si quedan solo ejemplos repetidos, cualquiera da lo mismo.
+        fijo nuevo = si total > 0.0 { math.min(len(t) - 1, tensor.menor(suma, sorteo[i] * total).suma() |> int(_)) } sino { i }
+        push(elegidos, int(nuevo))
+        fijo d = tensor.reformar(_distancias(t, t.tomar([int(nuevo)])), [-1])
+        cerca = tensor.elegir(d.menor(cerca), d, cerca)
+    }
+    dar t.tomar(elegidos)
+}
+
+accion _agrupar(t: tensor, inicio: tensor) -> map {
+    fijo k = len(inicio)
+    dato centros = inicio
+    dato etiquetas = tensor.lleno([len(t)], -1)
+    bucle 300 {
+        fijo d = _distancias(t, centros)
+        fijo nuevas = d.posicion_min(1)
+        si nuevas == etiquetas { parar }
+        etiquetas = nuevas
+        fijo de_grupo = tensor.uno_de(nuevas, k)
+        fijo cuantos = de_grupo.suma(0)
+        fijo sumas = de_grupo.producto(t, verdadero)
+        si cuantos.min() > 0.0 {
+            centros = sumas / cuantos.reformar([-1, 1])
+        } sino {
+            # Un grupo vacío se muda al ejemplo que está más lejos de su centro.
+            fijo lejos = t.tomar([d.min(1).posicion_max()])
+            fijo vacios = cuantos.igual(0).reformar([-1, 1])
+            centros = tensor.elegir(vacios, lejos, sumas / (cuantos.reformar([-1, 1]) + vacios))
+        }
+    }
+    fijo d = _distancias(t, centros)
+    dar { centros: centros, etiquetas: d.posicion_min(1), inercia: tensor.suma(d.min(1)) }
+}
+
+# Encuentra grupos de cualquier forma donde hay muchos ejemplos juntos, y deja aparte los
+# sueltos con el grupo -1 (DBSCAN). No hay que decirle cuántos grupos son.
+estructura ModeloDensidad {
+    radio: float
+    minimo: int
+    etiquetas: [int] = []
+    # Los ejemplos con suficientes vecinos, y su grupo.
+    nucleos: any = nulo
+    grupos_nucleos: [int] = []
+    columnas: int = 0
+
+    accion entrenar(self, x: any, _y: any = nulo) -> ModeloDensidad {
+        fijo t = _tabla(x)
+        fijo n = len(t)
+        fijo limite = self.radio * self.radio
+        fijo vecinos = []
+        bucle desde en 0..n paso 256 {
+            fijo cerca = tensor.menor_igual(_distancias(t.cortar(0, desde, desde + 256), t), limite)
+            bucle fila en cerca { push(vecinos, tensor.enteros(fila.donde())) }
+        }
+        fijo etiquetas = map(0..n, \_i => -1)
+        dato grupo = 0
+        bucle i en 0..n {
+            si etiquetas[i] == -1 && len(vecinos[i]) >= self.minimo {
+                etiquetas[i] = grupo
+                fijo pila = [i]
+                bucle mientras len(pila) > 0 {
+                    bucle j en vecinos[pop(pila)] {
+                        si etiquetas[j] == -1 {
+                            etiquetas[j] = grupo
+                            si len(vecinos[j]) >= self.minimo { push(pila, j) }
+                        }
+                    }
+                }
+                grupo += 1
+            }
+        }
+        fijo cuales = filter(0..n, \i => len(vecinos[i]) >= self.minimo)
+        self.nucleos = t.tomar(cuales)
+        self.grupos_nucleos = map(cuales, \i => etiquetas[i])
+        self.etiquetas = etiquetas
+        self.columnas = t.forma()[1]
+        dar self
+    }
+    # El grupo del ejemplo más cercano, si está dentro del radio.
+    accion predecir(self, x: any) -> [any] {
+        fijo t = _tabla_de(x, self.columnas)
+        si len(self.grupos_nucleos) == 0 => dar map(0..len(t), \_i => -1)
+        fijo d = _distancias(t, self.nucleos)
+        fijo cercanos = tensor.enteros(d.posicion_min(1))
+        dar map(0..len(t), \i => si d[i][cercanos[i]] <= self.radio * self.radio { self.grupos_nucleos[cercanos[i]] } sino { -1 })
+    }
+    # La parte de los ejemplos que quedó en algún grupo.
+    accion puntaje(self, x: any, _y: any = nulo) -> float {
+        fijo grupos = self.predecir(x)
+        dar float(len(filter(grupos, \g => g >= 0))) / float(len(grupos))
+    }
+}
+
+accion modelo_densidad(radio: any = 0.5, minimo: int = 5) -> ModeloDensidad =>
+    ModeloDensidad { radio: _positivo("radio", radio), minimo: _entero("minimo", minimo, 1) }
+
+# Resume muchas columnas en pocas, perdiendo lo menos posible (PCA). Sirve para dibujar
+# datos de muchas columnas o para quitar lo que se repite.
+estructura ModeloComponentes {
+    cuantas: int
+    medias: any = nulo
+    # Una fila por componente: cuánto pesa en ella cada columna original.
+    componentes: any = nulo
+    # Qué parte de la variación total guarda cada una.
+    explicado: [float] = []
+    columnas: int = 0
+
+    accion entrenar(self, x: any, _y: any = nulo) -> ModeloComponentes {
+        fijo t = _tabla(x)
+        fijo posibles = int(math.min(len(t), t.forma()[1]))
+        si self.cuantas > posibles => fallar("De datos de forma {t.forma()} se pueden sacar hasta {posibles} componentes, no {self.cuantas}")
+        self.medias = t.media(0)
+        fijo { s, v } = tensor.svd(t - self.medias)
+        fijo filas = v.transponer()
+        # El signo es arbitrario: el número más grande de cada componente queda positivo.
+        fijo mayores = filas.juntar(tensor.posicion_max(filas.abs(), 1).reformar([-1, 1]))
+        self.componentes = tensor.cortar(filas * tensor.elegir(mayores.menor(0), -1, 1), 0, 0, self.cuantas)
+        fijo total = tensor.suma(s * s)
+        self.explicado = si total > 0.0 { tensor.lista(tensor.cortar(s * s / total, 0, 0, self.cuantas)) } sino { map(0..self.cuantas, \_i => 0.0) }
+        self.columnas = t.forma()[1]
+        dar self
+    }
+    accion transformar(self, x: any) -> tensor => tensor.producto(_tabla_de(x, self.columnas) - self.medias, self.componentes, falso, verdadero)
+    accion predecir(self, x: any) -> [any] => tensor.lista(self.transformar(x))
+    # De los resúmenes a las columnas originales, aproximadas.
+    accion deshacer(self, z: any) -> tensor => _tabla_de(z, self.cuantas).producto(self.componentes) + self.medias
+    # Qué parte de la variación se conserva.
+    accion puntaje(self, x: any, _y: any = nulo) -> float {
+        fijo t = _tabla_de(x, self.columnas)
+        fijo sobra = t - self.deshacer(self.transformar(t))
+        fijo total = tensor.suma(tensor.potencia(t - self.medias, 2))
+        dar si total > 0.0 { 1.0 - tensor.suma(sobra * sobra) / total } sino { 1.0 }
+    }
+}
+
+accion modelo_componentes(cuantas: int = 2) -> ModeloComponentes => ModeloComponentes { cuantas: _entero("cuantas", cuantas, 1) }
+
+# ---------- Preparar los datos ----------
+
+# Lee un CSV como una lista de mapas. Las columnas donde todo son números quedan como
+# números, y las celdas vacías en nulo. Reconoce solo si se separó con "," o ";".
+# Con coma_decimal: verdadero entiende "1.234,5".
+accion datos_csv(ruta: text, separador: any = nulo, coma_decimal: bool = falso) -> [map] {
+    fijo contenido = fs.read(ruta)
+    si trim(contenido) == "" => fallar("'{ruta}' está vacío")
+    dar datos_de_texto(contenido, separador, coma_decimal)
+}
+
+# Lo mismo que datos_csv, con el texto ya leído.
+accion datos_de_texto(contenido: text, separador: any = nulo, coma_decimal: bool = falso) -> [map] {
+    fijo primera = split(contenido, "\n")[0]
+    fijo usado = separador ?? (si len(split(primera, ";")) > len(split(primera, ",")) { ";" } sino { "," })
+    fijo filas = csv.parse(contenido, usado)
+    si len(filas) == 0 => dar []
+    fijo nombres = map(filas[0], \n => trim(n))
+    bucle i, nombre en nombres {
+        si nombre == "" => fallar("La columna {i + 1} no tiene nombre en la primera fila")
+        si posicion(nombres, nombre) != i => fallar("La columna '{nombre}' está repetida")
+    }
+    fijo salida: [map] = map(cortar(filas, 1), \_f => {})
+    bucle c, nombre en nombres {
+        fijo celdas = map(cortar(filas, 1), \f => si c < len(f) { trim(f[c]) } sino { "" })
+        fijo escritas = si coma_decimal { map(celdas, \t => replace(replace(t, ".", ""), ",", ".")) } sino { celdas }
+        # "007" es un código y no el número 7.
+        fijo son_numeros = len(filter(escritas, \t => t != "" && !regex.is_match("^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][-+]?[0-9]+)?$", t))) == 0
+        fijo son_enteros = son_numeros && len(filter(escritas, \t => t != "" && !regex.is_match("^-?[0-9]\{1,18}$", t))) == 0
+        bucle i, fila en salida {
+            fila[nombre] = si celdas[i] == "" { nulo } sino si son_enteros { int(escritas[i]) } sino si son_numeros { float(escritas[i]) } sino { celdas[i] }
+        }
+    }
+    dar salida
+}
+
+# Aparta la columna que se quiere predecir. Las filas donde falta se dejan fuera.
+accion datos_separar(filas: [any], respuesta: text) -> map {
+    si len(filas) == 0 => fallar("No hay filas")
+    fijo x = []
+    fijo y = []
+    bucle fila en filas {
+        si !contains(claves(fila), respuesta) => fallar("No existe la columna '{respuesta}'. Hay: {join(claves(fila), ", ")}")
+        si fila[respuesta] != nulo {
+            fijo otras = { ...fila }
+            quitar(otras, respuesta)
+            push(x, otras)
+            push(y, fila[respuesta])
+        }
+    }
+    dar { x: x, y: y }
+}
+
+accion _tomar(x: any, indices: [int]) -> any => si type_of(x) == "tensor" { tensor.tomar(x, indices) } sino { map(indices, \i => x[i]) }
+
+accion _por_clase(y: any) -> [any] {
+    fijo grupos = {}
+    bucle i, v en _lista(y) {
+        fijo clave = text(v)
+        si !contains(grupos, clave) { grupos[clave] = [] }
+        push(grupos[clave], i)
+    }
+    dar valores(grupos)
+}
+
+accion _mezclar(lista: [any], semilla: int) -> [any] => map(tensor.enteros(tensor.permutacion(len(lista), semilla)), \i => lista[i])
+
+# Aparta ejemplos para medir el modelo con datos que nunca vio. Con parejo: verdadero cada
+# clase queda en la misma proporción en las dos partes.
+accion datos_dividir(x: any, y: any, prueba: any = 0.2, semilla: int = 0, parejo: bool = falso) -> map {
+    fijo n = len(x)
+    si n != len(y) => fallar("Hay {n} ejemplos y {len(y)} respuestas")
+    fijo parte = float(prueba)
+    si !(parte > 0.0 && parte < 1.0) => fallar("'prueba' es la parte que se aparta, entre 0 y 1, no {prueba}")
+    fijo para_probar = []
+    fijo para_entrenar = []
+    bucle g, grupo en (si parejo { _por_clase(y) } sino { [map(0..n, \i => i)] }) {
+        fijo mezclado = _mezclar(grupo, semilla * 1_000_003 + g)
+        fijo cuantos = int(math.round(parte * float(len(grupo))))
+        bucle i, v en mezclado { push(si i < cuantos { para_probar } sino { para_entrenar }, v) }
+    }
+    si len(para_probar) == 0 || len(para_entrenar) == 0 => fallar("Con {n} ejemplos no se puede apartar {prueba}: una parte quedaría vacía")
+    dar {
+        x: _tomar(x, para_entrenar),
+        y: _tomar(y, para_entrenar),
+        x_prueba: _tomar(x, para_probar),
+        y_prueba: _tomar(y, para_probar)
+    }
+}
+
+# Deja cada columna con media 0 y desviación 1, para que todas pesen parecido.
+estructura Escalador {
+    medias: any = nulo
+    desvios: any = nulo
+    columnas: int = 0
+
+    accion entrenar(self, x: any, _y: any = nulo) -> Escalador {
+        fijo t = _tabla(x)
+        self.medias = t.media(0)
+        fijo desvios = tensor.raiz(t.varianza(0))
+        # Una columna que no cambia se deja en 0.
+        self.desvios = tensor.elegir(desvios.mayor(tensor.abs(self.medias) * 0.00000000000001), desvios, 1)
+        self.columnas = t.forma()[1]
+        dar self
+    }
+    accion transformar(self, x: any) -> tensor => (_tabla_de(x, self.columnas) - self.medias) / self.desvios
+    accion deshacer(self, x: any) -> tensor => _tabla_de(x, self.columnas) * self.desvios + self.medias
+}
+
+accion datos_escalador() -> Escalador => Escalador {}
+
+# Convierte filas (mapas de un CSV, de std/tabla o hechos a mano) en números:
+#   los números se completan si faltan y se escalan
+#   las categorías pasan a una columna por valor, con un 1 en la que corresponde
+# Una categoría que no apareció al aprender queda con todas en 0.
+estructura Preparador {
+    opciones: map
+    # Lo aprendido de cada columna.
+    columnas: [map] = []
+
+    accion entrenar(self, filas: any, _y: any = nulo) -> Preparador {
+        fijo lista = _filas_mapas(filas)
+        fijo aprendidas: [map] = []
+        bucle nombre en self.opciones.columnas ?? filter(claves(lista[0]), \c => !contains(self.opciones.ignorar, c)) {
+            fijo presentes = map(lista, \f => _dato(f, nombre)) |> filter(\v => v != nulo)
+            si len(presentes) == 0 => fallar("La columna '{nombre}' está siempre vacía: quítala con la opción ignorar: [\"{nombre}\"]")
+            si !contains(self.opciones.categorias, nombre) && len(filter(presentes, \v => _como_numero(v) == nulo)) == 0 {
+                fijo t = tensor.crear(map(presentes, _como_numero))
+                fijo respaldo = segun self.opciones.faltan {
+                    "media" => t.media()
+                    "mediana" => _mediana(t)
+                    _ => float(self.opciones.faltan)
+                }
+                # Los que faltaban también cuentan, ya completados.
+                fijo todos = tensor.unir([t, tensor.lleno([len(lista) - len(t)], respaldo)])
+                fijo desvio = math.sqrt(todos.varianza())
+                fijo escala = self.opciones.escalar && desvio > 0.0
+                push(aprendidas, {
+                    nombre: nombre,
+                    tipo: "numero",
+                    respaldo: respaldo,
+                    media: si escala { todos.media() } sino { 0.0 },
+                    desvio: si escala { desvio } sino { 1.0 }
+                })
+            } sino {
+                fijo textos = map(presentes, \v => text(v))
+                fijo distintos = _distintas(textos)
+                si len(distintos) > self.opciones.max_categorias =>
+                    fallar("La columna '{nombre}' tiene {len(distintos)} valores distintos: parece un nombre o un código. Quítala con ignorar: [\"{nombre}\"], o sube max_categorias")
+                fijo comunes = ordenar_por(distintos, \d => -len(filter(textos, \t => t == d)))
+                push(aprendidas, { nombre: nombre, tipo: "categoria", respaldo: comunes[0], valores: distintos })
+            }
+        }
+        si len(aprendidas) == 0 => fallar("No quedó ninguna columna de la que aprender")
+        self.columnas = aprendidas
+        dar self
+    }
+
+    accion transformar(self, filas: any) -> tensor {
+        si len(self.columnas) == 0 => fallar("Este preparador todavía no ha aprendido: llama antes a .entrenar(filas)")
+        fijo lista = _filas_mapas(filas)
+        fijo partes = []
+        bucle c en self.columnas {
+            si c.tipo == "numero" {
+                fijo numeros = map(lista, \f {
+                    fijo v = _dato(f, c.nombre)
+                    si v == nulo => dar c.respaldo
+                    dar _como_numero(v) ?? fallar("La columna '{c.nombre}' era de números y ahora trae '{v}'")
+                })
+                push(partes, tensor.reformar((tensor.crear(numeros) - c.media) / c.desvio, [-1, 1]))
+            } sino {
+                fijo lugar = {}
+                bucle i, v en c.valores { lugar[v] = i }
+                # Las desconocidas van a una columna de más, que después se quita.
+                fijo ninguna = len(c.valores)
+                fijo cuales = map(lista, \f => lugar[text(_dato(f, c.nombre) ?? c.respaldo)] ?? ninguna)
+                push(partes, tensor.cortar(tensor.uno_de(cuales, ninguna + 1), 1, 0, ninguna))
+            }
+        }
+        dar tensor.unir(partes, 1)
+    }
+
+    # El nombre de cada columna de números que resulta: "comuna=Talca".
+    accion nombres(self) -> [text] {
+        fijo salida = []
+        bucle c en self.columnas {
+            si c.tipo == "numero" { push(salida, c.nombre) } sino { bucle v en c.valores { push(salida, "{c.nombre}={v}") } }
+        }
+        dar salida
+    }
+}
+
+# Opciones: columnas (las que se usan; por defecto todas), ignorar, categorias (columnas de
+# números que en realidad son códigos), escalar: verdadero, max_categorias: 50 y faltan:
+# "media", "mediana" o un número para completar los que faltan.
+accion datos_preparador(opciones: map = {}) -> Preparador {
+    fijo usuales = { columnas: nulo, ignorar: [], categorias: [], faltan: "media", escalar: verdadero, max_categorias: 50 }
+    bucle nombre en opciones {
+        si !contains(usuales, nombre) => fallar("La opción '{nombre}' no existe. Hay: {join(claves(usuales), ", ")}")
+    }
+    dar Preparador { opciones: { ...usuales, ...opciones } }
+}
+
+accion _filas_mapas(filas: any) -> [any] {
+    si type_of(filas) != "list" || len(filas) == 0 => fallar("El preparador necesita una lista de filas")
+    si contains(["list", "int", "float"], type_of(filas[0])) => fallar("El preparador recibe filas con nombres, como \{ edad: 30, comuna: \"Talca\" }. Si ya son números usa datos_escalador()")
+    dar filas
+}
+
+accion _dato(fila: any, nombre: text) -> any {
+    si !contains(claves(fila), nombre) => dar nulo
+    fijo v = fila[nombre]
+    si type_of(v) == "text" && trim(v) == "" => dar nulo
+    si type_of(v) == "float" && v != v => dar nulo
+    dar v
+}
+
+# También sirve para los de std/decimal, que se escriben como un número.
+accion _como_numero(v: any) -> float? => segun type_of(v) {
+    "int" | "float" => float(v)
+    "bool" => si v { 1.0 } sino { 0.0 }
+    "Decimal" => float(text(v)) ?? nulo
+    _ => nulo
+}
+
+accion _mediana(t: tensor) -> float {
+    fijo orden = t.tomar(t.orden())
+    fijo n = len(orden)
+    dar (float(orden[(n - 1) / 2]) + float(orden[n / 2])) / 2.0
+}
+
+accion _distintas(lista: [any]) -> [any] {
+    fijo vistas = {}
+    bucle v en lista { vistas[text(v)] = v }
+    dar ordenar(valores(vistas))
+}
+
+# ---------- Juntar, probar y elegir ----------
+
+# Varios pasos como un solo modelo: prepara los datos igual al aprender y al predecir.
+estructura Tuberia: Modelo {
+    pasos: [any]
+
+    accion entrenar(self, x: any, y: any) -> Tuberia {
+        dato datos = x
+        bucle paso en cortar(self.pasos, 0, -1) {
+            paso.entrenar(datos, y)
+            datos = paso.transformar(datos)
+        }
+        self.modelo().entrenar(datos, y)
+        dar self
+    }
+    # El último paso, que es el que aprende a responder.
+    accion modelo(self) => self.pasos[len(self.pasos) - 1]
+    accion transformar(self, x: any) => reducir(cortar(self.pasos, 0, -1), x, \datos, paso => paso.transformar(datos))
+    accion predecir(self, x: any) -> [any] => self.modelo().predecir(self.transformar(x))
+    accion probabilidades(self, x: any) -> tensor => self.modelo().probabilidades(self.transformar(x))
+    accion puntaje(self, x: any, y: any) -> float => self.modelo().puntaje(self.transformar(x), y)
+}
+
+accion modelo_tuberia(pasos: [any]) -> Tuberia {
+    si len(pasos) == 0 => fallar("Una tubería necesita al menos un modelo")
+    dar Tuberia { pasos: pasos }
+}
+
+# Mide un modelo varias veces, cada una con una parte distinta de los datos apartada:
+#   modelo_validar(\() => modelo_arbol(), x, y)
+# Da { puntajes, media, desviacion }.
+accion modelo_validar(crear: accion, x: any, y: any, partes: int = 5, semilla: int = 0) -> map {
+    fijo puntajes = _validar(crear, x, y, _repartir_partes(y, partes, semilla))
+    fijo t = tensor.crear(puntajes)
+    dar { puntajes: puntajes, media: t.media(), desviacion: math.sqrt(t.varianza()) }
+}
+
+accion _validar(crear: accion, x: any, y: any, partes: [any]) -> [float] {
+    si len(x) != len(y) => fallar("Hay {len(x)} ejemplos y {len(y)} respuestas")
+    dar map(0..len(partes), \p {
+        fijo otras = []
+        bucle i, parte en partes {
+            si i != p { bucle v en parte { push(otras, v) } }
+        }
+        fijo modelo = crear()
+        modelo.entrenar(_tomar(x, otras), _tomar(y, otras))
+        dar modelo.puntaje(_tomar(x, partes[p]), _tomar(y, partes[p]))
+    })
+}
+
+accion _repartir_partes(y: any, partes: int, semilla: int) -> [any] {
+    _entero("partes", partes, 2)
+    si len(y) < partes => fallar("No se pueden hacer {partes} partes con {len(y)} ejemplos")
+    # Si las respuestas son clases, cada parte lleva de todas.
+    fijo clases = _por_clase(y)
+    fijo son_clases = len(filter(clases, \c => len(c) < partes)) == 0
+    fijo grupos: [any] = map(0..partes, \_i => [])
+    dato turno = 0
+    bucle g, grupo en (si son_clases { clases } sino { [map(0..len(y), \i => i)] }) {
+        bucle v en _mezclar(grupo, semilla * 1_000_003 + g) {
+            push(grupos[turno % partes], v)
+            turno += 1
+        }
+    }
+    dar grupos
+}
+
+# Prueba todas las combinaciones de opciones y se queda con la mejor:
+#   modelo_buscar(\o => modelo_arbol(o), { profundidad: [2, 4, 8], minimo_hoja: [1, 5] }, x, y)
+# Da { opciones, puntaje, todos, modelo }, con el modelo ya entrenado con todos los datos.
+accion modelo_buscar(crear: accion, opciones: map, x: any, y: any, partes: int = 5, semilla: int = 0) -> map {
+    dato combinaciones: [any] = [{}]
+    bucle nombre, posibles en opciones {
+        si type_of(posibles) != "list" || len(posibles) == 0 => fallar("Las opciones de '{nombre}' van en una lista, como [1, 10, 100]")
+        fijo mas = []
+        bucle c en combinaciones {
+            bucle v en posibles {
+                fijo nueva = { ...c }
+                nueva[nombre] = v
+                push(mas, nueva)
+            }
+        }
+        combinaciones = mas
+    }
+    fijo repartidas = _repartir_partes(y, partes, semilla)
+    fijo todos = map(combinaciones, \c {
+        fijo puntajes = _validar(\() => crear(c), x, y, repartidas)
+        dar { opciones: c, puntaje: tensor.media(puntajes) }
+    })
+    dato mejor = todos[0]
+    bucle t en todos {
+        si t.puntaje > mejor.puntaje { mejor = t }
+    }
+    fijo modelo = crear(mejor.opciones)
+    modelo.entrenar(x, y)
+    dar { opciones: mejor.opciones, puntaje: mejor.puntaje, todos: todos, modelo: modelo }
+}
+
+# ---------- Medir ----------
+
+accion _par(y: any, p: any) -> [any] {
+    fijo a = _lista(y)
+    fijo b = _lista(p)
+    si len(a) != len(b) => fallar("Hay {len(a)} respuestas y {len(b)} predicciones")
+    si len(a) == 0 => fallar("No hay nada que medir")
+    dar [a, b]
+}
+
+# La parte de las predicciones que acertó, de 0 a 1.
+accion medir_acierto(y: any, predicho: any) -> float {
+    fijo [a, b] = _par(y, predicho)
+    dato buenas = 0
+    bucle i, v en a {
+        si v == b[i] { buenas += 1 }
+    }
+    dar float(buenas) / float(len(a))
+}
+
+# En qué se confunde: { clases, tabla }. La fila es la clase real y la columna la predicha.
+accion medir_confusion(y: any, predicho: any) -> map {
+    fijo [a, b] = _par(y, predicho)
+    fijo clases = _distintas([...a, ...b])
+    fijo k = len(clases)
+    fijo reales = _indices_de(clases, a)
+    fijo dichas = _indices_de(clases, b)
+    fijo tabla = tensor.sumar_en([k * k], reales * k + dichas, tensor.unos([len(a)])).reformar([k, k])
+    dar { clases: clases, tabla: tabla.enteros() }
+}
+
+# Una medida por clase: cuando dice que es de una clase, cuántas veces acierta (precision);
+# de los que son de esa clase, cuántos encontró (exhaustividad); y f1, que junta las dos.
+accion medir_por_clase(y: any, predicho: any) -> [map] {
+    fijo { clases, tabla } = medir_confusion(y, predicho)
+    fijo t = tensor.crear(tabla)
+    accion parte(a: float, b: float) -> float => si b > 0.0 { a / b } sino { 0.0 }
+    dar map(0..len(clases), \i {
+        fijo buenas = float(t[i][i])
+        fijo dichas = tensor.suma(t.cortar(1, i, i + 1))
+        fijo reales = tensor.suma(t[i])
+        fijo precision = parte(buenas, dichas)
+        fijo exhaustividad = parte(buenas, reales)
+        dar {
+            clase: clases[i],
+            precision: precision,
+            exhaustividad: exhaustividad,
+            f1: parte(2.0 * precision * exhaustividad, precision + exhaustividad),
+            ejemplos: int(reales)
+        }
+    })
+}
+
+accion _medida(y: any, predicho: any, clase: any, cual: text) -> float {
+    fijo todas = medir_por_clase(y, predicho)
+    si clase == nulo => dar tensor.media(map(todas, \m => m[cual]))
+    fijo suya = filter(todas, \m => m.clase == clase)
+    si len(suya) == 0 => fallar("No hay ejemplos de la clase '{clase}'")
+    dar suya[0][cual]
+}
+
+# De una clase, o el promedio de todas si no se dice cuál.
+accion medir_precision(y: any, predicho: any, clase: any = nulo) -> float => _medida(y, predicho, clase, "precision")
+accion medir_exhaustividad(y: any, predicho: any, clase: any = nulo) -> float => _medida(y, predicho, clase, "exhaustividad")
+accion medir_f1(y: any, predicho: any, clase: any = nulo) -> float => _medida(y, predicho, clase, "f1")
+
+# Qué tan bien separan los puntajes a una clase de las demás: 1 es perfecto y 0.5 es azar.
+# 'puntajes' es un número por ejemplo, más alto mientras más parezca de la clase (ROC AUC).
+accion medir_auc(y: any, puntajes: any, clase: any = 1) -> float {
+    fijo lista = _lista(y)
+    fijo p = _numeros_de(puntajes, len(lista))
+    fijo es = tensor.crear(map(lista, \v => v == clase || (clase == 1 && v == verdadero)))
+    fijo si_son = es.suma()
+    fijo no_son = float(len(lista)) - si_son
+    si si_son == 0.0 || no_son == 0.0 => fallar("Para medir el AUC debe haber ejemplos de la clase '{clase}' y de otras")
+    # El lugar de cada puntaje al ordenarlos; los empatados comparten el promedio.
+    fijo orden = p.orden()
+    fijo ordenados = p.tomar(orden)
+    fijo suyos = es.tomar(orden)
+    dato suma = 0.0
+    dato i = 0
+    fijo n = len(lista)
+    fijo v = ordenados.lista()
+    fijo e = suyos.lista()
+    bucle mientras i < n {
+        dato j = i
+        dato cuantos = 0.0
+        bucle mientras j < n && v[j] == v[i] {
+            cuantos += e[j]
+            j += 1
+        }
+        suma += cuantos * float(i + 1 + j) / 2.0
+        i = j
+    }
+    dar (suma - si_son * (si_son + 1.0) / 2.0) / (si_son * no_son)
+}
+
+accion _errores(y: any, predicho: any) -> tensor {
+    fijo a = tensor.crear(y, "f64")
+    dar _numeros_de(predicho, len(a)) - _numeros_de(a, len(a))
+}
+
+# Por cuánto se equivoca en promedio, en las mismas unidades que los datos.
+accion medir_mae(y: any, predicho: any) -> float => tensor.media(tensor.abs(_errores(y, predicho)))
+
+# Como el anterior, pero los errores grandes pesan más.
+accion medir_rmse(y: any, predicho: any) -> float => math.sqrt(tensor.media(tensor.potencia(_errores(y, predicho), 2)))
+
+# Qué parte de la variación explica: 1 es perfecto, 0 es lo mismo que decir siempre el
+# promedio, y menos que 0 es peor que eso.
+accion medir_r2(y: any, predicho: any) -> float {
+    fijo sobra = tensor.suma(tensor.potencia(_errores(y, predicho), 2))
+    fijo t = tensor.crear(y, "f64")
+    fijo total = t.varianza() * float(len(t))
+    si total == 0.0 => dar si sobra == 0.0 { 1.0 } sino { 0.0 }
+    dar 1.0 - sobra / total
+}
+
+# Todo lo anterior en una tabla fácil de leer.
+accion medir_reporte_clases(y: any, predicho: any) -> text {
+    fijo medidas = medir_por_clase(y, predicho)
+    fijo nombres = map(medidas, \m => cortar(text(m.clase), 0, 24))
+    fijo ancho = reducir(nombres, 8, \n, t => si len(t) > n { len(t) } sino { n })
+    accion izquierda(t: text) -> text => formatear(t, "<{ancho}")
+    fijo lineas = ["{izquierda("")}  precisión  exhaustividad      f1  ejemplos"]
+    bucle i, m en medidas {
+        push(lineas, "{izquierda(nombres[i])}  {m.precision:>9.3}  {m.exhaustividad:>13.3}  {m.f1:>6.3}  {m.ejemplos:>8}")
+    }
+    accion promedio(cual: text) -> float => tensor.media(map(medidas, \m => m[cual]))
+    fijo todos = reducir(medidas, 0, \n, m => n + m.ejemplos)
+    push(lineas, "{izquierda("promedio")}  {promedio("precision"):>9.3}  {promedio("exhaustividad"):>13.3}  {promedio("f1"):>6.3}  {todos:>8}")
+    push(lineas, "Acertó {medir_acierto(y, predicho):.1%}")
+    dar join(lineas, "\n")
+}
+
+accion medir_reporte_numeros(y: any, predicho: any) -> text => """
+    Error promedio (MAE):   {medir_mae(y, predicho):.4}
+    Error típico (RMSE):    {medir_rmse(y, predicho):.4}
+    Variación explicada R²: {medir_r2(y, predicho):.4}
+    Ejemplos: {len(y)}
+    """
+
+# ---------- Guardar y volver a usar ----------
+
+# Guarda un modelo ya entrenado, también una tubería completa, en un archivo .safetensors:
+# solo números y textos, nada que se pueda ejecutar.
+accion modelo_guardar(modelo: any, ruta: text) {
+    fijo tensores = {}
+    fijo descripcion = _empacar(modelo, tensores)
+    tensor.guardar(ruta, tensores, { formato: "umbrix-aprender", version: "1", modelo: json.stringify(descripcion) })
+}
+
+accion modelo_cargar(ruta: text) {
+    fijo leido = tensor.cargar(ruta)
+    si leido.datos?.formato != "umbrix-aprender" => fallar("'{ruta}' no es un modelo guardado con std/aprender")
+    si leido.datos?.version != "1" => fallar("'{ruta}' se guardó con una versión más nueva de std/aprender: actualiza Umbrix")
+    fijo r = intentar(\() => _desempacar(json.parse(leido.datos.modelo), leido.tensores))
+    si !r.ok => fallar("'{ruta}' está dañado: {r.error}")
+    dar r.valor
+}
+
+# Cada valor lleva delante de qué clase es, porque JSON no distingue 1 de 1.0.
+accion _empacar(v: any, tensores: map) -> any => segun type_of(v) {
+    "tensor" => _empacar_tensor(v, tensores)
+    "float" => ["decimal", text(v)]
+    "list" => ["lista", map(v, \x => _empacar(x, tensores))]
+    "map" => ["mapa", map(claves(v), \c => [c, _empacar(v[c], tensores)])]
+    "int" | "text" | "bool" | "void" => ["simple", v]
+    "ModeloLineal" | "ModeloLogistico" | "ModeloVecinos" | "ModeloBayes" | "ModeloArbol" | "ModeloBosque" | "ModeloRefuerzo"
+    | "ModeloGrupos" | "ModeloDensidad" | "ModeloComponentes" | "Escalador" | "Preparador" | "Tuberia" =>
+        ["modelo", type_of(v), map(claves(v), \c => [c, _empacar(v[c], tensores)])]
+    _ => fallar("Un valor de tipo '{type_of(v)}' no se puede guardar con el modelo")
+}
+
+accion _empacar_tensor(t: tensor, tensores: map) -> [any] {
+    fijo nombre = "t{len(tensores)}"
+    tensores[nombre] = t
+    dar ["tensor", nombre]
+}
+
+accion _desempacar(d: [any], tensores: map) -> any => segun d[0] {
+    "tensor" => tensores[d[1]]
+    "decimal" => float(d[1])
+    "lista" => map(d[1], \x => _desempacar(x, tensores))
+    "mapa" => _llenar({}, d[1], tensores)
+    "simple" => d[1]
+    "modelo" => _llenar(_modelo_vacio(d[1]), d[2], tensores)
+    _ => fallar("no se entiende '{d[0]}'")
+}
+
+accion _llenar(destino: any, campos: [any], tensores: map) -> any {
+    fijo admite = si type_of(destino) == "map" { nulo } sino { claves(destino) }
+    bucle par en campos {
+        si admite != nulo && !contains(admite, par[0]) => fallar("sobra el dato '{par[0]}'")
+        destino[par[0]] = _desempacar(par[1], tensores)
+    }
+    dar destino
+}
+
+accion _modelo_vacio(tipo: text) -> any => segun tipo {
+    "ModeloLineal" => modelo_lineal()
+    "ModeloLogistico" => modelo_logistico()
+    "ModeloVecinos" => modelo_vecinos()
+    "ModeloBayes" => modelo_bayes()
+    "ModeloArbol" => modelo_arbol()
+    "ModeloBosque" => modelo_bosque()
+    "ModeloRefuerzo" => modelo_refuerzo()
+    "ModeloGrupos" => modelo_grupos(1)
+    "ModeloDensidad" => modelo_densidad()
+    "ModeloComponentes" => modelo_componentes()
+    "Escalador" => datos_escalador()
+    "Preparador" => datos_preparador()
+    "Tuberia" => Tuberia { pasos: [] }
+    _ => fallar("no existe el modelo '{tipo}'")
+}

@@ -140,7 +140,7 @@ accion _declarados(ordenes: [Orden]) -> [text] {
     fijo nombres = {}
     bucle orden en ordenes {
         segun orden.clase {
-            ClaseOrden.Variable(nombre, _, _, _) | ClaseOrden.Opciones(nombre, _) => nombres[nombre] = verdadero
+            ClaseOrden.Variable(nombre, _, _, _) | ClaseOrden.Opciones(nombre, _, _) => nombres[nombre] = verdadero
             ClaseOrden.Estructura(nombre, _, _, _, _) | ClaseOrden.Contrato(nombre, _) => nombres[nombre] = verdadero
             ClaseOrden.Accion(funcion) => nombres[funcion.nombre] = verdadero
             ClaseOrden.AbreMapa(varios, resto, _, _) | ClaseOrden.AbreLista(varios, resto, _, _) => {
@@ -277,7 +277,7 @@ estructura _Enlazador {
                 }
             }
             Tipo.Generico(nombre, datos) => {
-                si !contains(self.genericos, nombre) { self.final_de_forma(nombre, lugar) }
+                si nombre != "map" && !contains(self.genericos, nombre) { self.final_de_forma(nombre, lugar) }
                 bucle dado en datos { self.tipo(dado, lugar) }
             }
             Tipo.Lista(interno) | Tipo.Opcional(interno) => self.tipo(interno, lugar)
@@ -373,9 +373,11 @@ estructura _Enlazador {
                 orden.clase = ClaseOrden.Contrato(self.declaracion_de_tipo(nombre, arriba, lugar), metodos)
                 bucle metodo en metodos { self.metodo(metodo) }
             }
-            ClaseOrden.Opciones(nombre, variantes) => {
-                orden.clase = ClaseOrden.Opciones(self.declaracion_de_tipo(nombre, arriba, lugar), variantes)
-                bucle variante en variantes { self.campos(variante.datos) }
+            ClaseOrden.Opciones(nombre, genericos, variantes) => {
+                orden.clase = ClaseOrden.Opciones(self.declaracion_de_tipo(nombre, arriba, lugar), genericos, variantes)
+                self.con_genericos(genericos, \ {
+                    bucle variante en variantes { self.campos(variante.datos) }
+                })
             }
             ClaseOrden.Paralelo(cuerpo) => self.en_accion(cuerpo, \ {})
             ClaseOrden.Dar(valor) => si valor != nulo { self.expr(valor) }

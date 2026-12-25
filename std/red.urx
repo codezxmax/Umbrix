@@ -1,0 +1,1409 @@
+###
+  std/red.urx — Redes neuronales: crear, entrenar, medir, guardar y usar
+
+    usar "std/red"
+
+    red_semilla(7)                              # para que siempre salga lo mismo
+    fijo modelo = red_secuencial([
+        capa_densa(2, 16), capa_tanh(),
+        capa_densa(16, 2)
+    ])
+
+    fijo x = [[0, 0], [0, 1], [1, 0], [1, 1]]
+    fijo y = [0, 1, 1, 0]                       # el número de la clase de cada fila
+    modelo.entrenar(x, y, { epocas: 200, tasa: 0.05 })
+    decir modelo.clases(x)                      # [0, 1, 1, 0]
+    modelo.guardar("xor.safetensors")
+    decir red_cargar("xor.safetensors").clases(x)
+
+  Todo se calcula en el procesador con tensores (ver las funciones de 'tensor'). Sirve para
+  aprender y para problemas chicos; no usa tarjetas gráficas.
+
+  Las partes, de abajo hacia arriba:
+    Variable         un tensor que recuerda cómo se calculó, para sacar sus gradientes
+    capa_...         las piezas de una red: densa, convolución, atención...
+    perdida_...      qué tan lejos quedó la red de lo esperado
+    optimizador_...  cómo se corrigen los pesos
+    Red              junta todo: entrenar, evaluar, predecir, guardar
+
+  El archivo de un modelo es safetensors, un formato público que solo contiene números y
+  textos: abrir uno ajeno no ejecuta nada.
+###
+
+usar "std/charts"
+
+# ---------- Ajustes ----------
+
+dato _precision = "f32"
+dato _semilla = 0
+dato _entrenando = falso
+dato _grabando = verdadero
+# Mientras se carga un modelo los pesos quedan vacíos, para no sortear números que sobran.
+dato _cargando = falso
+
+# De dónde salen los números al azar de las redes que se creen después.
+accion red_semilla(semilla: int) { _semilla = semilla * 1_000_003 }
+
+accion _otra_semilla() -> int {
+    _semilla = (_semilla + 1) % 4_611_686_018_427_387_904
+    dar _semilla
+}
+
+# "f32" es más rápida y basta para entrenar; "f64" sirve para comprobar cálculos.
+accion red_precision(precision: text) {
+    si !contains(["f32", "f64"], precision) => fallar("La precisión es \"f32\" o \"f64\", no '{precision}'")
+    _precision = precision
+}
+
+# Calcula sin recordar los pasos: es más rápido cuando no se va a entrenar.
+accion red_sin_gradientes(tarea: accion) {
+    fijo antes = _grabando
+    _grabando = falso
+    fijo r = intentar(tarea)
+    _grabando = antes
+    si !r.ok { fallar(r.error) }
+    dar r.valor
+}
+
+# Hace la tarea como al entrenar, o no: solo entonces 'descartar' apaga números al azar.
+accion red_como_entrenando(entrenando: bool, tarea: accion) {
+    fijo antes = _entrenando
+    _entrenando = entrenando
+    fijo r = intentar(tarea)
+    _entrenando = antes
+    si !r.ok { fallar(r.error) }
+    dar r.valor
+}
+
+# ---------- Variables y gradientes ----------
+
+estructura Variable {
+    valor: tensor
+    necesita: bool = falso
+    grad: any = nulo
+    _origen: [any] = []
+    _atras: any = nulo
+    _marca: int = 0
+    _forma: any = nulo
+
+    accion forma(self) -> [int] => tensor.forma(self.valor)
+    accion tamano(self) -> int => tensor.tamano(self.valor)
+    accion lista(self) => tensor.lista(self.valor)
+    accion numero(self) -> float => tensor.valor(self.valor)
+    accion a_texto(self) -> text => "variable " + cortar(text(self.valor), 7)
+
+    # El mismo valor, sin recordar de dónde salió.
+    accion detener(self) -> Variable => Variable { valor: self.valor }
+
+    accion mas(self, otro: any) -> Variable {
+        si _es_numero(otro) => dar _nodo(self.valor + otro, [self], \g, i => g)
+        fijo b = _como(otro, self)
+        dar _nodo(self.valor + b.valor, [self, b], \g, i => g.sumar_a([self, b][i].forma()))
+    }
+
+    accion menos(self, otro: any) -> Variable {
+        si _es_numero(otro) => dar _nodo(self.valor - otro, [self], \g, i => g)
+        fijo b = _como(otro, self)
+        dar _nodo(self.valor - b.valor, [self, b], \g, i => si i == 0 { g.sumar_a(self.forma()) } sino { -g.sumar_a(b.forma()) })
+    }
+
+    accion por(self, otro: any) -> Variable {
+        si _es_numero(otro) => dar _nodo(self.valor * otro, [self], \g, i => g * otro)
+        fijo b = _como(otro, self)
+        dar _nodo(self.valor * b.valor, [self, b], \g, i =>
+                si i == 0 { tensor.sumar_a(g * b.valor, self.forma()) } sino { tensor.sumar_a(g * self.valor, b.forma()) })
+    }
+
+    accion entre(self, otro: any) -> Variable {
+        si _es_numero(otro) => dar _nodo(self.valor / otro, [self], \g, i => g / otro)
+        fijo b = _como(otro, self)
+        fijo y = self.valor / b.valor
+        dar _nodo(y, [self, b], \g, i =>
+                si i == 0 { tensor.sumar_a(g / b.valor, self.forma()) } sino { tensor.sumar_a(-g * y / b.valor, b.forma()) })
+    }
+
+    accion negar(self) -> Variable => _nodo(-self.valor, [self], \g, i => -g)
+
+    # Cada número elevado a n.
+    accion potencia(self, n: any) -> Variable =>
+        _nodo(self.valor.potencia(n), [self], \g, i => g * n * self.valor.potencia(n - 1))
+
+    accion exp(self) -> Variable {
+        fijo y = self.valor.exp()
+        dar _nodo(y, [self], \g, i => g * y)
+    }
+
+    accion log(self) -> Variable => _nodo(self.valor.log(), [self], \g, i => g / self.valor)
+
+    accion raiz(self) -> Variable {
+        fijo y = self.valor.raiz()
+        dar _nodo(y, [self], \g, i => g / (y * 2))
+    }
+
+    accion abs(self) -> Variable => _nodo(self.valor.abs(), [self], \g, i => g * self.valor.signo())
+
+    accion tanh(self) -> Variable {
+        fijo y = self.valor.tanh()
+        dar _nodo(y, [self], \g, i => g * (1 - y * y))
+    }
+
+    accion sigmoide(self) -> Variable {
+        fijo y = self.valor.sigmoide()
+        dar _nodo(y, [self], \g, i => g * y * (1 - y))
+    }
+
+    accion relu(self) -> Variable => _nodo(self.valor.relu(), [self], \g, i => g * self.valor.mayor(0))
+
+    # Como relu, pero suave. Es la aproximación con tanh que usó GPT-2.
+    accion gelu(self) -> Variable {
+        fijo x = self.valor
+        fijo cuadrado = x * x
+        fijo dentro = tensor.tanh((x + cuadrado * x * 0.044715) * 0.7978845608028654)
+        fijo y = x * (dentro + 1) * 0.5
+        dar _nodo(y, [self], \g, i {
+            fijo pendiente = (cuadrado * 0.134145 + 1) * 0.7978845608028654
+            dar g * ((dentro + 1) * 0.5 + x * (1 - dentro * dentro) * pendiente * 0.5)
+        })
+    }
+
+    accion recortar(self, minimo: any, maximo: any) -> Variable =>
+        _nodo(self.valor.recortar(minimo, maximo), [self], \g, i =>
+                g * self.valor.mayor_igual(minimo) * self.valor.menor_igual(maximo))
+
+    accion softmax(self, eje: int = -1) -> Variable {
+        fijo y = self.valor.softmax(eje)
+        dar _nodo(y, [self], \g, i => y * (g - tensor.suma(g * y, eje, verdadero)))
+    }
+
+    accion log_softmax(self, eje: int = -1) -> Variable {
+        fijo y = self.valor.log_softmax(eje)
+        dar _nodo(y, [self], \g, i => g - y.exp() * g.suma(eje, verdadero))
+    }
+
+    # Sin eje, suma todo.
+    accion suma(self, eje: any = nulo, mantener: bool = falso) -> Variable {
+        fijo ejes = _ejes(self, eje)
+        dar _nodo(self.valor.suma(ejes, mantener), [self], \g, i => _repartir(g, self.forma(), ejes))
+    }
+
+    accion media(self, eje: any = nulo, mantener: bool = falso) -> Variable {
+        fijo ejes = _ejes(self, eje)
+        fijo juntos = reducir(ejes, 1, \n, e => n * self.forma()[e])
+        dar _nodo(self.valor.media(ejes, mantener), [self], \g, i => _repartir(g / juntos, self.forma(), ejes))
+    }
+
+    # El más grande de un eje. Si hay empate, el gradiente se reparte.
+    accion max(self, eje: int = -1, mantener: bool = falso) -> Variable {
+        fijo ejes = _ejes(self, eje)
+        fijo ganadores = self.valor.igual(self.valor.max(ejes, verdadero))
+        dar _nodo(self.valor.max(ejes, mantener), [self], \g, i =>
+                _repartir(g, self.forma(), ejes) * ganadores / ganadores.suma(ejes, verdadero))
+    }
+
+    accion reformar(self, forma: [int]) -> Variable =>
+        _nodo(self.valor.reformar(forma), [self], \g, i => g.reformar(self.forma()))
+
+    accion transponer(self, ejes: any = nulo) -> Variable {
+        si ejes == nulo => dar _nodo(self.valor.transponer(), [self], \g, i => g.transponer())
+        fijo cuantos = len(self.forma())
+        fijo vuelta = map(0..cuantos, \e => posicion(map(ejes, \n => (n + cuantos) % cuantos), e))
+        dar _nodo(self.valor.transponer(ejes), [self], \g, i => g.transponer(vuelta))
+    }
+
+    accion expandir(self, forma: [int]) -> Variable =>
+        _nodo(self.valor.expandir(forma), [self], \g, i => g.sumar_a(self.forma()))
+
+    accion cortar(self, eje: int, desde: int, hasta: any = nulo) -> Variable {
+        fijo e = _ejes(self, eje)[0]
+        fijo largo = self.forma()[e]
+        fijo y = self.valor.cortar(e, desde, hasta)
+        dar _nodo(y, [self], \g, i {
+            fijo antes = si desde < 0 { math.max(0, desde + largo) } sino { math.min(desde, largo) }
+            fijo margenes = map(self.forma(), \_n => [0, 0])
+            margenes[e] = [antes, largo - antes - y.forma()[e]]
+            dar g.rellenar(margenes)
+        })
+    }
+
+    # Las filas pedidas, como en una tabla de palabras.
+    accion tomar(self, indices: any, eje: int = 0) -> Variable =>
+        _nodo(self.valor.tomar(indices, eje), [self], \g, i => tensor.sumar_en(self.forma(), indices, g, eje))
+
+    # Producto de matrices, que puede usar cualquiera de las dos transpuesta.
+    accion producto(self, otro: any, girar_a: bool = falso, girar_b: bool = falso) -> Variable {
+        fijo a = self
+        fijo b = _como(otro, self)
+        fijo ejes = len(a.forma())
+        si ejes < 2 || len(b.forma()) < 2 => fallar("producto() de variables necesita matrices: usa reformar([1, -1]) para convertir un vector")
+        dar _nodo(a.valor.producto(b.valor, girar_a, girar_b), [a, b], \g, i {
+            si i == 0 {
+                fijo ga = si girar_a { b.valor.producto(g, girar_b, verdadero) } sino { g.producto(b.valor, falso, !girar_b) }
+                dar ga.sumar_a(a.forma())
+            }
+            # Muchas matrices por la misma son una sola más larga: así se suman de una vez.
+            fijo juntas = len(b.forma()) == 2 && ejes > 2 && !girar_a
+            fijo x = si juntas { a.valor.reformar([-1, a.forma()[ejes - 1]]) } sino { a.valor }
+            fijo h = si juntas { g.reformar([-1, g.forma()[ejes - 1]]) } sino { g }
+            fijo gb = si girar_b { h.producto(x, verdadero, girar_a) } sino { x.producto(h, !girar_a, falso) }
+            dar gb.sumar_a(b.forma())
+        })
+    }
+
+    # Pasa filtros [salidas, canales, alto, ancho] por imágenes [lote, canales, alto, ancho].
+    accion convolucion(self, filtros: Variable, paso: int = 1, relleno: int = 0) -> Variable {
+        fijo forma = self.forma()
+        fijo f = filtros.forma()
+        si len(forma) != 4 || len(f) != 4 || forma[1] != f[1] =>
+            fallar("Las imágenes [lote, canales, alto, ancho] son de {forma} y los filtros [salidas, canales, alto, ancho] de {f}: los canales deben ser iguales")
+        fijo columnas = self.valor.ventanas(f[2], f[3], paso, relleno)
+        fijo planos = filtros.valor.reformar([f[0], -1])
+        fijo alto = (forma[2] + 2 * relleno - f[2]) / paso + 1
+        fijo y = planos.producto(columnas).reformar([forma[0], f[0], alto, -1])
+        dar _nodo(y, [self, filtros], \g, i {
+            fijo h = g.reformar([forma[0], f[0], -1])
+            si i == 0 { dar planos.producto(h, verdadero).desde_ventanas(forma, f[2], f[3], paso, relleno) }
+            dar h.producto(columnas, falso, verdadero).suma(0).reformar(f)
+        })
+    }
+
+    # Achica las imágenes: deja el "max" o la "media" de cada ventana.
+    accion agrupar(self, ventana: int, paso: any = nulo, modo: text = "max") -> Variable {
+        fijo salto = paso ?? ventana
+        fijo y = self.valor.agrupar(ventana, salto, modo)
+        dar _nodo(y, [self], \g, i {
+            fijo [lote, canales, alto, ancho] = self.forma()
+            fijo sueltas = [lote * canales, 1, alto, ancho]
+            fijo lugares = ventana * ventana
+            fijo h = g.reformar([lote * canales, 1, -1])
+            dato partes = nulo
+            si modo == "max" {
+                fijo columnas = self.valor.reformar(sueltas).ventanas(ventana, ventana, salto)
+                partes = tensor.uno_de(columnas.posicion_max(1), lugares, g.precision()).transponer([0, 2, 1]) * h
+            } sino {
+                partes = tensor.expandir(h / lugares, [lote * canales, lugares, h.forma()[2]])
+            }
+            dar partes.desde_ventanas(sueltas, ventana, ventana, salto).reformar(self.forma())
+        })
+    }
+
+    # Deja esos ejes con media 0 y desviación 1.
+    accion normalizar(self, ejes: any = -1, epsilon: float = 0.00001) -> Variable {
+        fijo todos = _ejes(self, ejes)
+        fijo desvio = tensor.raiz(self.valor.varianza(todos, verdadero) + epsilon)
+        fijo y = (self.valor - self.valor.media(todos, verdadero)) / desvio
+        dar _nodo(y, [self], \g, i => (g - g.media(todos, verdadero) - y * tensor.media(g * y, todos, verdadero)) / desvio)
+    }
+
+    # Apaga cada número con esa probabilidad y agranda los demás, para que la red no
+    # dependa de unos pocos. Solo al entrenar.
+    accion descartar(self, probabilidad: float) -> Variable {
+        si !_entrenando || probabilidad <= 0.0 => dar self
+        fijo quedan = tensor.azar(self.forma(), _otra_semilla(), self.valor.precision()).mayor_igual(probabilidad) / (1.0 - probabilidad)
+        dar self * quedan
+    }
+
+    # Calcula el gradiente de este número respecto de cada variable que lo necesita, y lo
+    # suma en su campo 'grad'. Los pasos intermedios se olvidan: solo se puede una vez.
+    accion retropropagar(self) {
+        si !self.necesita => fallar("Este valor no depende de ninguna variable que necesite gradiente")
+        si self.tamano() != 1 => fallar("Los gradientes se calculan desde un solo número, como una pérdida, y este valor tiene {self.tamano()}")
+        fijo orden = _orden_de_calculo(self)
+        self.grad = tensor.unos(self.forma(), self.valor.precision())
+        bucle k en (len(orden) - 1)..=0 paso -1 {
+            fijo v = orden[k]
+            v._marca = 0
+            si v._atras != nulo {
+                bucle i, o en v._origen {
+                    si o.necesita {
+                        fijo g = v._atras(v.grad, i)
+                        o.grad = si o.grad == nulo { g } sino { o.grad + g }
+                    }
+                }
+                v._origen = []
+                v._atras = nulo
+                v.grad = nulo
+            }
+        }
+    }
+}
+
+accion _es_numero(x: any) -> bool {
+    fijo tipo = type_of(x)
+    dar tipo == "float" || tipo == "int"
+}
+
+# Lo que se combina con una variable toma su precisión, salvo que también sea variable.
+accion _como(x: any, otra: Variable) -> Variable {
+    si type_of(x) == "Variable" => dar x
+    dar Variable { valor: tensor.crear(x, otra.valor.precision()) }
+}
+
+accion _nodo(valor: tensor, origen: [any], atras: any) -> Variable {
+    si _grabando {
+        bucle o en origen {
+            si o.necesita => dar Variable { valor: valor, necesita: verdadero, _origen: origen, _atras: atras }
+        }
+    }
+    dar Variable { valor: valor }
+}
+
+accion _ejes(x: Variable, eje: any) -> [int] {
+    fijo cuantos = len(x.forma())
+    si eje == nulo => dar map(0..cuantos, \i => i)
+    fijo pedidos = si type_of(eje) == "list" { eje } sino { [eje] }
+    dar map(pedidos, \e {
+        si e < -cuantos || e >= cuantos => fallar("El eje {e} no existe: hay {cuantos}")
+        dar (e + cuantos) % cuantos
+    })
+}
+
+# Lo contrario de sumar: repite el gradiente en los ejes que se juntaron.
+accion _repartir(g: tensor, forma: [int], ejes: [int]) -> tensor =>
+    g.reformar(map(0..len(forma), \i => si contains(ejes, i) { 1 } sino { forma[i] })).expandir(forma)
+
+# Cada variable después de las que usó. Sin recursión: una red recurrente tiene miles.
+accion _orden_de_calculo(fin: Variable) -> [any] {
+    fijo orden = []
+    fijo pila: [any] = [fin]
+    bucle mientras len(pila) > 0 {
+        fijo v = pila[len(pila) - 1]
+        si v._marca == 0 {
+            v._marca = 1
+            bucle o en v._origen {
+                si o.necesita && o._marca == 0 { push(pila, o) }
+            }
+        } sino {
+            pop(pila)
+            si v._marca == 1 {
+                v._marca = 2
+                push(orden, v)
+            }
+        }
+    }
+    dar orden
+}
+
+# Una variable de la que se quieren gradientes. Recibe números, listas o tensores.
+accion red_variable(valor: any) -> Variable => Variable { valor: tensor.crear(valor, _precision), necesita: verdadero }
+
+# Un dato fijo, como las entradas de una red.
+accion red_constante(valor: any) -> Variable {
+    si type_of(valor) == "Variable" => dar valor
+    dar Variable { valor: tensor.crear(valor, _precision) }
+}
+
+# Une variables por un eje.
+accion red_unir(partes: [any], eje: int = 0) -> Variable {
+    si len(partes) == 0 => fallar("No hay nada que unir")
+    fijo variables = map(partes, red_constante)
+    fijo e = _ejes(variables[0], eje)[0]
+    fijo inicios = [0]
+    bucle v en variables { push(inicios, inicios[len(inicios) - 1] + v.forma()[e]) }
+    dar _nodo(tensor.unir(map(variables, \v => v.valor), e), variables, \g, i => g.cortar(e, inicios[i], inicios[i + 1]))
+}
+
+# Compara los gradientes de una acción con los que resultan de mover un poco cada número, y
+# da la diferencia más grande. Para creerle, usa antes red_precision("f64").
+accion red_revisar_gradiente(calculo: accion, variables: [any], paso: float = 0.000001) -> float {
+    bucle v en variables { v.grad = nulo }
+    calculo().retropropagar()
+    dato peor = 0.0
+    bucle v en variables {
+        fijo original = v.valor
+        fijo sacado = v.grad ?? tensor.ceros(v.forma(), "f64")
+        v.grad = nulo
+        bucle k en 0..v.tamano() {
+            fijo mover = tensor.reformar(tensor.uno_de(k, v.tamano()), v.forma()) * paso
+            v.valor = original + mover
+            fijo arriba = calculo().numero()
+            v.valor = original - mover
+            fijo abajo = calculo().numero()
+            fijo esperado = (arriba - abajo) / (2.0 * paso)
+            peor = math.max(peor, math.abs(esperado - sacado.reformar([-1])[k]))
+        }
+        v.valor = original
+    }
+    dar float(peor)
+}
+
+# ---------- Capas ----------
+
+# Lo que debe saber hacer una capa. Para crear una propia basta con 'adelante' y, si tiene
+# algo que aprender, 'pesos'.
+contrato Capa {
+    accion adelante(self, x: any)
+    # Las variables que se guardan con el modelo, por su nombre.
+    accion pesos(self) -> map => {}
+    # Lo necesario para volver a crearla al cargar un modelo.
+    accion describir(self) -> map => { capa: "propia" }
+}
+
+# Un peso nuevo con números al azar entre -limite y limite.
+accion _peso(forma: [int], limite: float) -> Variable {
+    si _cargando => dar Variable { valor: tensor.ceros([0], _precision), necesita: verdadero, _forma: forma }
+    dar Variable { valor: (tensor.azar(forma, _otra_semilla(), _precision) * 2 - 1) * limite, necesita: verdadero }
+}
+
+accion _peso_fijo(forma: [int], valor: float, aprende: bool = verdadero) -> Variable {
+    si _cargando => dar Variable { valor: tensor.ceros([0], _precision), necesita: aprende, _forma: forma }
+    dar Variable { valor: tensor.lleno(forma, valor, _precision), necesita: aprende }
+}
+
+accion _al_menos(numeros: map, minimo: int = 1) {
+    bucle nombre, n en numeros {
+        si type_of(n) != "int" || n < minimo => fallar("'{nombre}' debe ser un entero desde {minimo}, no {n}")
+    }
+}
+
+accion _probabilidad(p: any) -> float {
+    fijo valor = float(p)
+    si !(valor >= 0.0 && valor < 1.0) => fallar("La probabilidad de descartar va de 0 a antes de 1, no {p}")
+    dar valor
+}
+
+# Cada salida combina todas las entradas: y = x · peso + sesgo
+estructura CapaDensa: Capa {
+    entradas: int
+    salidas: int
+    peso: Variable
+    sesgo: any
+
+    accion adelante(self, x: any) -> Variable {
+        fijo forma = x.forma()
+        si len(forma) == 0 || forma[len(forma) - 1] != self.entradas =>
+            fallar("La capa densa espera {self.entradas} números por fila, y recibió datos de forma {forma}")
+        fijo filas = si len(forma) == 1 { x.reformar([1, self.entradas]) } sino { x }
+        fijo y = filas.producto(self.peso, falso, verdadero)
+        fijo z = si self.sesgo == nulo { y } sino { y + self.sesgo }
+        dar si len(forma) == 1 { z.reformar([self.salidas]) } sino { z }
+    }
+    accion pesos(self) -> map => si self.sesgo == nulo { { peso: self.peso } } sino { { peso: self.peso, sesgo: self.sesgo } }
+    accion describir(self) -> map => { capa: "densa", entradas: self.entradas, salidas: self.salidas, sesgo: self.sesgo != nulo }
+}
+
+accion capa_densa(entradas: int, salidas: int, sesgo: bool = verdadero) -> CapaDensa {
+    _al_menos({ entradas, salidas })
+    fijo limite = 1.0 / math.sqrt(entradas)
+    dar CapaDensa {
+        entradas: entradas,
+        salidas: salidas,
+        peso: _peso([salidas, entradas], limite),
+        sesgo: si sesgo { _peso([salidas], limite) } sino { nulo }
+    }
+}
+
+# Busca los mismos dibujos en todas las partes de una imagen [lote, canales, alto, ancho].
+estructura CapaConvolucion: Capa {
+    canales: int
+    filtros: int
+    tamano: int
+    paso: int
+    relleno: int
+    peso: Variable
+    sesgo: Variable
+
+    accion adelante(self, x: any) -> Variable =>
+        x.convolucion(self.peso, self.paso, self.relleno) + self.sesgo.reformar([self.filtros, 1, 1])
+    accion pesos(self) -> map => { peso: self.peso, sesgo: self.sesgo }
+    accion describir(self) -> map =>
+        { capa: "convolucion", canales: self.canales, filtros: self.filtros, tamano: self.tamano, paso: self.paso, relleno: self.relleno }
+}
+
+accion capa_convolucion(canales: int, filtros: int, tamano: int, paso: int = 1, relleno: int = 0) -> CapaConvolucion {
+    _al_menos({ canales, filtros, tamano, paso })
+    _al_menos({ relleno }, 0)
+    fijo limite = 1.0 / math.sqrt(canales * tamano * tamano)
+    dar CapaConvolucion {
+        canales: canales,
+        filtros: filtros,
+        tamano: tamano,
+        paso: paso,
+        relleno: relleno,
+        peso: _peso([filtros, canales, tamano, tamano], limite),
+        sesgo: _peso([filtros], limite)
+    }
+}
+
+# Achica las imágenes: deja lo más importante de cada ventana.
+estructura CapaAgrupar: Capa {
+    ventana: int
+    paso: int
+    modo: text
+
+    accion adelante(self, x: any) -> Variable => x.agrupar(self.ventana, self.paso, self.modo)
+    accion describir(self) -> map => { capa: "agrupar", ventana: self.ventana, paso: self.paso, modo: self.modo }
+}
+
+accion capa_agrupar(ventana: int, paso: any = nulo, modo: text = "max") -> CapaAgrupar {
+    fijo salto = paso ?? ventana
+    _al_menos({ ventana, paso: salto })
+    si !contains(["max", "media"], modo) => fallar("Se agrupa con \"max\" o \"media\", no con '{modo}'")
+    dar CapaAgrupar { ventana: ventana, paso: salto, modo: modo }
+}
+
+# Pone los datos de cada ejemplo en una sola fila.
+estructura CapaAplanar: Capa {
+    accion adelante(self, x: any) -> Variable => x.reformar([x.forma()[0], -1])
+    accion describir(self) -> map => { capa: "aplanar" }
+}
+
+accion capa_aplanar() -> CapaAplanar => CapaAplanar {}
+
+# Deja cada fila con media 0 y desviación 1, y aprende cuánto moverla. Ayuda a entrenar
+# redes de muchas capas.
+estructura CapaNormalizar: Capa {
+    tamano: int
+    escala: Variable
+    sesgo: Variable
+
+    accion adelante(self, x: any) -> Variable => x.normalizar(-1) * self.escala + self.sesgo
+    accion pesos(self) -> map => { escala: self.escala, sesgo: self.sesgo }
+    accion describir(self) -> map => { capa: "normalizar", tamano: self.tamano }
+}
+
+accion capa_normalizar(tamano: int) -> CapaNormalizar {
+    _al_menos({ tamano })
+    dar CapaNormalizar { tamano: tamano, escala: _peso_fijo([tamano], 1.0), sesgo: _peso_fijo([tamano], 0.0) }
+}
+
+# Normaliza cada canal con los ejemplos del lote. Al usar la red emplea los promedios que
+# juntó al entrenar.
+estructura CapaNormalizarLote: Capa {
+    canales: int
+    escala: Variable
+    sesgo: Variable
+    media: Variable
+    varianza: Variable
+
+    accion adelante(self, x: any) -> Variable {
+        fijo ejes = len(x.forma())
+        si ejes < 2 || x.forma()[1] != self.canales => fallar("Esta capa espera {self.canales} canales, y recibió {x.forma()}")
+        fijo forma = [self.canales, ...map(2..ejes, \_i => 1)]
+        fijo otros = [0, ...map(2..ejes, \i => i)]
+        fijo escala = self.escala.reformar(forma)
+        fijo sesgo = self.sesgo.reformar(forma)
+        si !_entrenando {
+            fijo desvio = tensor.raiz(self.varianza.valor.reformar(forma) + 0.00001)
+            dar (x - self.media.valor.reformar(forma)) / desvio * escala + sesgo
+        }
+        fijo n = x.tamano() / self.canales
+        si n < 2 => fallar("Para normalizar por lotes hace falta más de un ejemplo en cada lote")
+        self.media.valor = self.media.valor * 0.9 + x.valor.media(otros) * 0.1
+        self.varianza.valor = self.varianza.valor * 0.9 + x.valor.varianza(otros) * (0.1 * float(n) / float(n - 1))
+        dar x.normalizar(otros) * escala + sesgo
+    }
+    accion pesos(self) -> map => { escala: self.escala, sesgo: self.sesgo, media: self.media, varianza: self.varianza }
+    accion describir(self) -> map => { capa: "normalizar_lote", canales: self.canales }
+}
+
+accion capa_normalizar_lote(canales: int) -> CapaNormalizarLote {
+    _al_menos({ canales })
+    dar CapaNormalizarLote {
+        canales: canales,
+        escala: _peso_fijo([canales], 1.0),
+        sesgo: _peso_fijo([canales], 0.0),
+        media: _peso_fijo([canales], 0.0, falso),
+        varianza: _peso_fijo([canales], 1.0, falso)
+    }
+}
+
+# Al entrenar, apaga números al azar. Evita que la red memorice.
+estructura CapaDescartar: Capa {
+    probabilidad: float
+
+    accion adelante(self, x: any) -> Variable => x.descartar(self.probabilidad)
+    accion describir(self) -> map => { capa: "descartar", probabilidad: self.probabilidad }
+}
+
+accion capa_descartar(probabilidad: any = 0.5) -> CapaDescartar => CapaDescartar { probabilidad: _probabilidad(probabilidad) }
+
+# Cambia cada número de palabra por una lista de números que la red aprende.
+estructura CapaIncrustar: Capa {
+    cantidad: int
+    tamano: int
+    peso: Variable
+
+    accion adelante(self, x: any) -> Variable => self.peso.tomar(x.valor)
+    accion pesos(self) -> map => { peso: self.peso }
+    accion describir(self) -> map => { capa: "incrustar", cantidad: self.cantidad, tamano: self.tamano }
+}
+
+accion capa_incrustar(cantidad: int, tamano: int) -> CapaIncrustar {
+    _al_menos({ cantidad, tamano })
+    dar CapaIncrustar { cantidad: cantidad, tamano: tamano, peso: _peso_normal([cantidad, tamano]) }
+}
+
+accion _peso_normal(forma: [int]) -> Variable {
+    si _cargando => dar Variable { valor: tensor.ceros([0], _precision), necesita: verdadero, _forma: forma }
+    dar Variable { valor: tensor.normal(forma, _otra_semilla(), _precision) * 0.02, necesita: verdadero }
+}
+
+# Suma a cada lugar de una secuencia algo propio de ese lugar, para que la atención sepa
+# qué va antes y qué después.
+estructura CapaPosicion: Capa {
+    largo: int
+    tamano: int
+    peso: Variable
+
+    accion adelante(self, x: any) -> Variable {
+        fijo t = x.forma()[len(x.forma()) - 2]
+        si t > self.largo => fallar("La secuencia tiene {t} lugares y esta red admite {self.largo}")
+        dar x + self.peso.cortar(0, 0, t)
+    }
+    accion pesos(self) -> map => { peso: self.peso }
+    accion describir(self) -> map => { capa: "posicion", largo: self.largo, tamano: self.tamano }
+}
+
+accion capa_posicion(largo: int, tamano: int) -> CapaPosicion {
+    _al_menos({ largo, tamano })
+    dar CapaPosicion { largo: largo, tamano: tamano, peso: _peso_normal([largo, tamano]) }
+}
+
+# Lee una secuencia [lote, pasos, entradas] en orden y recuerda lo importante (GRU).
+estructura CapaRecurrente: Capa {
+    entradas: int
+    ocultas: int
+    todas: bool
+    peso_x: Variable
+    peso_h: Variable
+    sesgo_x: Variable
+    sesgo_h: Variable
+
+    accion adelante(self, x: any) -> Variable {
+        fijo forma = x.forma()
+        si len(forma) != 3 || forma[2] != self.entradas || forma[1] == 0 =>
+            fallar("La capa recurrente espera datos [lote, pasos, {self.entradas}], y recibió {forma}")
+        fijo n = self.ocultas
+        # Lo que aporta la entrada, para todos los pasos de una vez.
+        fijo entrada = x.producto(self.peso_x, falso, verdadero) + self.sesgo_x
+        dato h = Variable { valor: tensor.ceros([forma[0], n], x.valor.precision()) }
+        fijo pasos = []
+        bucle t en 0..forma[1] {
+            fijo a = entrada.cortar(1, t, t + 1).reformar([forma[0], 3 * n])
+            fijo b = h.producto(self.peso_h, falso, verdadero) + self.sesgo_h
+            fijo olvidar = (a.cortar(1, 0, n) + b.cortar(1, 0, n)).sigmoide()
+            fijo mantener = (a.cortar(1, n, 2 * n) + b.cortar(1, n, 2 * n)).sigmoide()
+            fijo nuevo = (a.cortar(1, 2 * n) + olvidar * b.cortar(1, 2 * n)).tanh()
+            h = nuevo + mantener * (h - nuevo)
+            si self.todas { push(pasos, h.reformar([forma[0], 1, n])) }
+        }
+        dar si self.todas { red_unir(pasos, 1) } sino { h }
+    }
+    accion pesos(self) -> map => { peso_x: self.peso_x, peso_h: self.peso_h, sesgo_x: self.sesgo_x, sesgo_h: self.sesgo_h }
+    accion describir(self) -> map => { capa: "recurrente", entradas: self.entradas, ocultas: self.ocultas, todas: self.todas }
+}
+
+# Con 'todas' da lo que recuerda en cada paso; si no, solo en el último.
+accion capa_recurrente(entradas: int, ocultas: int, todas: bool = falso) -> CapaRecurrente {
+    _al_menos({ entradas, ocultas })
+    fijo limite = 1.0 / math.sqrt(ocultas)
+    dar CapaRecurrente {
+        entradas: entradas,
+        ocultas: ocultas,
+        todas: todas,
+        peso_x: _peso([3 * ocultas, entradas], limite),
+        peso_h: _peso([3 * ocultas, ocultas], limite),
+        sesgo_x: _peso([3 * ocultas], limite),
+        sesgo_h: _peso([3 * ocultas], limite)
+    }
+}
+
+# Cada lugar de una secuencia [lote, pasos, tamano] mira a los demás y toma lo que le sirve.
+# Si es causal solo mira hacia atrás, como necesita un modelo que escribe.
+estructura CapaAtencion: Capa {
+    tamano: int
+    cabezas: int
+    causal: bool
+    descarte: float
+    mirar: CapaDensa
+    salida: CapaDensa
+
+    accion adelante(self, x: any) -> Variable {
+        fijo [lote, pasos, _tamano] = x.forma()
+        fijo ancho = self.tamano / self.cabezas
+        # Preguntas, claves y valores de cada cabeza: [3, lote, cabezas, pasos, ancho]
+        fijo partes = self.mirar.adelante(x).reformar([lote, pasos, 3, self.cabezas, ancho]).transponer([2, 0, 3, 1, 4])
+        accion parte(i: int) -> Variable => partes.cortar(0, i, i + 1).reformar([lote, self.cabezas, pasos, ancho])
+        dato puntajes = parte(0).producto(parte(1), falso, verdadero) / math.sqrt(ancho)
+        si self.causal {
+            fijo unos = tensor.unos([pasos, pasos], x.valor.precision())
+            puntajes = puntajes + (tensor.triangular(unos) - 1) * 1e9
+        }
+        fijo y = puntajes.softmax().descartar(self.descarte).producto(parte(2))
+        dar self.salida.adelante(y.transponer([0, 2, 1, 3]).reformar([lote, pasos, self.tamano])).descartar(self.descarte)
+    }
+    accion pesos(self) -> map => { ..._con_prefijo("mirar", self.mirar.pesos()), ..._con_prefijo("salida", self.salida.pesos()) }
+    accion describir(self) -> map =>
+        { capa: "atencion", tamano: self.tamano, cabezas: self.cabezas, causal: self.causal, descartar: self.descarte }
+}
+
+accion capa_atencion(tamano: int, cabezas: int, causal: bool = falso, descartar: any = 0.0) -> CapaAtencion {
+    _al_menos({ tamano, cabezas })
+    si tamano % cabezas != 0 => fallar("El tamaño ({tamano}) debe poder repartirse entre las {cabezas} cabezas")
+    dar CapaAtencion {
+        tamano: tamano,
+        cabezas: cabezas,
+        causal: causal,
+        descarte: _probabilidad(descartar),
+        mirar: capa_densa(tamano, 3 * tamano),
+        salida: capa_densa(tamano, tamano)
+    }
+}
+
+# Una función sin nada que aprender, entre capa y capa.
+estructura CapaFuncion: Capa {
+    nombre: text
+
+    accion adelante(self, x: any) -> Variable => segun self.nombre {
+        "relu" => x.relu()
+        "tanh" => x.tanh()
+        "sigmoide" => x.sigmoide()
+        "gelu" => x.gelu()
+        "softmax" => x.softmax()
+        _ => fallar("La función '{self.nombre}' no existe: hay relu, tanh, sigmoide, gelu y softmax")
+    }
+    accion describir(self) -> map => { capa: "funcion", nombre: self.nombre }
+}
+
+accion capa_funcion(nombre: text) -> CapaFuncion {
+    si !contains(["relu", "tanh", "sigmoide", "gelu", "softmax"], nombre) =>
+        fallar("La función '{nombre}' no existe: hay relu, tanh, sigmoide, gelu y softmax")
+    dar CapaFuncion { nombre: nombre }
+}
+accion capa_relu() -> CapaFuncion => capa_funcion("relu")
+accion capa_tanh() -> CapaFuncion => capa_funcion("tanh")
+accion capa_sigmoide() -> CapaFuncion => capa_funcion("sigmoide")
+accion capa_gelu() -> CapaFuncion => capa_funcion("gelu")
+accion capa_softmax() -> CapaFuncion => capa_funcion("softmax")
+
+# Suma lo que entra con lo que sale de sus capas: así se entrenan redes profundas.
+estructura CapaResidual: Capa {
+    capas: [any]
+
+    accion adelante(self, x: any) -> Variable => x + reducir(self.capas, x, \dentro, capa => capa.adelante(dentro))
+    accion pesos(self) -> map => _pesos_de(self.capas)
+    accion describir(self) -> map => { capa: "residual", capas: map(self.capas, \c => c.describir()) }
+}
+
+accion capa_residual(capas: [any]) -> CapaResidual => CapaResidual { capas: capas }
+
+# El bloque de los modelos de lenguaje: atención y después una red de dos capas densas.
+accion capa_transformador(tamano: int, cabezas: int, causal: bool = verdadero, descartar: any = 0.0) -> CapaSecuencia =>
+    capa_secuencia([
+        capa_residual([capa_normalizar(tamano), capa_atencion(tamano, cabezas, causal, descartar)]),
+        capa_residual([
+            capa_normalizar(tamano),
+            capa_densa(tamano, 4 * tamano),
+            capa_gelu(),
+            capa_densa(4 * tamano, tamano),
+            capa_descartar(descartar)
+        ])
+    ])
+
+# Varias capas una tras otra, como si fueran una.
+estructura CapaSecuencia: Capa {
+    capas: [any]
+
+    accion adelante(self, x: any) -> Variable => reducir(self.capas, x, \dentro, capa => capa.adelante(dentro))
+    accion pesos(self) -> map => _pesos_de(self.capas)
+    accion describir(self) -> map => { capa: "secuencia", capas: map(self.capas, \c => c.describir()) }
+}
+
+accion capa_secuencia(capas: [any]) -> CapaSecuencia => CapaSecuencia { capas: capas }
+
+accion _con_prefijo(prefijo: text, pesos: map) -> map {
+    fijo salida = {}
+    bucle nombre, v en pesos { salida["{prefijo}.{nombre}"] = v }
+    dar salida
+}
+
+accion _pesos_de(capas: [any]) -> map {
+    dato todos = {}
+    bucle i, capa en capas { todos = { ...todos, ..._con_prefijo(text(i), capa.pesos()) } }
+    dar todos
+}
+
+# Vuelve a crear una capa a partir de lo que dice de ella un archivo.
+accion _crear_capa(d: any) {
+    si type_of(d) != "map" => fallar("El archivo describe mal una capa")
+    dar segun d?.capa {
+        "densa" => capa_densa(d.entradas, d.salidas, d.sesgo)
+        "convolucion" => capa_convolucion(d.canales, d.filtros, d.tamano, d.paso, d.relleno)
+        "agrupar" => capa_agrupar(d.ventana, d.paso, d.modo)
+        "aplanar" => capa_aplanar()
+        "normalizar" => capa_normalizar(d.tamano)
+        "normalizar_lote" => capa_normalizar_lote(d.canales)
+        "descartar" => capa_descartar(d.probabilidad)
+        "incrustar" => capa_incrustar(d.cantidad, d.tamano)
+        "posicion" => capa_posicion(d.largo, d.tamano)
+        "recurrente" => capa_recurrente(d.entradas, d.ocultas, d.todas)
+        "atencion" => capa_atencion(d.tamano, d.cabezas, d.causal, d.descartar)
+        "funcion" => capa_funcion(d.nombre)
+        "residual" => capa_residual(map(d.capas, _crear_capa))
+        "secuencia" => capa_secuencia(map(d.capas, _crear_capa))
+        "propia" => fallar("La red tiene capas propias de otro programa: créala con ellas y usa modelo.cargar_pesos(ruta)")
+        _ => fallar("El archivo usa una capa que esta versión de Umbrix no conoce: '{d?.capa}'")
+    }
+}
+
+# ---------- Pérdidas ----------
+
+# Las respuestas con la forma de lo predicho, si tienen la misma cantidad de números. Sin
+# esto [n, 1] y [n] se combinarían en una tabla de n x n sin que nadie lo note.
+accion _respuestas(predicho: Variable, y: any) -> tensor {
+    fijo t = tensor.crear(y, predicho.valor.precision())
+    si t.tamano() != predicho.tamano() => fallar("La red dio datos de forma {predicho.forma()} y las respuestas son de {t.forma()}")
+    dar t.reformar(predicho.forma())
+}
+
+# Para elegir una clase: recibe un puntaje por clase y el número de la correcta. Las
+# respuestas -1 no se cuentan. Es la entropía cruzada.
+accion perdida_clases(puntajes: Variable, y: any) -> Variable {
+    fijo forma = puntajes.forma()
+    fijo clases = forma[len(forma) - 1]
+    fijo todas = tensor.reformar(y, [-1])
+    si todas.tamano() * clases != puntajes.tamano() || todas.tamano() == 0 =>
+        fallar("Hay puntajes de forma {forma} para {todas.tamano()} respuestas: debe haber una fila de puntajes por respuesta")
+    fijo z = puntajes.valor.reformar([-1, clases])
+    fijo cuentan = tensor.como(todas.mayor_igual(0), z.precision())
+    fijo n = cuentan.suma()
+    si n == 0.0 => fallar("Todas las respuestas son -1: no hay nada que aprender de ellas")
+    si todas.max() >= float(clases) => fallar("Hay una respuesta de clase {todas.max()}, pero la red solo tiene {clases} (de la 0 a la {clases - 1})")
+    fijo correctas = todas.recortar(0, clases)
+    fijo log_p = z.log_softmax()
+    fijo valor = log_p.juntar(correctas.reformar([-1, 1])).reformar([-1]) * cuentan
+    dar _nodo(valor.suma([0]) / -n, [puntajes], \g, i {
+        fijo sobra = log_p.exp() - tensor.uno_de(correctas, clases, z.precision())
+        dar tensor.reformar(sobra * cuentan.reformar([-1, 1]) * (g / n), forma)
+    })
+}
+
+# Para dos opciones: recibe un puntaje cualquiera y si la respuesta es 1 o 0.
+accion perdida_si_no(puntajes: Variable, y: any) -> Variable {
+    fijo z = puntajes.valor
+    fijo t = _respuestas(puntajes, y)
+    fijo valor = z.relu() - z * t + tensor.log(tensor.exp(-z.abs()) + 1)
+    dar _nodo(tensor.lleno([], valor.media(), z.precision()), [puntajes], \g, i => (z.sigmoide() - t) * (g / puntajes.tamano()))
+}
+
+# Para predecir cantidades: el promedio de los errores al cuadrado.
+accion perdida_cuadrado(predicho: Variable, y: any) -> Variable {
+    fijo sobra = predicho - _respuestas(predicho, y)
+    dar (sobra * sobra).media()
+}
+
+# Como la anterior, pero le afectan menos los datos muy raros.
+accion perdida_absoluta(predicho: Variable, y: any) -> Variable => (predicho - _respuestas(predicho, y)).abs().media()
+
+accion _perdida_llamada(cual: any) {
+    si type_of(cual) == "act" => dar cual
+    dar segun cual {
+        "clases" => perdida_clases
+        "si_no" => perdida_si_no
+        "cuadrado" => perdida_cuadrado
+        "absoluta" => perdida_absoluta
+        _ => fallar("La pérdida '{cual}' no existe: usa \"clases\", \"si_no\", \"cuadrado\", \"absoluta\" o una acción tuya")
+    }
+}
+
+# ---------- Optimizadores ----------
+
+# Baja por la pendiente. Con momento, sigue un poco en la dirección que traía.
+estructura OptimizadorSGD {
+    tasa: float
+    momento: float = 0.0
+    decaimiento: float = 0.0
+    _impulsos: map = {}
+
+    accion paso(self, parametros: [any], factor: float = 1.0) {
+        bucle i, p en parametros {
+            si p.grad != nulo {
+                dato g = si self.decaimiento > 0.0 { p.grad + p.valor * self.decaimiento } sino { p.grad }
+                si self.momento > 0.0 {
+                    si contains(self._impulsos, text(i)) { g = self._impulsos[text(i)] * self.momento + g }
+                    self._impulsos[text(i)] = g
+                }
+                p.valor = p.valor - g * (self.tasa * factor)
+            }
+        }
+    }
+}
+
+accion optimizador_sgd(tasa: any = 0.01, momento: any = 0.9, decaimiento: any = 0.0) -> OptimizadorSGD =>
+    OptimizadorSGD { tasa: float(tasa), momento: float(momento), decaimiento: float(decaimiento) }
+
+# Ajusta el tamaño de cada paso según cómo han sido los gradientes de cada peso. Con
+# 'separado' los pesos se achican aparte, y entonces es AdamW.
+estructura OptimizadorAdam {
+    tasa: float
+    beta1: float = 0.9
+    beta2: float = 0.999
+    epsilon: float = 0.00000001
+    decaimiento: float = 0.0
+    separado: bool = falso
+    _pasos: int = 0
+    _medias: map = {}
+    _cuadrados: map = {}
+
+    accion paso(self, parametros: [any], factor: float = 1.0) {
+        self._pasos += 1
+        fijo tasa = self.tasa * factor
+        fijo c1 = 1.0 - math.pow(self.beta1, self._pasos)
+        fijo c2 = 1.0 - math.pow(self.beta2, self._pasos)
+        bucle i, p en parametros {
+            si p.grad != nulo {
+                fijo clave = text(i)
+                fijo g = si self.decaimiento > 0.0 && !self.separado { p.grad + p.valor * self.decaimiento } sino { p.grad }
+                dato m = g * (1.0 - self.beta1)
+                dato v = g * g * (1.0 - self.beta2)
+                si contains(self._medias, clave) {
+                    m = self._medias[clave] * self.beta1 + m
+                    v = self._cuadrados[clave] * self.beta2 + v
+                }
+                self._medias[clave] = m
+                self._cuadrados[clave] = v
+                fijo cambio = m * (tasa / c1) / (tensor.raiz(v / c2) + self.epsilon)
+                fijo base = si self.separado { p.valor * (1.0 - tasa * self.decaimiento) } sino { p.valor }
+                p.valor = base - cambio
+            }
+        }
+    }
+}
+
+accion optimizador_adam(tasa: any = 0.001, decaimiento: any = 0.0) -> OptimizadorAdam =>
+    OptimizadorAdam { tasa: float(tasa), decaimiento: float(decaimiento) }
+
+accion optimizador_adamw(tasa: any = 0.001, decaimiento: any = 0.01) -> OptimizadorAdam =>
+    OptimizadorAdam { tasa: float(tasa), decaimiento: float(decaimiento), separado: verdadero }
+
+# Achica todos los gradientes juntos si su largo pasa del máximo. Da el largo que tenían.
+accion red_recortar_gradientes(parametros: [any], maximo: any) -> float {
+    dato suma = 0.0
+    bucle p en parametros {
+        si p.grad != nulo { suma += tensor.suma(p.grad * p.grad) }
+    }
+    fijo largo = math.sqrt(suma)
+    fijo factor = float(maximo) / (largo + 0.000001)
+    si factor < 1.0 {
+        bucle p en parametros {
+            si p.grad != nulo { p.grad = p.grad * factor }
+        }
+    }
+    dar largo
+}
+
+# Los planes dicen por cuánto se multiplica la tasa en cada paso.
+
+# Sube de a poco durante el calentamiento (una parte del total) y luego baja suavemente.
+accion plan_coseno(calentar: any = 0.1, minimo: any = 0.0) {
+    fijo final = float(minimo)
+    dar \paso, total {
+        fijo subida = math.max(1.0, float(calentar) * float(total))
+        si float(paso) < subida { dar float(paso + 1) / subida }
+        fijo avance = (float(paso) - subida) / math.max(1.0, float(total) - subida)
+        dar final + (1.0 - final) * 0.5 * (1.0 + math.cos(math.pi * math.min(1.0, avance)))
+    }
+}
+
+# Baja de golpe varias veces: con partes = 3 y factor = 0.1, la tasa es 1, 0.1 y 0.01.
+accion plan_escalones(partes: int = 3, factor: any = 0.1) {
+    _al_menos({ partes })
+    dar \paso, total => math.pow(float(factor), math.min(partes - 1, paso * partes / math.max(1, total)))
+}
+
+# ---------- La red ----------
+
+fijo _OPCIONES = [
+    "perdida", "epocas", "lote", "optimizador", "tasa", "validacion", "paciencia", "recorte", "plan", "semilla",
+    "mostrar", "al_terminar_epoca"
+]
+
+# Lo que pasó durante un entrenamiento.
+estructura HistoriaRed {
+    # Una por época: { epoca, perdida, segundos } y, si hay, { acierto, validacion, acierto_validacion }
+    epocas: [map]
+    mejor: int
+    segundos: float
+    # Verdadero si paró antes porque dejó de mejorar.
+    detenida: bool
+
+    # Dibujo de la pérdida en HTML, para una página o un informe.
+    accion grafico(self, titulo: text = "Entrenamiento") -> text {
+        fijo series = { "Entrenamiento": map(self.epocas, \e => e.perdida) }
+        si len(self.epocas) > 0 && contains(self.epocas[0], "validacion") {
+            series["Validación"] = map(self.epocas, \e => e.validacion)
+        }
+        dar chart_lineas(titulo, map(self.epocas, \e => e.epoca), series, { eje_x: "Época", eje_y: "Pérdida" })
+    }
+}
+
+estructura Red: Capa {
+    capas: [any]
+    # Lo que quieras guardar junto al modelo: nombres de las clases, cómo preparar los datos...
+    notas: map = {}
+
+    accion adelante(self, x: any) -> Variable {
+        fijo entrada = si type_of(x) == "Variable" { x } sino { Variable { valor: tensor.crear(x, self._tipo()) } }
+        dar reducir(self.capas, entrada, \dentro, capa => capa.adelante(dentro))
+    }
+
+    accion pesos(self) -> map => _pesos_de(self.capas)
+    accion parametros(self) -> [any] => filter(valores(self.pesos()), \p => p.necesita)
+    accion describir(self) -> map => { capa: "secuencia", capas: map(self.capas, \c => c.describir()) }
+
+    accion _tipo(self) -> text {
+        fijo pesos = valores(self.pesos())
+        dar si len(pesos) == 0 { _precision } sino { tensor.precision(pesos[0].valor) }
+    }
+
+    # Lo que da la red para cada fila de x, como tensor.
+    accion predecir(self, x: any, lote: int = 256) -> tensor {
+        _al_menos({ lote })
+        fijo datos = tensor.crear(x, self._tipo())
+        si len(datos) == 0 => fallar("No hay datos para predecir")
+        dar red_sin_gradientes(\() => red_como_entrenando(falso, \() {
+            fijo partes = []
+            bucle desde en 0..len(datos) paso lote { push(partes, self.adelante(datos.cortar(0, desde, desde + lote)).valor) }
+            dar tensor.unir(partes)
+        }))
+    }
+
+    # El número de la clase con más puntaje para cada fila.
+    accion clases(self, x: any) -> [int] => tensor.enteros(tensor.posicion_max(self.predecir(x), -1))
+
+    # La probabilidad de cada clase, si la red se entrenó con la pérdida "clases".
+    accion probabilidades(self, x: any) -> tensor => tensor.softmax(self.predecir(x))
+
+    # { perdida, acierto }. El acierto, de 0 a 1, solo está si se eligen clases.
+    accion evaluar(self, x: any, y: any, perdida: any = "clases", lote: int = 256) -> map {
+        _al_menos({ lote })
+        fijo calcular = _perdida_llamada(perdida)
+        fijo tipo = self._tipo()
+        fijo datos = tensor.crear(x, tipo)
+        fijo respuestas = tensor.crear(y, tipo)
+        _mismas_filas(datos, respuestas)
+        dar red_sin_gradientes(\() => red_como_entrenando(falso, \() {
+            dato suma = 0.0
+            dato buenas = 0.0
+            dato contadas = 0.0
+            bucle desde en 0..len(datos) paso lote {
+                fijo t = respuestas.cortar(0, desde, desde + lote)
+                fijo salida = self.adelante(datos.cortar(0, desde, desde + lote))
+                suma += calcular(salida, t).numero() * float(len(t))
+                fijo [bien, todas] = _aciertos(salida.valor, t, perdida)
+                buenas += bien
+                contadas += todas
+            }
+            fijo r = { perdida: suma / float(len(datos)) }
+            si contadas > 0.0 { r.acierto = buenas / contadas }
+            dar r
+        }))
+    }
+
+    # Aprende de los ejemplos. Opciones, todas con un valor de partida razonable:
+    #   perdida: "clases"       o "si_no", "cuadrado", "absoluta", o una acción (salida, y)
+    #   epocas: 10              cuántas veces ve todos los datos
+    #   lote: 32                ejemplos por paso
+    #   optimizador: "adamw"    o "adam", "sgd", o uno creado con optimizador_...
+    #   tasa: 0.001             tamaño de los pasos
+    #   validacion: 0.2         parte que aparta para medirse, o [x, y]
+    #   paciencia: 5            para si no mejora en 5 épocas, y vuelve a la mejor
+    #   recorte: 1.0            largo máximo de los gradientes
+    #   plan: "coseno"          cómo cambia la tasa; también una acción (paso, total)
+    #   semilla: 0              con la misma, el entrenamiento se repite igual
+    #   mostrar: verdadero      va contando cómo va
+    #   al_terminar_epoca       acción que recibe los datos de cada época
+    accion entrenar(self, x: any, y: any, opciones: map = {}) -> HistoriaRed {
+        bucle nombre en opciones {
+            si !contains(_OPCIONES, nombre) => fallar("La opción '{nombre}' no existe. Hay: {join(_OPCIONES, ", ")}")
+        }
+        fijo perdida = opciones?.perdida ?? "clases"
+        fijo calcular = _perdida_llamada(perdida)
+        fijo epocas = opciones?.epocas ?? 10
+        fijo lote = opciones?.lote ?? 32
+        _al_menos({ epocas, lote })
+        fijo semilla = opciones?.semilla ?? 0
+        fijo paciencia = opciones?.paciencia
+        si paciencia != nulo { _al_menos({ paciencia }) }
+        fijo mostrar = opciones?.mostrar ?? verdadero
+        fijo optimizador = _optimizador_llamado(opciones?.optimizador ?? "adamw", opciones?.tasa)
+        fijo plan = _plan_llamado(opciones?.plan)
+        fijo tipo = self._tipo()
+        dato datos = tensor.crear(x, tipo)
+        dato respuestas = tensor.crear(y, tipo)
+        _mismas_filas(datos, respuestas)
+
+        # Lo que se aparta para medir.
+        dato x_val = nulo
+        dato y_val = nulo
+        fijo validacion = opciones?.validacion
+        si type_of(validacion) == "list" {
+            x_val = tensor.crear(validacion[0], tipo)
+            y_val = tensor.crear(validacion[1], tipo)
+        } sino si validacion != nulo && float(validacion) > 0.0 {
+            fijo n = len(datos)
+            fijo aparte = int(math.round(float(validacion) * float(n)))
+            si aparte < 1 || aparte >= n => fallar("Con {n} ejemplos no se puede apartar {validacion} para validar")
+            fijo mezcla = tensor.permutacion(n, semilla)
+            x_val = datos.tomar(mezcla.cortar(0, 0, aparte))
+            y_val = respuestas.tomar(mezcla.cortar(0, 0, aparte))
+            datos = datos.tomar(mezcla.cortar(0, aparte))
+            respuestas = respuestas.tomar(mezcla.cortar(0, aparte))
+        }
+
+        red_semilla(semilla)
+        fijo parametros = self.parametros()
+        si len(parametros) == 0 => fallar("Esta red no tiene pesos que entrenar")
+        fijo n = len(datos)
+        fijo pasos_por_epoca = (n + lote - 1) / lote
+        fijo total = pasos_por_epoca * epocas
+        fijo inicio = time.now()
+        fijo vistas = []
+        fijo cada = (epocas + 19) / 20
+        dato paso = 0
+        dato mejor = 1
+        dato menor = nulo
+        dato guardados = []
+        dato detenida = falso
+        dato ultimo_aviso = inicio
+        bucle epoca en 1..=epocas {
+            fijo empezo = time.now()
+            fijo orden = tensor.permutacion(n, semilla + epoca)
+            dato suma = 0.0
+            dato buenas = 0.0
+            dato contadas = 0.0
+            bucle desde en 0..n paso lote {
+                fijo elegidos = orden.cortar(0, desde, desde + lote)
+                fijo t = respuestas.tomar(elegidos)
+                bucle p en parametros { p.grad = nulo }
+                fijo [valor, bien, todas] = red_como_entrenando(verdadero, \() {
+                    fijo salida = self.adelante(datos.tomar(elegidos))
+                    fijo resultado = calcular(salida, t)
+                    resultado.retropropagar()
+                    dar [resultado.numero(), ..._aciertos(salida.valor, t, perdida)]
+                })
+                si !(math.abs(valor) < 1e300) =>
+                    fallar("La pérdida dejó de ser un número en la época {epoca}: prueba una tasa más baja que {optimizador.tasa}, o limita los gradientes con recorte: 1.0")
+                si opciones?.recorte != nulo { red_recortar_gradientes(parametros, opciones.recorte) }
+                optimizador.paso(parametros, float(plan(paso, total)))
+                paso += 1
+                suma += valor * float(len(t))
+                buenas += bien
+                contadas += todas
+                si mostrar && time.now() - ultimo_aviso > 5000 {
+                    ultimo_aviso = time.now()
+                    decir "  época {epoca}/{epocas}, paso {paso - (epoca - 1) * pasos_por_epoca}/{pasos_por_epoca}: pérdida {valor:.4}"
+                }
+            }
+            fijo vista = { epoca: epoca, perdida: suma / float(n), segundos: float(time.now() - empezo) / 1000.0 }
+            si contadas > 0.0 { vista.acierto = buenas / contadas }
+            si x_val != nulo {
+                fijo r = self.evaluar(x_val, y_val, perdida)
+                vista.validacion = r.perdida
+                si contains(r, "acierto") { vista.acierto_validacion = r.acierto }
+            }
+            push(vistas, vista)
+            si mostrar && (epoca == 1 || epoca == epocas || epoca % cada == 0) {
+                ultimo_aviso = time.now()
+                decir _linea(vista, epocas)
+            }
+            fijo ahora = vista?.validacion ?? vista.perdida
+            si menor == nulo || ahora < menor {
+                menor = ahora
+                mejor = epoca
+                si paciencia != nulo { guardados = map(valores(self.pesos()), \p => p.valor) }
+            }
+            fijo avisar = opciones?.al_terminar_epoca
+            si avisar != nulo { avisar(vista) }
+            si paciencia != nulo && epoca - mejor >= paciencia && epoca < epocas {
+                detenida = verdadero
+                si mostrar { decir "No mejora desde la época {mejor}: se detiene aquí." }
+                parar
+            }
+        }
+        si paciencia != nulo {
+            bucle i, p en valores(self.pesos()) { p.valor = guardados[i] }
+        }
+        bucle p en parametros { p.grad = nulo }
+        dar HistoriaRed {
+            epocas: vistas,
+            mejor: mejor,
+            segundos: float(time.now() - inicio) / 1000.0,
+            detenida: detenida
+        }
+    }
+
+    # Una línea por capa, con lo que aprende cada una.
+    accion resumen(self) -> text {
+        fijo lineas = []
+        dato total = 0
+        bucle i, capa en self.capas {
+            fijo cuantos = _cuantos(capa.pesos())
+            total += cuantos
+            push(lineas, "{i:3}  {_descripcion_corta(capa.describir()):<48} {cuantos:>12miles}")
+        }
+        dar join([...lineas, "     {"Total de pesos":<48} {total:>12miles}"], "\n")
+    }
+
+    # Guarda la forma de la red, sus pesos y sus notas en un archivo .safetensors.
+    accion guardar(self, ruta: text) {
+        fijo tensores = {}
+        bucle nombre, p en self.pesos() { tensores[nombre] = p.valor }
+        tensor.guardar(ruta, tensores, {
+            formato: "umbrix-red",
+            version: "1",
+            red: json.stringify(self.describir()),
+            notas: json.stringify(self.notas)
+        })
+    }
+
+    # Pone los pesos de un archivo, o de un mapa { nombre: tensor }, en esta red. Deben tener
+    # los mismos nombres y formas que muestra modelo.pesos().
+    accion cargar_pesos(self, origen: any) {
+        fijo nuevos = si type_of(origen) == "text" { tensor.cargar(origen).tensores } sino { origen }
+        fijo pesos = self.pesos()
+        bucle nombre en pesos {
+            si !contains(nuevos, nombre) => fallar("Falta el peso '{nombre}' de esta red")
+        }
+        bucle nombre, valor en nuevos {
+            si !contains(pesos, nombre) => fallar("Sobra el peso '{nombre}': esta red tiene {join(claves(pesos), ", ")}")
+            fijo p = pesos[nombre]
+            fijo forma = p._forma ?? p.forma()
+            si tensor.forma(valor) != forma => fallar("El peso '{nombre}' es de forma {tensor.forma(valor)} y la red necesita {forma}")
+        }
+        bucle nombre, p en pesos {
+            p.valor = tensor.crear(nuevos[nombre])
+            p._forma = nulo
+        }
+    }
+}
+
+# Una red donde cada capa recibe lo que da la anterior.
+accion red_secuencial(capas: [any]) -> Red {
+    si len(capas) == 0 => fallar("Una red necesita al menos una capa")
+    dar Red { capas: capas }
+}
+
+# Una red guardada con modelo.guardar(). Solo lee números y textos: no ejecuta nada.
+accion red_cargar(ruta: text) -> Red {
+    fijo leido = tensor.cargar(ruta)
+    si leido.datos?.formato != "umbrix-red" =>
+        fallar("'{ruta}' no es una red guardada con Umbrix. Si viene de otro programa, crea la red y usa modelo.cargar_pesos(ruta)")
+    si leido.datos?.version != "1" => fallar("'{ruta}' se guardó con una versión más nueva de std/red: actualiza Umbrix")
+    fijo descripcion = json.parse(leido.datos.red)
+    si descripcion?.capa != "secuencia" => fallar("'{ruta}' describe mal la red")
+    fijo antes = _cargando
+    _cargando = verdadero
+    fijo r = intentar(\() => _crear_capa(descripcion))
+    _cargando = antes
+    si !r.ok { fallar("No se pudo cargar '{ruta}': {r.error}") }
+    fijo modelo = Red { capas: r.valor.capas, notas: json.parse(leido.datos?.notas ?? "\{}") }
+    modelo.cargar_pesos(leido.tensores)
+    dar modelo
+}
+
+accion _mismas_filas(x: tensor, y: tensor) {
+    si len(x.forma()) == 0 || len(y.forma()) == 0 || len(x) == 0 => fallar("No hay ejemplos")
+    si len(x) != len(y) => fallar("Hay {len(x)} ejemplos y {len(y)} respuestas: debe haber una respuesta por ejemplo")
+}
+
+# Cuántas respuestas acertó, y de cuántas. Nada si la pérdida no es de clases.
+accion _aciertos(salida: tensor, y: tensor, perdida: any) -> [float] {
+    si perdida == "clases" {
+        fijo t = y.reformar([-1])
+        fijo elegidas = tensor.reformar(salida.posicion_max(-1), [-1])
+        dar [tensor.suma(elegidas.igual(t)), tensor.suma(t.mayor_igual(0))]
+    }
+    si perdida == "si_no" => dar [tensor.suma(tensor.igual(salida.mayor(0), y.reformar(salida.forma()).mayor(0.5))), float(salida.tamano())]
+    dar [0.0, 0.0]
+}
+
+accion _optimizador_llamado(cual: any, tasa: any) {
+    si type_of(cual) != "text" {
+        si tasa != nulo => fallar("La tasa ya la tiene el optimizador que creaste: no hace falta la opción 'tasa'")
+        dar cual
+    }
+    dar segun cual {
+        "adamw" => optimizador_adamw(tasa ?? 0.001)
+        "adam" => optimizador_adam(tasa ?? 0.001)
+        "sgd" => optimizador_sgd(tasa ?? 0.01)
+        _ => fallar("El optimizador '{cual}' no existe: usa \"adamw\", \"adam\" o \"sgd\"")
+    }
+}
+
+accion _plan_llamado(cual: any) {
+    si cual == nulo || cual == "constante" => dar \_paso, _total => 1.0
+    si cual == "coseno" => dar plan_coseno()
+    si cual == "escalones" => dar plan_escalones()
+    si type_of(cual) == "act" => dar cual
+    fallar("El plan '{cual}' no existe: usa \"constante\", \"coseno\", \"escalones\" o una acción (paso, total)")
+}
+
+accion _linea(vista: map, epocas: int) -> text {
+    dato linea = "Época {vista.epoca}/{epocas}  pérdida {vista.perdida:.4}"
+    si contains(vista, "acierto") { linea += "  acierto {vista.acierto:.1%}" }
+    si contains(vista, "validacion") { linea += "  validación {vista.validacion:.4}" }
+    si contains(vista, "acierto_validacion") { linea += "  acierto {vista.acierto_validacion:.1%}" }
+    dar linea + "  ({vista.segundos:.1} s)"
+}
+
+accion _cuantos(pesos: map) -> int => reducir(valores(pesos), 0, \total, p => total + (si p.necesita { p.tamano() } sino { 0 }))
+
+accion _descripcion_corta(d: map) -> text {
+    si contains(d, "capas") => dar cortar("{d.capa}: {join(map(d.capas, \c => c.capa), ", ")}", 0, 48)
+    fijo partes = []
+    bucle nombre, valor en d {
+        si nombre != "capa" { push(partes, "{nombre} {valor}") }
+    }
+    dar cortar("{d.capa} {join(partes, ", ")}", 0, 48)
+}
+
+# ---------- Modelos que escriben ----------
+
+# Parte una lista larga de piezas de texto en trozos de 'largo', uno cada 'paso' piezas. La
+# respuesta de cada trozo es él mismo corrido un lugar: así la red aprende qué viene después.
+accion red_ventanas(piezas: [int], largo: int, paso: any = nulo) -> map {
+    fijo salto = paso ?? largo
+    _al_menos({ largo, paso: salto })
+    si len(piezas) <= largo => fallar("El texto tiene {len(piezas)} piezas: hacen falta más de {largo}")
+    fijo todas = tensor.crear(piezas)
+    fijo inicios = tensor.rango(0, len(piezas) - largo, salto)
+    fijo lugares = inicios.reformar([-1, 1]) + tensor.rango(0, largo)
+    dar { x: todas.tomar(lugares), y: todas.tomar(lugares + 1) }
+}
+
+# Sigue escribiendo a partir de unas piezas y da solo las nuevas. Opciones:
+#   largo         cuántas piezas anteriores mira la red (las de red_ventanas)
+#   temperatura   0 elige siempre lo más probable; 1 se arriesga más
+#   mejores       sortea solo entre las tantas más probables
+#   fin           pieza con la que termina, si aparece
+#   semilla       con la misma, escribe lo mismo
+accion red_continuar(modelo: any, inicio: [int], cuantas: int, opciones: map = {}) -> [int] {
+    bucle nombre en opciones {
+        si !contains(["largo", "temperatura", "mejores", "fin", "semilla"], nombre) => fallar("La opción '{nombre}' no existe. Hay: largo, temperatura, mejores, fin, semilla")
+    }
+    si len(inicio) == 0 => fallar("Hace falta al menos una pieza para empezar")
+    fijo largo = opciones?.largo ?? 64
+    fijo temperatura = float(opciones?.temperatura ?? 0.8)
+    _al_menos({ largo })
+    si temperatura < 0.0 => fallar("La temperatura debe ser 0 o más")
+    fijo sorteo = tensor.azar([cuantas], opciones?.semilla ?? _otra_semilla())
+    fijo todas = [...inicio]
+    fijo nuevas: [int] = []
+    bucle i en 0..cuantas {
+        fijo salida = modelo.predecir([cortar(todas, -largo)])
+        # Lo que la red espera después de la última pieza.
+        fijo puntajes = salida[0][len(salida[0]) - 1]
+        dato pieza = puntajes.posicion_max()
+        si temperatura > 0.0 {
+            fijo orden = tensor.orden(-puntajes).cortar(0, 0, opciones?.mejores ?? len(puntajes))
+            fijo suma = tensor.acumulada(tensor.softmax(puntajes.tomar(orden) / temperatura))
+            fijo lugar = int(tensor.suma(suma.menor_igual(sorteo[i] * suma[len(suma) - 1])))
+            pieza = int(orden[int(math.min(lugar, len(orden) - 1))])
+        }
+        push(todas, pieza)
+        push(nuevas, pieza)
+        si pieza == opciones?.fin { parar }
+    }
+    dar nuevas
+}

@@ -1,0 +1,188 @@
+# std/red: gradientes comprobados con números, capas, entrenamiento y archivos.
+usar "std/test"
+usar "std/red"
+
+accion error_de(tarea: accion) -> text => intentar(tarea).error
+
+# ---------- Cada gradiente contra el que resulta de mover un poco cada número ----------
+red_precision("f64")
+red_semilla(3)
+accion al_azar(forma: [int], semilla: int) -> Variable => red_variable(tensor.normal(forma, semilla))
+accion bien(nombre: text, variables: [any], calculo: accion) {
+    # Con pesos distintos para cada salida, un error en una no se compensa con otra.
+    fijo pesos = tensor.normal(calculo().forma(), 99)
+    fijo peor = red_revisar_gradiente(\() => (calculo() * pesos).suma(), variables)
+    test_verdad("gradiente de {nombre} (error {peor:.10})", peor < 0.000001)
+}
+fijo a = al_azar([3, 4], 1)
+fijo b = al_azar([3, 4], 2)
+fijo f = al_azar([4], 3)
+fijo p = red_variable(tensor.azar([3, 4], 4) + 0.5)
+fijo c = al_azar([2, 3, 4], 5)
+bien("sumas y restas", [a, f], \() => (a + f) - (f - a) * 2 + 1)
+bien("productos y divisiones", [a, f, p], \() => a * f / p / 3 * -a)
+bien("tensores a la izquierda", [a], \() => tensor.unos([4]) * a + tensor.unos([4]))
+bien("potencia, raíz y logaritmo", [p], \() => p.potencia(2.5) + p.raiz() * p.log())
+bien("exp y abs", [a], \() => a.exp() * a.abs())
+bien("tanh, sigmoide, relu y gelu", [a], \() => a.tanh() + a.sigmoide() * a.relu() + a.gelu())
+bien("recortar", [a], \() => a.recortar(-0.5, 0.5))
+bien("softmax", [a], \() => a.softmax() + a.softmax(0) + a.log_softmax())
+bien("sumas y medias por ejes", [c], \() => c.suma(1) * c.media([0, 1]) + c.suma())
+bien("max", [c], \() => c.max(1))
+bien("cambios de forma", [c], \() => c.transponer([2, 0, -2]).reformar([4, -1]).transponer())
+bien("expandir", [f], \() => f.expandir([2, 3, 4]))
+bien("cortar", [c], \() => red_unir([c.cortar(2, 1, 3), c.cortar(-1, -1)], 2))
+bien("tomar", [a], \() => a.tomar([[0, 2], [2, 2]]))
+fijo m = al_azar([4, 5], 6)
+fijo n = al_azar([5, 4], 7)
+fijo a2 = al_azar([4, 3], 8)
+bien("producto", [a, m, n], \() => a.producto(m) + a.producto(n, falso, verdadero))
+bien("producto girado", [a2, m, n], \() => a2.producto(m, verdadero) + a2.producto(n, verdadero, verdadero))
+bien("producto de lotes por una matriz", [c, m, n], \() => c.producto(m) + c.producto(n, falso, verdadero))
+fijo c2 = al_azar([2, 4, 3], 9)
+bien("producto de lotes", [c, c2], \() => c.producto(c2) + c2.producto(c, verdadero, verdadero))
+fijo imagen = al_azar([2, 3, 5, 6], 10)
+fijo filtros = al_azar([4, 3, 3, 2], 11)
+bien("convolución", [imagen, filtros], \() => imagen.convolucion(filtros, 2, 1))
+bien("agrupar", [imagen], \() => imagen.agrupar(2) + imagen.agrupar(2, 2, "media"))
+bien("normalizar", [imagen], \() => imagen.normalizar([0, 2, 3]))
+bien("perdida_clases", [c], \() => perdida_clases(c, [[1, -1, 3], [0, 2, 0]]))
+bien("perdida_si_no", [a], \() => perdida_si_no(a, tensor.azar([3, 4], 1).mayor(0.5)))
+bien("perdida_cuadrado y absoluta", [a, b], \() => perdida_cuadrado(a * b, tensor.ceros([12])) + perdida_absoluta(a, tensor.ceros([12])))
+fijo capas = {
+    densa: capa_densa(4, 3),
+    normalizar: capa_normalizar(4),
+    atencion: capa_atencion(4, 2, verdadero),
+    recurrente: capa_recurrente(4, 3),
+    recurrente_todas: capa_recurrente(4, 3, verdadero),
+    posicion: capa_posicion(5, 4),
+    transformador: capa_transformador(4, 2)
+}
+bucle nombre, capa en capas { bien("la capa {nombre}", [c, ...valores(capa.pesos())], \() => capa.adelante(c)) }
+fijo conv = capa_convolucion(3, 2, 3, 1, 1)
+bien("la capa de convolución", [imagen, ...valores(conv.pesos())], \() => conv.adelante(imagen))
+fijo lotes = capa_normalizar_lote(3)
+fijo aprenden = filter(valores(lotes.pesos()), \v => v.necesita)
+bien("la capa que normaliza lotes", [imagen, ...aprenden], \() => red_como_entrenando(verdadero, \() => lotes.adelante(imagen)))
+
+# ---------- Valores conocidos (los mismos que da PyTorch) ----------
+fijo puntajes = red_variable([[2.0, 1.0, 0.1], [0.5, 2.5, 0.3]])
+fijo perdida = perdida_clases(puntajes, [0, 1])
+test_verdad("entropía cruzada", math.abs(perdida.numero() - 0.3185) < 0.0001)
+perdida.retropropagar()
+test_igual("los gradientes de cada fila suman 0", map(puntajes.grad.suma(1).lista(), \v => math.abs(v) < 0.0000000001), [verdadero, verdadero])
+accion un_paso(optimizador: any) -> float {
+    fijo w = red_variable([1.0])
+    bucle 2 {
+        w.grad = nulo
+        (w * w).suma().retropropagar()
+        optimizador.paso([w])
+    }
+    dar w.valor[0]
+}
+test_igual("dos pasos de cada optimizador", map([optimizador_sgd(0.1, 0.0), optimizador_sgd(0.1, 0.9), optimizador_adam(0.1), optimizador_adamw(0.1, 0.5)], \o => math.round(un_paso(o), 6)), [0.64, 0.46, 0.800412, 0.708248])
+fijo larga = red_variable([3.0, 4.0])
+larga.grad = tensor.crear([3.0, 4.0])
+test_igual("recortar da el largo que tenían", [math.round(red_recortar_gradientes([larga], 1), 6), math.round(tensor.raiz(tensor.suma(larga.grad * larga.grad)).valor(), 4)], [5.0, 1.0])
+fijo plan = plan_coseno(0.1)
+test_igual("el plan sube y baja", map([0, 9, 10, 55, 100], \t => math.round(plan(t, 100), 3)), [0.1, 1.0, 1.0, 0.5, 0.0])
+
+# ---------- Entrenar ----------
+red_precision("f32")
+fijo x = [[0, 0], [0, 1], [1, 0], [1, 1]]
+fijo y = [0, 1, 1, 0]
+accion crear_red() -> Red {
+    red_semilla(7)
+    dar red_secuencial([capa_densa(2, 12), capa_tanh(), capa_descartar(0.0), capa_densa(12, 2)])
+}
+fijo modelo = crear_red()
+fijo historia = modelo.entrenar(x, y, { epocas: 120, tasa: 0.05, mostrar: falso })
+test_igual("aprende lo que una recta no puede", modelo.clases(x), y)
+test_igual("la historia trae cada época", [len(historia.epocas), historia.detenida, historia.epocas[119].acierto], [120, falso, 1.0])
+fijo igual = crear_red()
+igual.entrenar(x, y, { epocas: 120, tasa: 0.05, mostrar: falso })
+test_igual("con la misma semilla sale lo mismo", igual.predecir(x) == modelo.predecir(x), verdadero)
+fijo medida = modelo.evaluar(x, y)
+test_igual("evaluar", [medida.acierto, medida.perdida < 0.05], [1.0, verdadero])
+test_verdad("las probabilidades suman 1", tensor.max(tensor.abs(modelo.probabilidades(x).suma(1) - 1)) < 0.00001)
+
+fijo recta = red_secuencial([capa_densa(1, 1)])
+fijo xs = map(0..60, \i => [float(i) / 30.0 - 1.0])
+fijo ys = map(xs, \f => 2.0 * f[0] + 1.0)
+fijo parada = recta.entrenar(xs, ys, { perdida: "cuadrado", epocas: 400, tasa: 0.05, validacion: 0.2, paciencia: 5, plan: "coseno", recorte: 5.0, mostrar: falso })
+test_verdad("aprende y = 2x + 1", math.abs(recta.predecir([[3.0]])[0][0] - 7.0) < 0.1)
+test_verdad("mide con lo que apartó", contains(parada.epocas[0], "validacion"))
+test_contiene("el gráfico trae las dos líneas", parada.grafico(), "Validación")
+
+accion error_al_entrenar(datos: any, respuestas: any, opciones: map) -> text => error_de(\() => crear_red().entrenar(datos, respuestas, { mostrar: falso, ...opciones }))
+test_contiene("una opción mal escrita", error_al_entrenar(x, y, { epoca: 3 }), "La opción 'epoca' no existe")
+test_contiene("faltan respuestas", error_al_entrenar(x, [0, 1], {}), "Hay 4 ejemplos y 2 respuestas")
+test_contiene("una clase de más", error_al_entrenar(x, [0, 1, 2, 0], {}), "la red solo tiene 2")
+test_contiene("datos de otra forma", error_al_entrenar([[1], [2], [3], [4]], y, {}), "espera 2 números por fila")
+test_contiene("una tasa que explota", error_al_entrenar(map(x, \g => [g[0] * 1e30, g[1] * 1e30]), y, { perdida: "cuadrado", optimizador: "sgd", tasa: 1e30, epocas: 50 }), "")
+test_contiene("sin ejemplos", error_al_entrenar([], [], {}), "No hay ejemplos")
+
+# ---------- Descartar solo al entrenar ----------
+fijo unos = red_constante(tensor.unos([1000]))
+test_igual("al usarla no descarta", unos.descartar(0.5).valor.suma(), 1000.0)
+fijo quedan = red_como_entrenando(verdadero, \() => unos.descartar(0.5)).valor
+test_verdad("al entrenar apaga la mitad y dobla el resto", quedan.igual(0).suma() > 400.0 && quedan.igual(0).suma() < 600.0 && quedan.max() == 2.0)
+
+# ---------- Una secuencia larga no agota la pila ----------
+dato cadena = red_variable([1.0])
+fijo raiz = cadena
+bucle 20000 { cadena = cadena * 1.0001 }
+cadena.suma().retropropagar()
+test_verdad("20.000 pasos encadenados", math.abs(raiz.grad[0] - math.pow(1.0001, 20000)) < 0.1)
+
+# ---------- Archivos ----------
+fijo ARCHIVO = "tests/.red_test.safetensors"
+red_semilla(1)
+fijo todas = red_secuencial([
+    capa_convolucion(1, 2, 3, 1, 1), capa_normalizar_lote(2), capa_relu(), capa_agrupar(2), capa_aplanar(),
+    capa_residual([capa_normalizar(8), capa_densa(8, 8, falso), capa_gelu()]), capa_densa(8, 3), capa_softmax()
+])
+todas.notas = { clases: ["á", "b", "c"] }
+fijo fotos = tensor.normal([4, 1, 4, 4], 1)
+todas.guardar(ARCHIVO)
+fijo vuelta = red_cargar(ARCHIVO)
+test_igual("un modelo guardado responde igual", vuelta.predecir(fotos) == todas.predecir(fotos), verdadero)
+test_igual("con sus notas y su resumen", [vuelta.notas, vuelta.resumen()], [{ clases: ["á", "b", "c"] }, todas.resumen()])
+fijo texto_red = red_secuencial([capa_incrustar(20, 8), capa_posicion(6, 8), capa_transformador(8, 2), capa_recurrente(8, 5)])
+texto_red.guardar(ARCHIVO)
+test_igual("también uno de texto", red_cargar(ARCHIVO).predecir([[1, 2, 3]]) == texto_red.predecir([[1, 2, 3]]), verdadero)
+test_contiene("los pesos de otra red", error_de(\() => todas.cargar_pesos(ARCHIVO)), "Falta el peso")
+
+accion error_al_cargar(red: text, tensores: map = {}) -> text {
+    tensor.guardar(ARCHIVO, tensores, { formato: "umbrix-red", version: "1", red: red })
+    dar error_de(\() => red_cargar(ARCHIVO))
+}
+test_contiene("una red con una capa inventada", error_al_cargar("\{\"capa\":\"secuencia\",\"capas\":[\{\"capa\":\"virus\"}]}"), "no conoce: 'virus'")
+test_contiene("una red gigante sin sus pesos", error_al_cargar("\{\"capa\":\"secuencia\",\"capas\":[\{\"capa\":\"densa\",\"entradas\":4000000000,\"salidas\":4000000000,\"sesgo\":false}]}"), "Falta el peso '0.peso'")
+test_contiene("pesos de otra forma", error_al_cargar("\{\"capa\":\"secuencia\",\"capas\":[\{\"capa\":\"densa\",\"entradas\":2,\"salidas\":2,\"sesgo\":false}]}", { "0.peso": tensor.ceros([3, 3]) }), "la red necesita [2, 2]")
+test_verdad("una descripción que no es JSON", error_al_cargar("hola") != "")
+tensor.guardar(ARCHIVO, { a: tensor.ceros([1]) })
+test_contiene("un safetensors de otro programa", error_de(\() => red_cargar(ARCHIVO)), "no es una red guardada con Umbrix")
+fs.remove(ARCHIVO)
+
+# ---------- Una capa propia ----------
+estructura CapaDoble: Capa {
+    k: Variable
+    accion adelante(self, x: any) => x * self.k
+    accion pesos(self) -> map => { k: self.k }
+}
+fijo propia = red_secuencial([CapaDoble { k: red_variable([1.0]) }])
+propia.entrenar([[1], [2], [3]], [[3], [6], [9]], { perdida: "cuadrado", epocas: 200, tasa: 0.05, mostrar: falso })
+test_verdad("una capa hecha por ti aprende", math.abs(propia.predecir([[10]])[0][0] - 30.0) < 0.5)
+
+# ---------- Escribir ----------
+fijo trozos = red_ventanas([5, 6, 7, 8, 9], 2, 1)
+test_igual("ventanas de un texto", [trozos.x.enteros(), trozos.y.enteros()], [[[5, 6], [6, 7], [7, 8]], [[6, 7], [7, 8], [8, 9]]])
+red_semilla(2)
+fijo contador = red_secuencial([capa_incrustar(5, 16), capa_densa(16, 5)])
+fijo cuenta = red_ventanas(map(0..60, \i => i % 5), 4, 1)
+contador.entrenar(cuenta.x, cuenta.y, { epocas: 25, tasa: 0.03, mostrar: falso })
+test_igual("sigue una cuenta", red_continuar(contador, [3], 6, { temperatura: 0, largo: 4 }), [4, 0, 1, 2, 3, 4])
+test_igual("se detiene en el final", red_continuar(contador, [3], 6, { temperatura: 0, largo: 4, fin: 1 }), [4, 0, 1])
+
+test_resumen()

@@ -1,5 +1,68 @@
 # Cambios
 
+## 1.5.0 — en preparación
+
+La versión que hace a Umbrix seguro por defecto, capaz de entrenar modelos y fácil de usar para las inteligencias artificiales.
+
+### Seguridad
+
+- Textos con etiqueta: `html"<p>{nombre}</p>"`, `sql"... WHERE id = {id}"` y `comando"git log -- {archivo}"` mantienen los datos separados del código. Con ellos, lo que escribe otra persona no puede cambiar una página, una consulta ni una orden. También puedes crear las tuyas.
+- `umbrix run --aislado` ejecuta un programa sin dejarle tocar archivos, red, otros programas ni variables de entorno. `--permitir=leer:datos` abre lo necesario, y `--tiempo` y `--memoria` lo limitan. Un proyecto declara lo que necesita en la tabla `[permisos]` de `umbrix.toml`.
+- `umbrix auditar` sigue cada dato desde que llega hasta que se usa, y explica los riesgos que encuentra y cómo arreglarlos.
+- Las respuestas de `web.serve` llevan cabeceras de protección. `con_csp` agrega una política que solo deja ejecutar tus scripts.
+- Al seguir una redirección a otro sitio, `http.*` ya no le envía las claves que iban en cabeceras propias, como `X-Api-Key`.
+- El ejemplo `umbrix_files.urx` podía leer cualquier archivo del equipo. Ahora solo muestra una carpeta.
+
+### Entrenar modelos
+
+- `std/aprender`: regresiones, árboles, bosques, refuerzo, vecinos, agrupación y más, con preparación de datos, validación y medidas.
+- `std/red`: redes neuronales con gradientes automáticos, desde una capa densa hasta un transformador pequeño.
+- Tipo `tensor` y módulo `tensor`: cálculo con muchos números a la vez, en varios procesadores, y archivos `safetensors`.
+- `std/tokens` y `std/conversaciones`: piezas de texto y archivos JSONL para ajustar modelos.
+- `std/charts` dibuja líneas, puntos y matrices. Tres programas completos en `examples/entrenamiento`.
+
+### Inteligencia artificial
+
+- `umbrix mcp` conecta Umbrix con un asistente de IA: revisa, ejecuta de forma aislada, prueba, audita y busca en la documentación.
+- `umbrix guia-ia` y el `AGENTS.md` de cada proyecto nuevo le enseñan el lenguaje.
+- `std/ai` conversa con OpenAI, Anthropic, Gemini, Ollama y servicios compatibles, con respuestas por partes, datos estructurados y límites de gasto.
+- `std/agente`: modelos que usan las acciones de tu programa como herramientas, con confirmación para las que cambian algo.
+- `std/embeddings` guarda un índice de tus documentos.
+
+### Más fácil de entender
+
+- Cada error tiene un código y una página: `umbrix explicar U0301`.
+- `umbrix explicar programa.urx` cuenta en español qué hace un programa, y con `--diagrama` lo dibuja.
+- `umbrix explicar "leer un csv"` encuentra qué función sirve para algo.
+- Umbrix reconoce lo que se escribe por costumbre de Python o JavaScript, y dice cómo se hace aquí.
+
+### Lenguaje
+
+- Mapas con tipo: `map<text, int>`. El verificador sabe qué hay en `precios["pan"]`, al recorrerlo y al cambiarlo.
+- Estructuras y opciones con tipos: `estructura Caja<T>`, `opciones Resultado<T>`. Cada valor recuerda los suyos, y `Caja<int>` ya no acepta un `text`.
+- `Result<T, E>` de `std/result` es ahora una estructura de verdad: `r.valor` tiene el tipo que le corresponde.
+- Un error dentro de una lista o un mapa se marca en el elemento equivocado, no en todo el valor.
+
+### Servidores
+
+- `web.serve(8080, rutas, { obreros: 4 })` atiende varias peticiones a la vez.
+- Subida de archivos: `req.form` y `req.files`, y `upload_recibir` en `std/upload`. `max_mb` cambia el límite de 10 MB.
+- `{ direccion: "0.0.0.0" }` abre el servidor a la red, para contenedores y alojamientos.
+
+### Herramientas
+
+- Depurar desde VS Code: puntos de pausa con condiciones y mensajes, variables, pila de llamadas y expresiones. `umbrix dap` da lo mismo a otros editores.
+- `--json` en `check`, `lint`, `test`, `run` y `fmt --revisar`, para otras herramientas.
+
+### Al actualizar
+
+- Los errores terminan con su código: `--> app.urx:3:5 [U0301]`.
+- `umbrix run` rechaza las opciones que no conoce si van antes del archivo. Las que van después siguen siendo del programa.
+- Toda respuesta de `web.serve` lleva `X-Frame-Options: SAMEORIGIN`. Si tu página se muestra dentro de otro sitio, usa `{ cabeceras: { "X-Frame-Options": "" } }`.
+- Una opción mal escrita en `web.serve` es un error que nombra las que hay. Antes se ignoraba.
+- Un nombre de cabecera inválido en `http.*` es un error. Tras una redirección 301, 302 o 303, un `POST` sigue como `GET`, igual que en los navegadores.
+- `std/html` y `std/sql` traen nombres nuevos (`html`, `sql`). Si otro módulo tuyo usa los mismos, impórtalo con `como`.
+
 ## 1.4.0 — 2026-12-25
 
 La versión que convierte a Umbrix en un lenguaje completo: motor nuevo, tipos que detectan los datos que faltan, módulos de verdad y herramientas a la altura.

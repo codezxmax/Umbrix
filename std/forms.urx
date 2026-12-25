@@ -22,7 +22,7 @@ accion form_select(id: text, etiqueta: text, opciones: any) -> text {
     dar "<label style=\"display:block;font-size:13px;color:var(--muted);margin-bottom:4px;\">{web.escape(etiqueta)}</label><select id=\"{web.escape(id)}\" name=\"{web.escape(id)}\">{opts}</select>"
 }
 
-accion form_ventana(titulo: text, campos_html: text, texto_boton: text, ruta_envio: text) -> text {
+accion form_ventana(titulo: text, campos_html: any, texto_boton: text, ruta_envio: text) -> text {
     fijo cuerpo = ui_navbar(titulo, "Formulario Visual Umbrix (estilo VB6)", ui_badge("std/forms.urx"))
         + ui_card(
             titulo,

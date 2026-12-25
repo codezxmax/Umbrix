@@ -13,7 +13,7 @@
     }).regla("repetir", \d => d.clave == d.repetir, "Las claves no coinciden")
 
     accion inscribir(req) {
-        fijo r = inscripcion.revisar(web.form(req.body))      # o json.parse(req.body)
+        fijo r = inscripcion.revisar(req.form)                # o json.parse(req.body)
         si !r.ok => dar mostrar_formulario(r.valores, r.errores)
         guardar(r.datos.nombre, r.datos.edad)                 # edad ya es un int
     }

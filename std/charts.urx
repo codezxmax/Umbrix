@@ -23,3 +23,243 @@ accion chart_progreso(etiqueta: text, porcentaje: int) -> text {
         <div style="display:flex;align-items:center;gap:12px;"><svg width="54" height="54" viewBox="0 0 36 36"><path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="rgba(148,163,184,.2)" stroke-width="3.2"/><path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="#22d3ee" stroke-width="3.2" stroke-dasharray="{p}, 100"/></svg><div><div style="font-weight:700;font-size:16px;">{p}%</div><div style="font-size:12px;color:var(--muted);">{web.escape(etiqueta)}</div></div></div>
         """
 }
+
+# ---------- Gráficos con ejes ----------
+#
+# Sirven dentro de una página de std/ui o solos, con chart_pagina(). Siguen el modo claro u
+# oscuro del equipo, muestran los valores al pasar el ratón y traen sus datos en una tabla.
+
+fijo _CHART_COLORES = 8
+
+fijo _CHART_ESTILO = """
+    <style>
+    .ux-grafico\{--fondo:#ffffff;--tinta:#191919;--suave:#666666;--linea:#e4e4e4;--c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--c5:#ee7fac;--c6:#008a17;--c7:#6a4ce2;--c8:#ec4647;
+      background:var(--fondo);color:var(--tinta);border:1px solid var(--linea);border-radius:12px;padding:16px;margin:0 0 16px;font:14px system-ui,sans-serif;max-width:760px\}
+    @media (prefers-color-scheme:dark)\{.ux-grafico\{--fondo:#191919;--tinta:#efefef;--suave:#9c9c9c;--linea:#333333;--c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--c5:#e24d8b;--c6:#0aac23;--c7:#9887ef;--c8:#eb6263\}\}
+    .ux-grafico svg\{display:block;width:100%;height:auto\}
+    .ux-grafico figcaption\{font-weight:600;margin-bottom:8px\}
+    .ux-grafico text\{fill:var(--suave);font-size:12px;font-family:inherit\}
+    .ux-grafico .guia\{stroke:var(--linea);stroke-width:1\}
+    .ux-grafico .franja\{fill:transparent\}
+    .ux-grafico .franja:hover\{fill:var(--linea);fill-opacity:.5\}
+    .ux-grafico .leyenda\{display:flex;flex-wrap:wrap;gap:6px 16px;margin-bottom:8px;color:var(--suave)\}
+    .ux-grafico .leyenda i\{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle\}
+    .ux-grafico details\{margin-top:8px;color:var(--suave)\}
+    .ux-grafico .tabla\{overflow-x:auto\}
+    .ux-grafico table\{border-collapse:collapse;font-variant-numeric:tabular-nums\}
+    .ux-grafico th,.ux-grafico td\{padding:4px 10px;text-align:right;font-weight:400\}
+    .ux-grafico th\{color:var(--suave)\}
+    .ux-grafico .celda\{border:2px solid var(--fondo);border-radius:6px;min-width:44px;text-align:center\}
+    </style>
+    """
+
+# Una línea por serie: chart_lineas("Ventas", ["ene", "feb"], { Norte: [3, 5], Sur: [4, 4] }).
+# Las opciones ponen nombre a los ejes: { eje_x: "Mes", eje_y: "Millones" }.
+accion chart_lineas(titulo: text, etiquetas: [any], series: map, opciones: map = {}) -> text {
+    fijo nombres = claves(series)
+    fijo n = len(etiquetas)
+    si len(nombres) == 0 || n == 0 => fallar("Un gráfico de líneas necesita al menos una serie con datos")
+    si len(nombres) > _CHART_COLORES => fallar("Con más de {_CHART_COLORES} líneas no se distinguen los colores: haz varios gráficos")
+    fijo todos: [float] = []
+    bucle nombre, valores_serie en series {
+        si len(valores_serie) != n => fallar("La serie '{nombre}' tiene {len(valores_serie)} valores y hay {n} etiquetas")
+        bucle v en valores_serie {
+            si _chart_sirve(v) { push(todos, float(v)) }
+        }
+    }
+    si len(todos) == 0 => fallar("No hay números que dibujar")
+    fijo eje = _chart_eje(todos)
+    fijo caja = _chart_caja(eje, opciones)
+    accion en_x(i: int) -> float => si n == 1 { (caja.izquierda + 700.0) / 2.0 } sino { caja.izquierda + (700.0 - caja.izquierda) * float(i) / float(n - 1) }
+
+    dato dentro = caja.fondo
+    # Tantas etiquetas como quepan sin tocarse.
+    fijo cada = int(math.max(1, math.ceil(float(n) / 8.0)))
+    bucle i, etiqueta en etiquetas {
+        si i % cada == 0 {
+            dentro += "<text x=\"{en_x(i):.1}\" y=\"262\" text-anchor=\"middle\">{web.escape(cortar(text(etiqueta), 0, 12))}</text>"
+        }
+    }
+    bucle s, nombre en nombres {
+        dato trazo = ""
+        dato sigue = falso
+        bucle i, v en series[nombre] {
+            si _chart_sirve(v) {
+                trazo += "{si sigue { "L" } sino { "M" }}{en_x(i):.1} {_chart_y(eje, float(v)):.1}"
+                sigue = verdadero
+            } sino {
+                sigue = falso
+            }
+        }
+        dentro += "<path d=\"{trazo}\" fill=\"none\" stroke=\"var(--c{s + 1})\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>"
+        fijo ultimo = series[nombre][n - 1]
+        si _chart_sirve(ultimo) {
+            dentro += "<circle cx=\"{en_x(n - 1):.1}\" cy=\"{_chart_y(eje, float(ultimo)):.1}\" r=\"4\" fill=\"var(--c{s + 1})\" stroke=\"var(--fondo)\" stroke-width=\"2\"/>"
+        }
+    }
+    # Una franja por etiqueta, que muestra los valores de todas las líneas.
+    si n <= 400 {
+        fijo ancho = (700.0 - caja.izquierda) / float(math.max(1, n - 1))
+        bucle i, etiqueta en etiquetas {
+            fijo lineas = map(nombres, \nombre => "{nombre}: {_chart_numero(series[nombre][i])}")
+            fijo nota = "{etiqueta}\n" + join(lineas, "\n")
+            dentro += "<rect class=\"franja\" x=\"{en_x(i) - ancho / 2.0:.1}\" y=\"16\" width=\"{ancho:.1}\" height=\"224\"><title>{web.escape(nota)}</title></rect>"
+        }
+    }
+    fijo filas = map(0..n, \i => [etiquetas[i], ...map(nombres, \nombre => _chart_numero(series[nombre][i]))])
+    dar _chart_figura(titulo, _chart_leyenda(nombres) + _chart_svg(titulo, dentro), [opciones?.eje_x ?? "", ...nombres], filas)
+}
+
+# Un punto por dato. Con la opción 'grupos' (hasta 3 distintos) cada uno tiene su color.
+accion chart_dispersion(titulo: text, xs: [any], ys: [any], opciones: map = {}) -> text {
+    fijo grupos = opciones?.grupos ?? map(xs, \_x => "")
+    si len(xs) != len(ys) || len(xs) != len(grupos) => fallar("Debe haber tantos valores de x como de y")
+    fijo puntos = map(0..len(xs), \i => { x: xs[i], y: ys[i], grupo: text(grupos[i]) }) |> filter(\p => _chart_sirve(p.x) && _chart_sirve(p.y))
+    si len(puntos) == 0 => fallar("No hay puntos que dibujar")
+    fijo nombres: [text] = []
+    bucle p en puntos {
+        si !contains(nombres, p.grupo) { push(nombres, p.grupo) }
+    }
+    si len(nombres) > 3 => fallar("Con más de 3 grupos no se distinguen los puntos: haz varios gráficos")
+    fijo eje_x = _chart_eje(map(puntos, \p => float(p.x)))
+    fijo eje_y = _chart_eje(map(puntos, \p => float(p.y)))
+    fijo caja = _chart_caja(eje_y, opciones)
+    fijo nombre_x = opciones?.eje_x ?? "x"
+    fijo nombre_y = opciones?.eje_y ?? "y"
+    accion en_x(v: float) -> float => caja.izquierda + (700.0 - caja.izquierda) * (v - eje_x.desde) / (eje_x.hasta - eje_x.desde)
+    dato dentro = caja.fondo
+    bucle marca en eje_x.marcas {
+        dentro += "<text x=\"{en_x(marca):.1}\" y=\"262\" text-anchor=\"middle\">{_chart_numero(marca)}</text>"
+    }
+    bucle p en puntos {
+        fijo quien = si p.grupo == "" { "" } sino { p.grupo + "\n" }
+        fijo nota = "{quien}{nombre_x}: {_chart_numero(p.x)}\n{nombre_y}: {_chart_numero(p.y)}"
+        fijo color = posicion(nombres, p.grupo) + 1
+        dentro += "<circle cx=\"{en_x(float(p.x)):.1}\" cy=\"{_chart_y(eje_y, float(p.y)):.1}\" r=\"4\" fill=\"var(--c{color})\" fill-opacity=\".75\" stroke=\"var(--fondo)\" stroke-width=\"1\"><title>{web.escape(nota)}</title></circle>"
+    }
+    fijo filas = map(puntos, \p => [p.grupo, _chart_numero(p.x), _chart_numero(p.y)])
+    dar _chart_figura(titulo, _chart_leyenda(nombres) + _chart_svg(titulo, dentro), ["", nombre_x, nombre_y], filas)
+}
+
+# Una tabla donde los números más grandes tienen más color, como la que muestra en qué se
+# confunde un modelo: las filas son lo real y las columnas lo que dijo.
+accion chart_matriz(titulo: text, filas: [any], columnas: [any], numeros: [any], opciones: map = {}) -> text {
+    si len(numeros) != len(filas) => fallar("Hay {len(numeros)} filas de números y {len(filas)} nombres")
+    dato maximo = 0.0
+    bucle fila en numeros {
+        si len(fila) != len(columnas) => fallar("Una fila tiene {len(fila)} números y hay {len(columnas)} columnas")
+        bucle v en fila {
+            si _chart_sirve(v) { maximo = float(math.max(maximo, float(v))) }
+        }
+    }
+    dato cuerpo = "<tr><th></th>" + join(map(columnas, \c => "<th style=\"text-align:center\">{web.escape(c)}</th>"), "") + "</tr>"
+    bucle i, fila en numeros {
+        cuerpo += "<tr><th>{web.escape(filas[i])}</th>"
+        bucle v en fila {
+            fijo parte = si maximo > 0.0 && _chart_sirve(v) { float(math.max(0.0, float(v))) / maximo } sino { 0.0 }
+            # Un azul más o menos transparente se ve bien sobre fondo claro y sobre oscuro.
+            fijo tinta = si parte > 0.55 { "#ffffff" } sino { "var(--tinta)" }
+            fijo estilo = si parte == 0.0 { "" } sino { " style=\"background:rgba(35,112,205,{0.15 + 0.85 * parte:.2});color:{tinta}\"" }
+            cuerpo += "<td class=\"celda\"{estilo}>{_chart_numero(v)}</td>"
+        }
+        cuerpo += "</tr>"
+    }
+    dato ejes = ""
+    si contains(opciones, "eje_x") || contains(opciones, "eje_y") {
+        ejes = "<div class=\"leyenda\"><span>Filas: {web.escape(opciones?.eje_y ?? "")}</span><span>Columnas: {web.escape(opciones?.eje_x ?? "")}</span></div>"
+    }
+    dar "{_CHART_ESTILO}<figure class=\"ux-grafico\"><figcaption>{web.escape(titulo)}</figcaption>{ejes}<div class=\"tabla\"><table>{cuerpo}</table></div></figure>"
+}
+
+# Una página completa con uno o más gráficos, para guardarla con fs.write().
+accion chart_pagina(titulo: text, contenido: any) -> text {
+    fijo partes = si type_of(contenido) == "list" { join(contenido, "\n") } sino { text(contenido) }
+    dar """
+        <!DOCTYPE html>
+        <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{web.escape(titulo)}</title>
+        <style>:root\{color-scheme:light dark\}body\{font:16px system-ui,sans-serif;max-width:792px;margin:32px auto;padding:0 16px\}</style></head>
+        <body><h1>{web.escape(titulo)}</h1>
+        {partes}
+        </body></html>
+        """
+}
+
+accion _chart_sirve(v: any) -> bool {
+    fijo tipo = type_of(v)
+    si tipo == "int" => dar verdadero
+    dar tipo == "float" && math.abs(v) < 1e300
+}
+
+# Hasta cuatro cifras que digan algo: 0.01234, 1.5, 12500.
+accion _chart_numero(v: any) -> text {
+    si !_chart_sirve(v) => dar "sin dato"
+    fijo x = float(v)
+    fijo grande = float(math.abs(x))
+    si grande >= 10000.0 => dar "{x:miles.0}"
+    si grande == 0.0 || grande >= 1000.0 => dar text(math.round(x))
+    dar text(math.round(x, int(math.min(9, 3 - math.floor(math.log10(grande))))))
+}
+
+# Un eje con marcas redondas que contiene todos los números.
+accion _chart_eje(numeros: [float]) -> map {
+    dato menor = numeros[0]
+    dato mayor = numeros[0]
+    bucle x en numeros {
+        si x < menor { menor = x }
+        si x > mayor { mayor = x }
+    }
+    # Lo que está cerca de 0 se compara mejor si el 0 se ve.
+    si menor > 0.0 && menor < mayor * 0.5 { menor = 0.0 }
+    si mayor < 0.0 && mayor > menor * 0.5 { mayor = 0.0 }
+    si mayor == menor {
+        fijo margen = si mayor == 0.0 { 1.0 } sino { float(math.abs(mayor)) * 0.1 }
+        menor -= margen
+        mayor += margen
+    }
+    fijo justo = (mayor - menor) / 4.0
+    fijo escala = math.pow(10.0, math.floor(math.log10(justo)))
+    fijo veces = justo / escala
+    fijo salto = escala * (si veces <= 1.0 { 1.0 } sino si veces <= 2.0 { 2.0 } sino si veces <= 5.0 { 5.0 } sino { 10.0 })
+    fijo primera = math.floor(menor / salto)
+    fijo ultima = math.ceil(mayor / salto)
+    dar { desde: float(primera) * salto, hasta: float(ultima) * salto, marcas: map(primera..=ultima, \k => float(k) * salto) }
+}
+
+accion _chart_y(eje: map, v: float) -> float => 240.0 - 224.0 * (v - eje.desde) / (eje.hasta - eje.desde)
+
+# Las líneas de fondo, los números de la izquierda y los nombres de los ejes.
+accion _chart_caja(eje: map, opciones: map) -> map {
+    fijo textos = map(eje.marcas, \m => _chart_numero(m))
+    dato largo = 0
+    bucle t en textos {
+        si len(t) > largo { largo = len(t) }
+    }
+    fijo izquierda = 20.0 + 7.5 * float(largo)
+    dato fondo = ""
+    bucle i, marca en eje.marcas {
+        fijo y = _chart_y(eje, marca)
+        fondo += "<line class=\"guia\" x1=\"{izquierda:.1}\" x2=\"712\" y1=\"{y:.1}\" y2=\"{y:.1}\"/><text x=\"{izquierda - 8.0:.1}\" y=\"{y + 4.0:.1}\" text-anchor=\"end\">{textos[i]}</text>"
+    }
+    si opciones?.eje_x != nulo { fondo += "<text x=\"{(izquierda + 700.0) / 2.0:.1}\" y=\"284\" text-anchor=\"middle\">{web.escape(opciones.eje_x)}</text>" }
+    si opciones?.eje_y != nulo { fondo += "<text x=\"{izquierda:.1}\" y=\"4\">{web.escape(opciones.eje_y)}</text>" }
+    dar { izquierda: izquierda, fondo: fondo }
+}
+
+# Con una sola serie no hace falta: ya la nombra el título.
+accion _chart_leyenda(nombres: [any]) -> text {
+    si len(nombres) < 2 => dar ""
+    dato dentro = ""
+    bucle s, nombre en nombres { dentro += "<span><i style=\"background:var(--c{s + 1})\"></i>{web.escape(nombre)}</span>" }
+    dar "<div class=\"leyenda\">{dentro}</div>"
+}
+
+accion _chart_svg(titulo: text, dentro: text) -> text => "<svg viewBox=\"0 -8 720 298\" role=\"img\" aria-label=\"{web.escape(titulo)}\">{dentro}</svg>"
+
+accion _chart_figura(titulo: text, dibujo: text, cabecera: [any], filas: [any]) -> text {
+    # Una tabla de miles de filas pesaría más que el gráfico.
+    accion celdas(fila: [any], marca: text) -> text => join(map(fila, \c => "<{marca}>{web.escape(c)}</{marca}>"), "")
+    fijo cuerpo = join(map(cortar(filas, 0, 500), \fila => "<tr>{celdas(fila, "td")}</tr>"), "")
+    fijo aviso = si len(filas) > 500 { "<p>Se muestran 500 de {len(filas)}.</p>" } sino { "" }
+    fijo tabla = "<details><summary>Ver los datos</summary><div class=\"tabla\"><table><tr>{celdas(cabecera, "th")}</tr>{cuerpo}</table></div>{aviso}</details>"
+    dar "{_CHART_ESTILO}<figure class=\"ux-grafico\"><figcaption>{web.escape(titulo)}</figcaption>{dibujo}{tabla}</figure>"
+}

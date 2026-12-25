@@ -1,0 +1,321 @@
+metros,dormitorios,baños,comuna,antiguedad,patio,estacionamiento,precio
+89,3,1,Curicó,5,116,no,106.3
+111,3,2,Curicó,6,49,sí,145.1
+79,2,2,Linares,23,130,no,78.1
+87,4,2,Constitución,35,64,no,81.3
+79,2,1,San Clemente,28,87,sí,64.5
+111,3,1,Linares,9,100,no,103.8
+87,2,2,Constitución,20,33,no,88.2
+87,2,1,Curicó,7,,no,97.7
+169,6,3,Talca,20,109,sí,185.3
+131,5,3,San Clemente,,48,sí,99.2
+104,3,2,Talca,18,2,sí,112.5
+61,2,1,Talca,,1,sí,74.3
+88,4,2,San Clemente,12,16,no,71.5
+84,3,1,Constitución,31,66,no,80.9
+100,3,2,Curicó,20,0,no,89.5
+109,4,2,Talca,36,170,no,100.9
+153,4,2,Linares,43,77,no,97.9
+189,6,3,Linares,39,170,sí,155.9
+117,4,1,Constitución,13,,sí,123.0
+98,3,1,Talca,14,0,sí,105.7
+145,4,2,San Clemente,1,141,sí,136.4
+146,5,3,San Clemente,33,102,no,96.0
+104,4,3,San Clemente,24,67,no,84.8
+150,3,3,San Clemente,26,125,sí,103.0
+178,5,3,Linares,35,121,sí,150.2
+85,3,2,Linares,10,112,sí,91.2
+112,3,2,Constitución,18,0,sí,126.1
+114,4,2,Linares,36,19,no,92.2
+84,1,1,Curicó,21,77,sí,91.2
+171,5,3,Linares,22,4,sí,124.5
+92,3,2,Curicó,1,2,sí,104.6
+75,2,1,Talca,36,84,sí,78.7
+123,4,2,Curicó,44,0,no,97.2
+141,4,2,Curicó,28,109,no,124.7
+100,4,2,Constitución,34,0,no,90.1
+75,4,3,Talca,40,132,no,77.2
+82,4,2,Constitución,4,86,no,106.0
+148,4,2,Constitución,34,54,sí,142.3
+64,2,2,Linares,41,29,sí,59.4
+165,5,2,Curicó,44,184,sí,135.8
+107,4,2,Linares,16,0,no,91.3
+61,2,1,Constitución,43,211,sí,69.0
+154,5,3,San Clemente,30,123,no,103.0
+92,3,2,Constitución,12,125,no,114.3
+121,5,3,Constitución,16,0,no,118.5
+151,5,3,Linares,20,125,sí,127.4
+178,6,3,Linares,33,,sí,128.6
+147,5,2,Linares,7,0,sí,134.1
+124,5,3,Linares,2,153,sí,135.7
+153,5,3,Linares,38,30,no,110.5
+89,2,1,San Clemente,45,,sí,53.0
+92,4,2,Linares,26,24,no,81.5
+85,2,2,Constitución,8,21,sí,98.9
+130,5,2,Linares,7,55,sí,124.4
+69,3,2,Talca,36,30,sí,72.2
+143,5,2,Talca,16,112,no,159.2
+202,6,4,Linares,3,202,sí,196.4
+68,2,1,Constitución,30,4,no,61.0
+143,5,3,Talca,14,44,sí,172.3
+95,3,1,Constitución,12,,sí,110.9
+155,5,2,Linares,31,197,no,117.1
+105,3,2,San Clemente,8,0,no,86.8
+116,4,2,San Clemente,43,23,sí,71.4
+97,3,2,Talca,39,97,no,93.7
+125,4,3,San Clemente,43,106,no,73.2
+55,2,2,San Clemente,12,0,sí,52.0
+73,2,1,Curicó,3,6,sí,85.5
+74,3,2,San Clemente,18,0,sí,62.7
+133,5,3,San Clemente,18,76,no,101.6
+63,2,1,Linares,27,64,sí,58.1
+80,4,2,Curicó,5,65,no,94.9
+66,1,1,Talca,40,88,sí,75.3
+190,6,3,Constitución,33,35,no,171.4
+126,5,3,San Clemente,10,106,no,107.4
+112,3,2,Curicó,39,0,sí,98.7
+85,2,1,Curicó,38,123,no,75.1
+159,5,2,Linares,39,45,sí,119.1
+126,4,3,Linares,19,66,sí,114.8
+82,3,3,Curicó,25,0,no,85.8
+67,2,1,Talca,10,0,sí,86.4
+165,6,4,Linares,6,65,no,144.2
+139,4,2,San Clemente,24,0,sí,96.9
+102,2,2,Constitución,26,23,no,106.0
+166,6,3,Linares,45,0,no,108.5
+75,2,1,San Clemente,34,180,sí,62.4
+165,5,3,Curicó,,0,no,143.6
+144,4,2,Constitución,17,78,sí,159.4
+175,6,3,San Clemente,38,101,no,93.0
+153,6,3,San Clemente,2,56,no,117.4
+77,4,2,San Clemente,36,54,sí,57.9
+157,4,2,Linares,3,52,sí,148.7
+106,3,2,Curicó,10,63,sí,120.4
+109,3,2,Talca,25,0,no,103.7
+84,4,3,San Clemente,21,77,no,68.5
+108,3,2,Talca,40,55,sí,99.3
+111,3,2,Constitución,10,83,no,128.2
+160,4,3,Constitución,15,88,sí,166.3
+166,5,4,Linares,7,117,sí,178.5
+71,3,2,San Clemente,,116,sí,54.2
+105,4,2,San Clemente,17,56,sí,88.7
+86,3,2,Constitución,25,0,no,91.1
+159,5,3,Curicó,10,52,sí,172.2
+91,2,1,San Clemente,37,0,no,55.8
+151,4,2,Talca,7,48,no,163.4
+128,4,2,San Clemente,17,7,no,98.8
+167,5,2,San Clemente,2,24,no,144.5
+89,3,2,Constitución,44,1,sí,70.6
+113,3,2,Talca,3,74,no,141.3
+103,3,2,Linares,8,100,no,106.1
+112,3,2,Constitución,11,110,sí,140.8
+56,2,1,San Clemente,12,64,no,49.7
+69,4,2,Talca,17,0,sí,80.2
+76,3,2,Constitución,16,56,sí,96.0
+83,3,2,Talca,38,38,sí,93.9
+112,2,1,Constitución,10,28,sí,115.5
+131,5,3,Linares,38,0,sí,87.4
+172,5,3,San Clemente,33,33,no,115.2
+73,2,1,Linares,4,203,no,83.2
+110,3,1,Constitución,24,143,sí,108.7
+80,3,2,Curicó,10,202,sí,113.4
+141,5,3,Linares,3,25,no,135.1
+116,3,2,San Clemente,28,0,sí,81.5
+163,5,2,Constitución,19,0,sí,163.7
+78,2,1,Constitución,19,101,sí,96.3
+129,5,2,San Clemente,6,129,no,112.0
+139,4,2,Linares,4,0,no,124.5
+123,4,2,Curicó,16,86,no,122.5
+74,3,1,Constitución,,,no,68.9
+129,4,1,Constitución,23,103,sí,133.0
+103,3,1,San Clemente,29,0,no,67.4
+131,4,2,Curicó,18,142,no,134.3
+81,2,1,Constitución,13,55,sí,89.7
+77,3,2,Talca,42,15,no,64.1
+82,3,2,Talca,10,60,sí,102.6
+81,4,3,Linares,45,105,sí,59.1
+112,5,2,Linares,13,119,no,108.6
+198,6,4,Linares,14,55,no,164.9
+108,4,2,Linares,30,94,sí,92.0
+125,3,2,San Clemente,33,0,no,75.9
+203,6,3,Curicó,10,87,no,204.3
+192,6,3,Curicó,45,26,sí,138.6
+89,1,1,Constitución,19,149,sí,112.4
+79,2,1,Linares,16,0,sí,68.6
+95,3,2,Constitución,25,50,no,86.5
+139,5,2,Constitución,42,219,sí,129.8
+160,5,3,Linares,18,11,sí,144.9
+93,3,1,Curicó,17,99,no,99.5
+68,1,1,Talca,27,144,sí,87.9
+96,4,2,Curicó,36,70,no,84.5
+108,4,2,Curicó,24,14,sí,100.1
+86,2,1,Linares,11,139,no,91.4
+148,3,1,San Clemente,34,25,no,85.7
+91,2,1,Talca,28,86,sí,101.1
+191,6,4,Linares,23,,sí,160.4
+109,3,1,Constitución,11,156,no,122.1
+110,3,2,San Clemente,38,29,no,65.1
+150,5,3,Constitución,28,,no,152.9
+112,3,1,Talca,27,54,no,96.5
+163,5,3,Talca,6,14,sí,185.7
+88,2,1,San Clemente,35,22,sí,60.8
+201,6,4,San Clemente,4,43,sí,175.2
+170,5,3,San Clemente,,45,sí,138.5
+143,4,3,Curicó,24,36,sí,143.9
+109,3,2,Curicó,15,0,no,107.5
+53,3,2,Curicó,9,51,no,63.3
+120,4,2,San Clemente,27,70,no,81.5
+131,4,2,Talca,25,134,sí,130.7
+78,3,2,Curicó,30,109,no,73.8
+126,3,2,Constitución,3,97,sí,150.6
+109,2,1,Constitución,29,47,sí,101.1
+158,5,3,Talca,33,100,no,156.8
+129,4,2,Curicó,16,,no,129.2
+80,3,2,San Clemente,42,89,sí,58.9
+77,3,1,Curicó,25,135,sí,87.4
+48,1,1,Curicó,33,40,no,48.5
+63,2,1,Linares,44,0,no,42.0
+85,3,2,Constitución,36,0,no,81.3
+98,4,2,San Clemente,30,7,sí,68.9
+75,2,1,Constitución,4,114,sí,91.9
+90,2,1,Constitución,10,136,sí,107.4
+129,3,3,Curicó,45,114,sí,97.5
+121,4,2,Curicó,45,0,no,102.4
+48,2,2,San Clemente,20,29,no,44.4
+60,3,1,Curicó,21,121,no,67.6
+74,1,1,Linares,41,,sí,54.4
+86,3,2,Talca,18,,sí,115.4
+162,5,3,Curicó,13,,no,156.4
+152,6,4,Linares,35,45,no,119.9
+155,5,3,Talca,16,20,no,165.8
+93,3,2,Linares,33,75,no,83.8
+108,4,2,Linares,36,0,no,81.5
+103,3,2,Talca,21,73,no,120.9
+112,5,3,Linares,13,42,no,112.8
+43,1,1,Talca,12,50,sí,66.6
+89,3,1,Curicó,2,0,sí,102.1
+125,4,2,Linares,20,15,no,104.7
+71,2,1,Constitución,36,0,sí,72.0
+100,3,2,Constitución,2,85,sí,119.5
+116,4,2,Curicó,,110,no,101.4
+59,2,2,San Clemente,42,77,no,43.3
+59,1,1,Talca,,124,no,61.9
+62,2,2,Talca,20,80,sí,77.2
+96,3,2,Constitución,6,70,sí,118.2
+177,5,3,San Clemente,30,88,no,111.4
+138,5,3,Curicó,1,56,sí,156.4
+77,2,1,Linares,2,0,no,70.8
+161,5,2,Constitución,42,76,sí,126.4
+69,2,1,Talca,5,41,no,84.0
+134,5,3,Constitución,25,10,no,123.7
+167,5,3,Linares,44,178,no,110.8
+111,4,2,San Clemente,1,,sí,98.3
+103,3,2,Curicó,37,55,no,94.2
+42,1,1,Talca,7,0,no,53.6
+161,6,3,Constitución,4,,no,192.5
+130,5,3,Talca,15,0,no,135.2
+128,4,2,San Clemente,41,80,sí,86.2
+170,6,3,San Clemente,7,16,sí,144.1
+46,1,1,Linares,5,153,sí,68.4
+98,3,2,San Clemente,43,118,sí,62.7
+86,3,2,Talca,20,139,sí,105.0
+185,6,3,Curicó,28,84,sí,176.0
+75,2,1,Linares,2,61,no,76.8
+93,4,2,Constitución,21,38,no,93.2
+105,3,2,Curicó,44,41,sí,91.5
+59,2,2,Linares,2,92,no,69.5
+207,6,4,Curicó,6,18,sí,221.6
+119,4,2,Linares,35,0,sí,90.5
+66,1,1,Curicó,8,28,sí,74.6
+160,4,2,Constitución,30,168,no,157.1
+93,2,1,San Clemente,8,102,no,82.6
+89,3,2,Constitución,22,135,no,98.1
+112,3,2,Constitución,25,131,sí,120.6
+205,6,4,Talca,24,123,no,226.8
+115,3,2,Talca,30,0,no,102.2
+141,4,3,Constitución,42,9,sí,132.6
+210,6,3,Curicó,,0,sí,176.5
+96,4,2,Talca,21,90,no,104.5
+74,3,1,Talca,12,11,no,89.4
+104,3,2,Constitución,15,30,no,111.6
+156,6,3,Linares,24,16,sí,132.1
+70,2,1,Constitución,39,10,sí,72.3
+90,4,2,Linares,28,110,no,72.4
+164,6,3,Constitución,,11,sí,159.1
+66,1,1,Linares,13,0,sí,64.7
+151,3,2,Talca,35,33,sí,126.3
+55,3,1,Constitución,2,52,no,73.0
+112,3,2,Curicó,17,7,no,109.9
+79,3,1,San Clemente,27,77,no,60.8
+78,2,1,Curicó,24,103,no,85.2
+190,6,3,Talca,9,156,sí,247.9
+84,3,1,San Clemente,,0,no,60.1
+108,3,2,Linares,37,182,no,84.5
+141,4,2,Curicó,42,0,no,118.1
+120,3,1,Curicó,27,17,no,106.2
+84,2,1,San Clemente,29,157,sí,58.7
+136,4,2,Linares,3,105,no,120.7
+134,4,2,San Clemente,9,55,sí,119.9
+140,4,2,Curicó,0,176,no,174.4
+85,4,2,San Clemente,8,27,no,76.3
+101,2,1,Curicó,3,54,no,111.5
+129,4,1,Linares,,5,sí,117.2
+115,4,2,Constitución,14,39,no,116.7
+138,5,2,San Clemente,8,129,no,102.0
+63,2,1,San Clemente,22,16,sí,48.1
+121,4,3,Constitución,20,55,sí,126.7
+73,3,1,Talca,12,0,sí,93.7
+151,4,3,Talca,40,95,sí,137.8
+52,2,1,Linares,29,57,no,49.3
+115,4,3,Linares,1,112,no,133.7
+165,6,3,San Clemente,32,5,no,106.2
+121,4,2,San Clemente,15,34,sí,88.9
+75,1,1,Constitución,3,,no,87.2
+84,4,2,Curicó,35,64,no,86.5
+84,3,2,Curicó,12,94,sí,106.8
+86,3,2,Curicó,40,55,sí,82.8
+82,3,2,Talca,15,176,sí,106.6
+68,2,1,Linares,5,80,no,69.8
+97,4,2,Constitución,38,119,sí,98.3
+91,2,1,Linares,3,122,sí,94.8
+71,2,1,Talca,9,144,no,82.3
+77,2,1,Constitución,28,126,sí,82.2
+120,4,2,Talca,41,113,sí,120.3
+104,3,1,Talca,37,81,no,86.7
+81,3,1,Linares,29,64,no,66.6
+81,3,2,Talca,25,78,sí,96.8
+121,5,3,San Clemente,24,68,sí,85.9
+191,6,3,San Clemente,14,86,no,134.9
+117,4,1,Curicó,28,151,sí,100.1
+74,3,2,Linares,20,,sí,66.9
+77,2,2,San Clemente,45,86,sí,54.7
+140,4,2,Linares,41,94,no,99.7
+185,4,2,Talca,44,12,no,145.7
+73,3,2,Talca,32,0,no,69.9
+171,4,2,Linares,30,58,no,139.4
+145,5,3,San Clemente,39,53,sí,88.2
+80,2,1,Talca,4,113,sí,101.2
+54,1,1,Talca,31,,no,68.6
+91,4,3,San Clemente,4,3,sí,79.5
+144,3,2,Constitución,23,26,sí,142.2
+99,4,2,Linares,8,64,no,92.7
+163,5,3,Talca,8,118,no,175.9
+135,4,3,San Clemente,0,0,no,97.5
+70,2,1,Constitución,5,0,no,85.2
+140,5,3,Linares,19,128,sí,116.1
+187,5,2,Linares,41,10,no,123.8
+56,2,1,Linares,,101,sí,53.1
+51,1,1,Curicó,33,94,no,52.0
+152,5,3,Talca,22,31,sí,160.6
+60,2,1,Talca,42,0,no,54.7
+149,4,2,Curicó,37,0,sí,124.2
+103,4,2,San Clemente,28,,sí,79.8
+82,2,1,Talca,5,103,sí,111.3
+165,5,3,Talca,26,23,sí,168.0
+105,3,2,Curicó,18,38,no,115.2
+56,1,1,Talca,7,129,no,78.7
+132,4,2,Curicó,19,59,no,126.6
+54,1,1,Constitución,23,1,no,53.8
+188,6,3,San Clemente,17,126,no,134.8
+171,6,3,Constitución,16,0,no,162.6
+60,2,2,San Clemente,13,8,sí,57.5

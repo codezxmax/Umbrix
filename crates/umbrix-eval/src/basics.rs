@@ -24,6 +24,10 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
         ("len", [Value::Text(s)]) => Ok(Value::Int(s.char_count() as i64)),
         ("len", [Value::List(l)]) => Ok(Value::Int(l.borrow().len() as i64)),
         ("len", [Value::Map(m)]) => Ok(Value::Int(m.borrow().len() as i64)),
+        ("len", [Value::Tensor(t)]) => match t.shape().first() {
+            Some(n) => Ok(Value::Int(*n as i64)),
+            None => Err("Un tensor de un solo número no tiene largo".into()),
+        },
         ("len", [Value::Shape(s)]) => Ok(Value::Int(s.fields.borrow().len() as i64)),
         ("len", [other]) => Err(format!("len() no soporta '{}'", other.type_name())),
 
@@ -35,6 +39,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
             .parse()
             .map(Value::Int)
             .map_err(|_| format!("No se puede convertir '{}' a int", s)),
+        ("int", [Value::Tensor(t)]) if t.len() == 1 => float_to_int(t.number(0)).map(Value::Int),
         ("int", [other]) => Err(format!("No se puede convertir '{}' a int", other.type_name())),
 
         ("float", [Value::Float(v)]) => Ok(Value::Float(*v)),
@@ -44,6 +49,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
             .parse()
             .map(Value::Float)
             .map_err(|_| format!("No se puede convertir '{}' a float", s)),
+        ("float", [Value::Tensor(t)]) if t.len() == 1 => Ok(Value::Float(t.number(0))),
         ("float", [other]) => Err(format!(
             "No se puede convertir '{}' a float",
             other.type_name()
