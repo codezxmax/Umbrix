@@ -57,7 +57,18 @@ pub struct Names {
     /// One copy of each text, so comparing names is comparing addresses.
     texts: HashSet<Text>,
     /// Where each variable is, when someone wants to stop the program and look.
-    pub debug: Option<DebugInfo>,
+    pub(crate) debug: Option<DebugInfo>,
+    /// Only to compile the program or to run it once compiled.
+    pub compiled: Option<CompiledNames>,
+}
+
+/// What a compiled program needs from the resolver. Its variables never share a slot, so
+/// each one can have its own type.
+#[derive(Clone, Default)]
+pub struct CompiledNames {
+    pub parts: Parts,
+    /// The code of each action, when it already exists.
+    pub code: &'static [Compiled],
 }
 
 impl Names {
@@ -80,13 +91,31 @@ impl Names {
         }
     }
 
-    fn text(&mut self, s: &str) -> Text {
+    pub fn text(&mut self, s: &str) -> Text {
         if let Some(t) = self.texts.get(s) {
             return t.clone();
         }
         let t = Text::from(s);
         self.texts.insert(t.clone());
         t
+    }
+
+    /// The number of a new action, and its code if the program is compiled.
+    fn new_proto(&mut self) -> (u32, Option<Compiled>) {
+        let Some(compiled) = &mut self.compiled else {
+            return (0, None);
+        };
+        let id = compiled.parts.protos.len();
+        compiled.parts.protos.push(None);
+        (id as u32, compiled.code.get(id).copied())
+    }
+
+    fn keep(&mut self, proto: Proto) -> Arc<Proto> {
+        let proto = Arc::new(proto);
+        if let Some(compiled) = &mut self.compiled {
+            compiled.parts.protos[proto.id as usize] = Some(Arc::clone(&proto));
+        }
+        proto
     }
 }
 
@@ -156,6 +185,7 @@ pub struct Resolver<'n> {
 
 /// Resolves a whole file. Its variables outside any block are globals.
 pub fn resolve(program: &Program, names: &mut Names) -> Arc<Proto> {
+    let (id, compiled) = names.new_proto();
     let mut r = Resolver {
         names,
         at: Span::default(),
@@ -166,11 +196,14 @@ pub fn resolve(program: &Program, names: &mut Names) -> Arc<Proto> {
         .map(|s| r.stmt(s))
         .collect();
     let frame = r.frames.pop().expect("the frame of the file");
-    Arc::new(Proto {
+    names.keep(Proto {
+        id,
+        compiled,
         name: Text::from("<programa>"),
         params: Vec::new(),
         required: 0,
         is_method: false,
+        is_simple: compiled.is_none() && frame.cells == 0,
         slots: frame.slots as usize,
         cells: frame.cells as usize,
         captures: Vec::new(),
@@ -435,10 +468,13 @@ impl Resolver<'_> {
         }
         let fresh = cell..self.frame().next_cell;
         let out = inside(self);
+        let is_compiled = self.names.compiled.is_some();
         let frame = self.frame();
         frame.scopes.pop();
-        frame.next_slot = slot;
-        frame.next_cell = cell;
+        if !is_compiled {
+            frame.next_slot = slot;
+            frame.next_cell = cell;
+        }
         (fresh, out)
     }
 
@@ -471,6 +507,7 @@ impl Resolver<'_> {
         isolated: bool,
     ) -> Arc<Proto> {
         let at = self.at;
+        let (id, compiled) = self.names.new_proto();
         let outer = if isolated {
             // Keep a frame without scopes at the bottom: that is what globals are.
             std::mem::replace(&mut self.frames, vec![Frame::new(HashSet::new())])
@@ -553,11 +590,15 @@ impl Resolver<'_> {
             .skip(method as usize)
             .filter(|p| p.default.is_none())
             .count();
-        Arc::new(Proto {
-            name: self.names.text(&plain_name(name)),
+        let name = self.names.text(&plain_name(name));
+        self.names.keep(Proto {
+            id,
+            compiled,
+            name,
             params: resolved,
             required,
             is_method: method,
+            is_simple: compiled.is_none() && frame.cells == 0,
             slots: frame.slots as usize,
             cells: frame.cells as usize,
             captures: frame.captures,
@@ -699,25 +740,31 @@ impl Resolver<'_> {
                         .collect(),
                     name,
                 };
-                StepKind::Shape(Arc::new(code))
+                let code = Arc::new(code);
+                if let Some(compiled) = &mut self.names.compiled {
+                    compiled.parts.shapes.push(Arc::clone(&code));
+                }
+                StepKind::Shape(code)
             }
             StmtKind::ContractDecl { name, methods } => {
                 let name = self.names.text(name);
-                StepKind::Contract {
-                    id: self.names.contracts.id(&name),
-                    methods: methods
-                        .iter()
-                        .filter_map(|m| {
-                            let body = m.body.as_ref()?;
-                            let proto = self.proto(&m.name, &m.params, body, true, true);
-                            Some((self.names.text(&m.name), proto))
-                        })
-                        .collect(),
+                let id = self.names.contracts.id(&name);
+                let methods: Vec<_> = methods
+                    .iter()
+                    .filter_map(|m| {
+                        let body = m.body.as_ref()?;
+                        let proto = self.proto(&m.name, &m.params, body, true, true);
+                        Some((self.names.text(&m.name), proto))
+                    })
+                    .collect();
+                if let Some(compiled) = &mut self.names.compiled {
+                    compiled.parts.contracts.push((id, methods.clone()));
                 }
+                StepKind::Contract { id, methods }
             }
             StmtKind::EnumDecl { name, variants, .. } => {
                 let set = self.names.text(&plain_name(name));
-                let variants = variants
+                let variants: Vec<_> = variants
                     .iter()
                     .map(|v| {
                         Arc::new(VariantInfo {
@@ -727,6 +774,9 @@ impl Resolver<'_> {
                         })
                     })
                     .collect();
+                if let Some(compiled) = &mut self.names.compiled {
+                    compiled.parts.variants.extend(variants.iter().cloned());
+                }
                 StepKind::Enum {
                     place: self.declare(name, false),
                     variants,

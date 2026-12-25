@@ -99,8 +99,11 @@ impl Freezer {
         Flat::Node(self.id(ptr, || Pending::Value(v.clone())))
     }
 
-    fn fields(&mut self, map: &ValueMap) -> Vec<(Text, Flat)> {
-        map.iter().map(|(k, v)| (k.clone(), self.value(v))).collect()
+    fn fields<'v>(
+        &mut self,
+        fields: impl Iterator<Item = (&'v Text, &'v Value)>,
+    ) -> Vec<(Text, Flat)> {
+        fields.map(|(k, v)| (k.clone(), self.value(v))).collect()
     }
 
     fn node(&mut self, at: usize) -> Node {
@@ -115,8 +118,8 @@ impl Freezer {
         match &value {
             Value::Bytes(b) => Node::Bytes(b.borrow().clone()),
             Value::List(l) => Node::List(l.borrow().iter().map(|v| self.value(v)).collect()),
-            Value::Map(m) => Node::Map(self.fields(&m.borrow())),
-            Value::Shape(s) => Node::Shape(Arc::clone(&s.def), self.fields(&s.fields.borrow())),
+            Value::Map(m) => Node::Map(self.fields(m.borrow().iter())),
+            Value::Shape(s) => Node::Shape(Arc::clone(&s.def), self.fields(s.view().iter())),
             Value::Variant(x) => Node::Variant(
                 Arc::clone(&x.info),
                 x.values.iter().map(|v| self.value(v)).collect(),
@@ -198,7 +201,7 @@ impl Thawer<'_> {
         }
     }
 
-    fn fields(&mut self, fields: &[(Text, Flat)]) -> ValueMap {
+    fn fields(&mut self, fields: &[(Text, Flat)]) -> Vec<(Text, Value)> {
         fields
             .iter()
             .map(|(k, v)| (k.clone(), self.value(v)))
@@ -250,10 +253,7 @@ impl Snapshot {
                     th.maps.insert(i, Rc::default());
                 }
                 Node::Shape(def, _) => {
-                    let shape = ShapeInstance {
-                        def: Arc::clone(def),
-                        fields: RefCell::default(),
-                    };
+                    let shape = ShapeInstance::with_fields(Arc::clone(def), Vec::new());
                     th.shapes.insert(i, Rc::new(shape));
                 }
                 Node::Cell(_) => {
@@ -270,11 +270,11 @@ impl Snapshot {
                 }
                 Node::Map(items) => {
                     let items = th.fields(items);
-                    *th.maps[&i].borrow_mut() = items;
+                    *th.maps[&i].borrow_mut() = items.into_iter().collect();
                 }
                 Node::Shape(_, items) => {
                     let items = th.fields(items);
-                    *th.shapes[&i].fields.borrow_mut() = items;
+                    th.shapes[&i].replace(items);
                 }
                 Node::Cell(inside) => {
                     let inside = inside.as_ref().map(|v| th.value(v));

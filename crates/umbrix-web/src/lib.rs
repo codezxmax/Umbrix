@@ -2,6 +2,7 @@
 //! with `build --node`. The online editor runs this same crate inside the browser as
 //! WebAssembly.
 
+mod generator;
 mod webgen;
 
 pub use webgen::{build_page, build_script, Page, Script};

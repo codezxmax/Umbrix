@@ -266,6 +266,16 @@ pub struct Project {
     pub names: Names,
 }
 
+/// A project without its folders, to put the texts inside an executable.
+pub struct Packed {
+    /// Name and text of each file, by its number in the spans.
+    pub files: Vec<(String, String)>,
+    /// The number of each module, with its dependencies before it.
+    pub modules: Vec<u32>,
+    /// Importing file, path as written, imported file.
+    pub imports: Vec<(u32, String, u32)>,
+}
+
 /// Errors found while loading, with the texts needed to show them.
 pub struct LoadError {
     pub errors: Vec<Diagnostic>,
@@ -311,6 +321,80 @@ impl Project {
             },
             errors: if is_complete { mistakes } else { loader.errors },
             is_complete,
+        }
+    }
+
+    /// The program as constant data, for an executable that carries it.
+    pub fn pack(&self, base_dir: &Path) -> Packed {
+        let base = base_dir.canonicalize().ok();
+        // Where the files were is a matter of whoever wrote the program.
+        let shown = |(at, (name, text)): (usize, &(String, Arc<str>))| {
+            let inside = base.as_ref().filter(|_| at > 0);
+            let inside = inside.and_then(|b| Path::new(name).strip_prefix(b).ok());
+            let name = match (inside, Path::new(name).file_name()) {
+                (Some(inside), _) => inside.to_string_lossy().replace('\\', "/"),
+                (None, Some(file)) if at > 0 && !name.starts_with('<') => {
+                    file.to_string_lossy().to_string()
+                }
+                _ => name.clone(),
+            };
+            (name, text.to_string())
+        };
+        let mut imports: Vec<(u32, String, u32)> = self
+            .imports
+            .iter()
+            .map(|((from, path), to)| (*from, path.clone(), *to))
+            .collect();
+        imports.sort();
+        Packed {
+            files: self.sources.0.iter().enumerate().map(shown).collect(),
+            modules: self.modules.iter().map(|m| m.file).collect(),
+            imports,
+        }
+    }
+
+    /// The program that `pack` turned into data. It had no mistakes then.
+    pub fn unpack(
+        files: &[(&str, &str)],
+        modules: &[u32],
+        imports: &[(u32, &str, u32)],
+    ) -> Self {
+        let (name, text) = files[0];
+        let mut loader = Loader {
+            files: HashMap::new(),
+            modules: Vec::new(),
+            sources: Sources::new(name, text),
+            imports: HashMap::new(),
+            errors: Vec::new(),
+            open: None,
+        };
+        for (name, text) in &files[1..] {
+            loader.sources.add(name.to_string(), text);
+        }
+        for (from, path, to) in imports {
+            loader.imports.insert((*from, path.to_string()), *to);
+        }
+        let parse = |file: u32| {
+            let text = files[file as usize].1;
+            parse_file(text, file).unwrap_or(Program { stmts: Vec::new() })
+        };
+        let mut main = parse(0);
+        for &file in modules {
+            loader.modules.push(Module {
+                program: parse(file),
+                path: PathBuf::new(),
+                is_std: false,
+                is_embedded: true,
+                file,
+            });
+        }
+        let (names, _) = loader.link(&mut main);
+        Self {
+            main,
+            modules: loader.modules,
+            sources: loader.sources,
+            imports: loader.imports,
+            names,
         }
     }
 

@@ -7,6 +7,7 @@ use crate::native_regex;
 use crate::permissions;
 use crate::sqlite;
 use crate::native::Native;
+use crate::text::{write_int, Text, Writer};
 use crate::value::{Value, MAX_VALUE_DEPTH};
 use crate::value_map::ValueMap;
 use std::cell::{Cell, RefCell};
@@ -966,6 +967,24 @@ pub fn to_json(val: &Value, span: Span) -> Result<String, Diagnostic> {
     Ok(out)
 }
 
+fn write_json_fields<'v>(
+    entries: impl Iterator<Item = (&'v Text, &'v Value)>,
+    out: &mut String,
+    parents: &mut Vec<*const ()>,
+) -> Result<(), String> {
+    out.push('{');
+    for (i, (k, v)) in entries.enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        quote_json(k, out);
+        out.push(':');
+        write_json(v, out, parents)?;
+    }
+    out.push('}');
+    Ok(())
+}
+
 fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Result<(), String> {
     if let Some(ptr) = val.address() {
         if parents.contains(&ptr) {
@@ -976,22 +995,8 @@ fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Re
         }
         parents.push(ptr);
     }
-    let fields = |map: &ValueMap, out: &mut String, parents: &mut Vec<*const ()>| {
-        let entries = map.iter();
-        out.push('{');
-        for (i, (k, v)) in entries.enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            quote_json(k, out);
-            out.push(':');
-            write_json(v, out, parents)?;
-        }
-        out.push('}');
-        Ok::<(), String>(())
-    };
     match val {
-        Value::Int(v) => out.push_str(&v.to_string()),
+        Value::Int(v) => write_int(out, *v),
         // JSON has no way to write NaN or infinity.
         Value::Float(v) if !v.is_finite() => out.push_str("null"),
         Value::Float(v) => out.push_str(&v.to_string()),
@@ -1031,8 +1036,8 @@ fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Re
             }
             out.push(']');
         }
-        Value::Map(map) => fields(&map.borrow(), out, parents)?,
-        Value::Shape(s) => fields(&s.fields.borrow(), out, parents)?,
+        Value::Map(map) => write_json_fields(map.borrow().iter(), out, parents)?,
+        Value::Shape(s) => write_json_fields(s.view().iter(), out, parents)?,
     }
     if val.address().is_some() {
         parents.pop();
@@ -1042,23 +1047,30 @@ fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Re
 
 pub(crate) fn quote_json(s: &str, out: &mut String) {
     out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            other => out.push(other),
+    // Most texts have nothing special, and go in one piece.
+    let mut done = 0;
+    for (i, byte) in s.bytes().enumerate() {
+        if byte >= 0x20 && byte != b'"' && byte != b'\\' {
+            continue;
+        }
+        out.push_str(&s[done..i]);
+        done = i + 1;
+        match byte {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            _ => out.push_str(&format!("\\u{:04x}", byte)),
         }
     }
+    out.push_str(&s[done..]);
     out.push('"');
 }
 
 pub fn parse_json(src: &str, span: Span) -> Result<Value, Diagnostic> {
     let mut p = JsonParser {
-        chars: src.chars().collect(),
+        src,
         pos: 0,
         depth: 0,
         span,
@@ -1066,20 +1078,21 @@ pub fn parse_json(src: &str, span: Span) -> Result<Value, Diagnostic> {
     p.skip_ws();
     let val = p.parse_value()?;
     p.skip_ws();
-    if p.pos < p.chars.len() {
+    if p.pos < src.len() {
         return Err(p.error("caracteres extra al final"));
     }
     Ok(val)
 }
 
-struct JsonParser {
-    chars: Vec<char>,
+struct JsonParser<'s> {
+    src: &'s str,
+    /// In bytes, and always at the start of a character.
     pos: usize,
     depth: usize,
     span: Span,
 }
 
-impl JsonParser {
+impl JsonParser<'_> {
     fn error(&self, detail: &str) -> Diagnostic {
         Diagnostic::new(
             DiagnosticKind::RuntimeError,
@@ -1089,12 +1102,12 @@ impl JsonParser {
     }
 
     fn hex4(&mut self) -> Option<u32> {
-        let digits: String = self.chars.get(self.pos..self.pos + 4)?.iter().collect();
-        if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        let digits = self.src.get(self.pos..self.pos + 4)?;
+        if !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
             return None;
         }
         self.pos += 4;
-        u32::from_str_radix(&digits, 16).ok()
+        u32::from_str_radix(digits, 16).ok()
     }
 
     /// Reads what follows `\\u`, joining the two halves of characters such as emoji.
@@ -1106,7 +1119,7 @@ impl JsonParser {
             return Ok(char::from_u32(first).unwrap_or(char::REPLACEMENT_CHARACTER));
         }
         let resume = self.pos;
-        if self.chars.get(self.pos..self.pos + 2) == Some(&['\\', 'u']) {
+        if self.src[self.pos..].starts_with("\\u") {
             self.pos += 2;
             if let Some(second) = self.hex4().filter(|s| (0xDC00..0xE000).contains(s)) {
                 let code = 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00);
@@ -1117,26 +1130,33 @@ impl JsonParser {
         Ok(char::REPLACEMENT_CHARACTER)
     }
 
-    fn peek(&self) -> Option<char> {
-        self.chars.get(self.pos).copied()
+    /// The first byte of the next character. Those of JSON itself have only one.
+    fn peek(&self) -> Option<u8> {
+        self.src.as_bytes().get(self.pos).copied()
     }
 
     fn skip_ws(&mut self) {
-        while self.peek().is_some_and(|c| c.is_whitespace()) {
-            self.pos += 1;
+        while let Some(byte) = self.peek() {
+            if byte > b' ' && byte.is_ascii() {
+                return;
+            }
+            let Some(c) = self.src[self.pos..].chars().next().filter(|c| c.is_whitespace()) else {
+                return;
+            };
+            self.pos += c.len_utf8();
         }
     }
 
     fn parse_value(&mut self) -> Result<Value, Diagnostic> {
         self.skip_ws();
         match self.peek() {
-            Some('"') => self.parse_string().map(Value::text),
-            Some(open @ ('[' | '{')) => {
+            Some(b'"') => self.parse_string().map(Value::Text),
+            Some(open @ (b'[' | b'{')) => {
                 if self.depth >= MAX_VALUE_DEPTH {
                     return Err(self.error("demasiados niveles anidados"));
                 }
                 self.depth += 1;
-                let val = if open == '[' {
+                let val = if open == b'[' {
                     self.parse_array()
                 } else {
                     self.parse_object()
@@ -1144,19 +1164,19 @@ impl JsonParser {
                 self.depth -= 1;
                 val
             }
-            Some('t') => {
+            Some(b't') => {
                 self.expect_str("true")?;
                 Ok(Value::Bool(true))
             }
-            Some('f') => {
+            Some(b'f') => {
                 self.expect_str("false")?;
                 Ok(Value::Bool(false))
             }
-            Some('n') => {
+            Some(b'n') => {
                 self.expect_str("null")?;
                 Ok(Value::Void)
             }
-            Some(c) if c == '-' || c.is_ascii_digit() => self.parse_number(),
+            Some(c) if c == b'-' || c.is_ascii_digit() => self.parse_number(),
             _ => Err(Diagnostic::new(
                 DiagnosticKind::RuntimeError,
                 "JSON inválido",
@@ -1166,44 +1186,48 @@ impl JsonParser {
     }
 
     fn expect_str(&mut self, expected: &str) -> Result<(), Diagnostic> {
-        for ch in expected.chars() {
-            if self.peek() == Some(ch) {
-                self.pos += 1;
-            } else {
-                return Err(Diagnostic::new(
-                    DiagnosticKind::RuntimeError,
-                    format!("JSON inválido: se esperaba '{}'", expected),
-                    self.span,
-                ));
-            }
+        if !self.src[self.pos..].starts_with(expected) {
+            return Err(Diagnostic::new(
+                DiagnosticKind::RuntimeError,
+                format!("JSON inválido: se esperaba '{}'", expected),
+                self.span,
+            ));
         }
+        self.pos += expected.len();
         Ok(())
     }
 
-    fn parse_string(&mut self) -> Result<String, Diagnostic> {
+    fn parse_string(&mut self) -> Result<Text, Diagnostic> {
         self.pos += 1; // skip "
-        let mut out = String::new();
-        while let Some(c) = self.peek() {
-            self.pos += 1;
-            if c == '"' {
-                return Ok(out);
-            }
-            if c == '\\' {
-                let Some(esc) = self.peek() else { break };
+        let mut out = Writer::new();
+        let mut start = self.pos;
+        while let Some(byte) = self.peek() {
+            if byte != b'"' && byte != b'\\' {
                 self.pos += 1;
-                out.push(match esc {
-                    '"' | '\\' | '/' => esc,
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    'b' => '\u{8}',
-                    'f' => '\u{c}',
-                    'u' => self.unicode_escape()?,
-                    other => return Err(self.error(&format!("escape desconocido '\\{}'", other))),
-                });
-            } else {
-                out.push(c);
+                continue;
             }
+            let plain = &self.src[start..self.pos];
+            out.push_str(plain);
+            self.pos += 1;
+            if byte == b'"' {
+                return Ok(out.finish());
+            }
+            let Some(escape) = self.src[self.pos..].chars().next() else {
+                break;
+            };
+            self.pos += escape.len_utf8();
+            let c = match escape {
+                '"' | '\\' | '/' => escape,
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                'u' => self.unicode_escape()?,
+                other => return Err(self.error(&format!("escape desconocido '\\{}'", other))),
+            };
+            out.push_str(c.encode_utf8(&mut [0; 4]));
+            start = self.pos;
         }
         Err(Diagnostic::new(
             DiagnosticKind::RuntimeError,
@@ -1214,21 +1238,21 @@ impl JsonParser {
 
     fn parse_number(&mut self) -> Result<Value, Diagnostic> {
         let start = self.pos;
-        if self.peek() == Some('-') {
+        if self.peek() == Some(b'-') {
             self.pos += 1;
         }
         let mut is_float = false;
         while let Some(c) = self.peek() {
             match c {
-                '0'..='9' => {}
-                '.' | 'e' | 'E' => is_float = true,
+                b'0'..=b'9' => {}
+                b'.' | b'e' | b'E' => is_float = true,
                 // A sign is only part of the number right after the exponent mark.
-                '+' | '-' if matches!(self.chars[self.pos - 1], 'e' | 'E') => {}
+                b'+' | b'-' if matches!(self.src.as_bytes()[self.pos - 1], b'e' | b'E') => {}
                 _ => break,
             }
             self.pos += 1;
         }
-        let s: String = self.chars[start..self.pos].iter().collect();
+        let s = &self.src[start..self.pos];
         if !is_float {
             if let Ok(v) = s.parse::<i64>() {
                 return Ok(Value::Int(v));
@@ -1244,7 +1268,7 @@ impl JsonParser {
         self.pos += 1; // [
         let mut items = Vec::new();
         self.skip_ws();
-        if self.peek() == Some(']') {
+        if self.peek() == Some(b']') {
             self.pos += 1;
             return Ok(Value::List(Rc::new(RefCell::new(items))));
         }
@@ -1252,10 +1276,10 @@ impl JsonParser {
             items.push(self.parse_value()?);
             self.skip_ws();
             match self.peek() {
-                Some(',') => {
+                Some(b',') => {
                     self.pos += 1;
                 }
-                Some(']') => {
+                Some(b']') => {
                     self.pos += 1;
                     break;
                 }
@@ -1275,13 +1299,13 @@ impl JsonParser {
         self.pos += 1; // {
         let mut map = ValueMap::new();
         self.skip_ws();
-        if self.peek() == Some('}') {
+        if self.peek() == Some(b'}') {
             self.pos += 1;
             return Ok(Value::Map(Rc::new(RefCell::new(map))));
         }
         loop {
             self.skip_ws();
-            if self.peek() != Some('"') {
+            if self.peek() != Some(b'"') {
                 return Err(Diagnostic::new(
                     DiagnosticKind::RuntimeError,
                     "JSON inválido: se esperaba clave de texto",
@@ -1290,7 +1314,7 @@ impl JsonParser {
             }
             let key = self.parse_string()?;
             self.skip_ws();
-            if self.peek() != Some(':') {
+            if self.peek() != Some(b':') {
                 return Err(Diagnostic::new(
                     DiagnosticKind::RuntimeError,
                     "JSON inválido: se esperaba ':'",
@@ -1302,10 +1326,10 @@ impl JsonParser {
             map.insert(key, val);
             self.skip_ws();
             match self.peek() {
-                Some(',') => {
+                Some(b',') => {
                     self.pos += 1;
                 }
-                Some('}') => {
+                Some(b'}') => {
                     self.pos += 1;
                     break;
                 }

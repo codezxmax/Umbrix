@@ -596,24 +596,27 @@ impl TypeChecker {
             Type::Shape(name) | Type::Generic { name, .. } => {
                 let args = object.named().map_or(&[][..], |(_, args)| args);
                 let members = match (self.shapes.get(name), self.contracts.get(name)) {
-                    (Some(shape), _) => shape.members.clone(),
-                    (_, Some(contract)) => contract.methods.clone(),
+                    (Some(shape), _) => &shape.members,
+                    (_, Some(contract)) => &contract.methods,
                     // The data of an option: which one it is, only the program knows.
                     _ => {
                         self.data_of_options(name, field, span);
                         return Type::Any;
                     }
                 };
-                self.offer(span, field, || {
-                    members
-                        .iter()
-                        .map(|(n, m)| {
-                            (n.clone(), describe(n, &m.ty, m.signature.as_ref(), false))
-                        })
-                        .collect()
-                });
-                if let Some((_, member)) = members.iter().find(|(n, _)| n == field) {
-                    let member = member.clone();
+                let found = members.iter().find(|(n, _)| n == field).map(|(_, m)| m.clone());
+                let hint = match found {
+                    Some(_) => None,
+                    None => did_you_mean(field, members.iter().map(|(n, _)| n.as_str())),
+                };
+                if self.index.is_some() {
+                    let described = members.iter().map(|(n, m)| {
+                        (n.clone(), describe(n, &m.ty, m.signature.as_ref(), false))
+                    });
+                    let described = described.collect();
+                    self.offer(span, field, || described);
+                }
+                if let Some(member) = found {
                     self.note(
                         place,
                         field,
@@ -625,7 +628,6 @@ impl TypeChecker {
                     );
                     return self.seen_from(name, args, &member.ty);
                 }
-                let hint = did_you_mean(field, members.iter().map(|(n, _)| n.as_str()));
                 self.error(
                     format!("La estructura '{}' no tiene el campo '{}'", name, field),
                     span,

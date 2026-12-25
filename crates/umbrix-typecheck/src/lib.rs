@@ -267,7 +267,7 @@ impl TypeChecker {
         modules: &[(&Program, bool)],
         strict: bool,
     ) -> Result<(), Vec<Diagnostic>> {
-        Self::inspect_project(main, modules, strict).0
+        Self::project(main, modules, strict, false).0
     }
 
     /// Like `check_project`, and also returns what the editor needs to know about `main` and
@@ -277,6 +277,16 @@ impl TypeChecker {
         modules: &[(&Program, bool)],
         strict: bool,
     ) -> (Result<(), Vec<Diagnostic>>, Index) {
+        Self::project(main, modules, strict, true)
+    }
+
+    /// Collecting what the editor needs takes longer than the checks, so only it asks for it.
+    fn project(
+        main: &Program,
+        modules: &[(&Program, bool)],
+        strict: bool,
+        for_editor: bool,
+    ) -> (Result<(), Vec<Diagnostic>>, Index) {
         // Imported code shares one global scope and may use names from any other file, so
         // modules are checked knowing all of them, whatever the order.
         let mut shared = Self::new();
@@ -285,8 +295,10 @@ impl TypeChecker {
         }
         let mut errors = Vec::new();
         let mut index = Index::default();
-        for (module, report) in modules {
-            shared.index = report.then(Index::default);
+        // The ones after the last whose errors matter would be checked for nothing.
+        let needed = modules.iter().rposition(|(_, report)| *report).map_or(0, |i| i + 1);
+        for (module, report) in &modules[..needed] {
+            shared.index = (for_editor && *report).then(Index::default);
             let result = shared.check(module);
             shared.forget_aliases(module);
             if let Some(found) = shared.index.take() {
@@ -304,11 +316,13 @@ impl TypeChecker {
             tc.import(module);
         }
         tc.strict = strict;
-        tc.index = Some(Index::default());
+        tc.index = for_editor.then(Index::default);
         if let Err(errs) = tc.check(main) {
             errors.extend(errs);
         }
-        tc.note_globals();
+        if for_editor {
+            tc.note_globals();
+        }
         let mut found = tc.index.take().unwrap_or_default();
         found.add(index);
         let index = found;

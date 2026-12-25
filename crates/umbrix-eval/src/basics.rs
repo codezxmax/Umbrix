@@ -3,6 +3,8 @@
 use crate::builtins::Numbers;
 use crate::collections;
 use crate::text::Text;
+use umbrix_ast::natives::NATIVES;
+use umbrix_ast::Type;
 use crate::value::Value;
 
 /// First float that an `int` cannot hold.
@@ -29,7 +31,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
             Some(n) => Ok(Value::Int(*n as i64)),
             None => Err("Un tensor de un solo número no tiene largo".into()),
         },
-        ("len", [Value::Shape(s)]) => Ok(Value::Int(s.fields.borrow().len() as i64)),
+        ("len", [Value::Shape(s)]) => Ok(Value::Int(s.view().len() as i64)),
         ("len", [other]) => Err(format!("len() no soporta '{}'", other.type_name())),
 
         ("int", [Value::Int(v)]) => Ok(Value::Int(*v)),
@@ -178,7 +180,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
                 None => Err(format!("Se mueven entre 0 y 63 bits, no {}", n)),
             }
         }
-        _ => return usage(name).map(|how| Err(how.to_string())),
+        _ => return usage(name).map(|how| Err(misfit(name, args).unwrap_or_else(|| how.into()))),
     })
 }
 
@@ -190,6 +192,34 @@ fn round_to(v: f64, places: i64) -> f64 {
         scaled
     } else {
         v
+    }
+}
+
+/// The first argument that is not of the type that its native asks for.
+pub fn misfit(name: &str, args: &[Value]) -> Option<String> {
+    let (module, short) = name.rsplit_once('.').unwrap_or(("", name));
+    let native = NATIVES.iter().find(|n| n.module == module && n.name == short)?;
+    let Type::Act { params, .. } = native.ty() else {
+        return None;
+    };
+    let (asked, given) = params.iter().zip(args).find(|(ty, v)| !fits(ty, v))?;
+    let name = native.aliases.first().copied().unwrap_or(name);
+    let asked = match asked {
+        Type::List(_) => "list".to_string(),
+        other => other.to_string(),
+    };
+    Some(format!("{}() requiere '{}', no '{}'", name, asked, given.type_name()))
+}
+
+fn fits(ty: &Type, v: &Value) -> bool {
+    match ty {
+        Type::Int => matches!(v, Value::Int(_)),
+        Type::Float | Type::Number => matches!(v, Value::Int(_) | Value::Float(_)),
+        Type::Bool => matches!(v, Value::Bool(_)),
+        Type::Text => matches!(v, Value::Text(_)),
+        Type::List(_) => matches!(v, Value::List(_)),
+        Type::Map(_) => matches!(v, Value::Map(_) | Value::Shape(_)),
+        _ => true,
     }
 }
 

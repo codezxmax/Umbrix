@@ -489,7 +489,7 @@ fn children(value: &Value) -> Vec<(String, Value)> {
         Value::List(l) => numbered(&l.borrow()),
         Value::Map(m) => m.borrow().iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
         Value::Shape(s) => {
-            let fields = s.fields.borrow();
+            let fields = s.view();
             fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
         }
         Value::Variant(v) => {

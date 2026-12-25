@@ -58,6 +58,8 @@ impl Sandbox {
             .env("USERPROFILE", self.root.join("home"))
             // rustc is a rustup proxy that looks for its toolchain in the real home.
             .env("RUSTUP_HOME", rustup_home())
+            // Each sandbox has a new home: without this, all of them would compile the runtime.
+            .env("UMBRIX_NATIVO", concat!(env!("CARGO_TARGET_TMPDIR"), "/nativo"))
             .env("UMBRIX_NO_UPDATE_CHECK", "1");
         cmd
     }
@@ -67,6 +69,26 @@ impl Sandbox {
             .args(args)
             .output()
             .unwrap()
+    }
+
+    /// Compiles `code` with rustc and returns its executable.
+    pub fn native(&self, code: &str) -> PathBuf {
+        // The first one also prepares the runtime: the others wait for it.
+        static FIRST: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+        let mut is_ready = FIRST.lock().unwrap_or_else(|e| e.into_inner());
+        self.write("main.urx", code);
+        let exe = self.path(if cfg!(windows) { "x.exe" } else { "x" });
+        let build = || ok(self.umbrix(&["build", "main.urx", "-o", exe.to_str().unwrap()]));
+        let said = if *is_ready {
+            drop(is_ready);
+            build()
+        } else {
+            let said = build();
+            *is_ready = true;
+            said
+        };
+        assert!(said.contains("Compilado nativamente"), "{said}\n{code}");
+        exe
     }
 
     /// Runs `code` and returns its output, failing the test if the program fails.

@@ -8,18 +8,128 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
+/// Texts up to this many bytes go together with their counter, in one piece of memory. Most
+/// of them do: names, keys, words, letters.
+const SHORT: usize = 30;
+
+#[derive(Clone)]
+enum Content {
+    /// Its first bytes, as many as the number says, are valid UTF-8.
+    Short(u8, [u8; SHORT]),
+    Long(String),
+}
+
+impl Content {
+    #[inline]
+    fn as_str(&self) -> &str {
+        match self {
+            // SAFETY: only `new` and `push_str` write the bytes, and they copy whole texts.
+            Content::Short(len, bytes) => unsafe {
+                std::str::from_utf8_unchecked(&bytes[..*len as usize])
+            },
+            Content::Long(s) => s,
+        }
+    }
+
+    #[inline]
+    fn new(text: &str) -> Self {
+        if text.len() > SHORT {
+            return Content::Long(text.to_string());
+        }
+        let mut bytes = [0; SHORT];
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        Content::Short(text.len() as u8, bytes)
+    }
+
+    #[inline]
+    fn push_str(&mut self, more: &str) {
+        match self {
+            Content::Long(s) => s.push_str(more),
+            Content::Short(len, bytes) => {
+                let (start, end) = (*len as usize, *len as usize + more.len());
+                if let Some(free) = bytes.get_mut(start..end) {
+                    free.copy_from_slice(more.as_bytes());
+                    *len = end as u8;
+                    return;
+                }
+                let mut long = String::with_capacity(end * 2);
+                long.push_str(self.as_str());
+                long.push_str(more);
+                *self = Content::Long(long);
+            }
+        }
+    }
+}
+
 struct Inner {
-    text: String,
     /// Number of characters plus one, or 0 while nobody has asked.
     chars: AtomicUsize,
+    content: Content,
+}
+
+/// A text while it is being written. A short one needs no memory until it is finished.
+pub struct Writer(Content);
+
+impl Writer {
+    #[inline]
+    pub fn new() -> Self {
+        Self(Content::Short(0, [0; SHORT]))
+    }
+
+    #[inline]
+    pub fn push_str(&mut self, more: &str) {
+        self.0.push_str(more);
+    }
+
+    pub fn push_int(&mut self, v: i64) {
+        with_digits(v, |digits| self.0.push_str(digits));
+    }
+
+    pub fn finish(self) -> Text {
+        Text::made(self.0)
+    }
+}
+
+impl Default for Writer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Write for Writer {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.push_str(s);
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
 pub struct Text(Arc<Inner>);
 
 impl Text {
+    fn made(content: Content) -> Self {
+        Self(Arc::new(Inner {
+            chars: AtomicUsize::new(0),
+            content,
+        }))
+    }
+
+    #[inline]
     pub fn as_str(&self) -> &str {
-        &self.0.text
+        self.0.content.as_str()
+    }
+
+    /// One text after the other.
+    pub fn joined(a: &str, b: &str) -> Self {
+        if a.len() + b.len() > SHORT {
+            let mut all = String::with_capacity(a.len() + b.len());
+            all.push_str(a);
+            all.push_str(b);
+            return Self::made(Content::Long(all));
+        }
+        let mut all = Content::new(a);
+        all.push_str(b);
+        Self::made(all)
     }
 
     pub fn same(&self, other: &Self) -> bool {
@@ -29,7 +139,7 @@ impl Text {
     pub fn char_count(&self) -> usize {
         match self.0.chars.load(Ordering::Relaxed) {
             0 => {
-                let n = self.0.text.chars().count();
+                let n = self.as_str().chars().count();
                 self.0.chars.store(n + 1, Ordering::Relaxed);
                 n
             }
@@ -43,20 +153,22 @@ impl Text {
         if i >= len {
             return None;
         }
-        if len == self.0.text.len() {
-            return Some(Self::ascii(self.0.text.as_bytes()[i]));
+        let text = self.as_str();
+        if len == text.len() {
+            return Some(Self::ascii(text.as_bytes()[i]));
         }
-        self.0.text.chars().nth(i).map(Text::from)
+        text.chars().nth(i).map(Text::from)
     }
 
     /// Characters from `start` to `end`, both within the text.
     pub fn slice(&self, start: usize, end: usize) -> Text {
-        if self.char_count() == self.0.text.len() {
-            return Text::from(&self.0.text[start..end]);
+        let text = self.as_str();
+        if self.char_count() == text.len() {
+            return Text::from(&text[start..end]);
         }
-        let mut places = self.0.text.char_indices().map(|(at, _)| at);
-        let from = places.nth(start).unwrap_or(self.0.text.len());
-        let tail = &self.0.text[from..];
+        let mut places = text.char_indices().map(|(at, _)| at);
+        let from = places.nth(start).unwrap_or(text.len());
+        let tail = &text[from..];
         let to = tail
             .char_indices()
             .nth(end - start)
@@ -65,18 +177,21 @@ impl Text {
     }
 
     pub fn push_str(&mut self, more: &str) {
-        match Arc::get_mut(&mut self.0) {
-            Some(inner) => {
-                inner.text.push_str(more);
-                *inner.chars.get_mut() = 0;
-            }
-            None => {
-                let mut text = String::with_capacity((self.0.text.len() + more.len()) * 2);
-                text.push_str(&self.0.text);
-                text.push_str(more);
-                *self = text.into();
-            }
+        if let Some(inner) = Arc::get_mut(&mut self.0) {
+            inner.content.push_str(more);
+            *inner.chars.get_mut() = 0;
+            return;
         }
+        let len = self.len() + more.len();
+        if len <= SHORT {
+            *self = Self::joined(self, more);
+            return;
+        }
+        // It will probably grow again.
+        let mut text = String::with_capacity(len * 2);
+        text.push_str(self);
+        text.push_str(more);
+        *self = Self::made(Content::Long(text));
     }
 
     /// One ready-made text per ASCII character.
@@ -88,6 +203,31 @@ impl Text {
     }
 }
 
+/// The digits of a number, faster than the formatting of the standard library.
+fn with_digits<T>(v: i64, take: impl FnOnce(&str) -> T) -> T {
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    let mut rest = v.unsigned_abs();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if v < 0 {
+        at -= 1;
+        digits[at] = b'-';
+    }
+    take(std::str::from_utf8(&digits[at..]).expect("only digits"))
+}
+
+/// Adds a number to a text.
+pub fn write_int(out: &mut String, v: i64) {
+    with_digits(v, |digits| out.push_str(digits));
+}
+
 impl Deref for Text {
     type Target = str;
     fn deref(&self) -> &str {
@@ -97,22 +237,22 @@ impl Deref for Text {
 
 impl From<String> for Text {
     fn from(text: String) -> Self {
-        Self(Arc::new(Inner {
-            text,
-            chars: AtomicUsize::new(0),
-        }))
+        Self::made(match text.len() {
+            ..=SHORT => Content::new(&text),
+            _ => Content::Long(text),
+        })
     }
 }
 
 impl From<&str> for Text {
     fn from(text: &str) -> Self {
-        text.to_string().into()
+        Self::made(Content::new(text))
     }
 }
 
 impl From<&String> for Text {
     fn from(text: &String) -> Self {
-        text.clone().into()
+        text.as_str().into()
     }
 }
 
@@ -121,7 +261,7 @@ impl From<char> for Text {
         if c.is_ascii() {
             Self::ascii(c as u8)
         } else {
-            c.to_string().into()
+            Text::from(&*c.encode_utf8(&mut [0; 4]))
         }
     }
 }
@@ -135,8 +275,12 @@ impl From<&Text> for Text {
 impl From<Text> for String {
     fn from(text: Text) -> Self {
         match Arc::try_unwrap(text.0) {
-            Ok(inner) => inner.text,
-            Err(shared) => shared.text.clone(),
+            Ok(Inner {
+                content: Content::Long(text),
+                ..
+            }) => text,
+            Ok(inner) => inner.content.as_str().to_string(),
+            Err(shared) => shared.content.as_str().to_string(),
         }
     }
 }
@@ -217,6 +361,34 @@ mod tests {
                     assert_eq!(t.slice(a, b).as_str(), expected);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn numbers_are_written_like_the_library_does() {
+        for v in [0, 7, -7, 10, 1234567890, i64::MAX, i64::MIN, -100] {
+            let mut out = String::from(">");
+            write_int(&mut out, v);
+            assert_eq!(out, format!(">{v}"));
+        }
+    }
+
+    #[test]
+    fn short_texts_become_long_ones() {
+        for step in ["a", "ñ", "🚀", "doce letras."] {
+            let (mut text, mut writer, mut expected) = (Text::from(""), Writer::new(), String::new());
+            for _ in 0..40 {
+                text.push_str(step);
+                writer.push_str(step);
+                let before = expected.clone();
+                expected.push_str(step);
+                assert_eq!(text.as_str(), expected);
+                assert_eq!(Text::joined(&before, step).as_str(), expected);
+                assert_eq!(Text::from(expected.clone()).as_str(), expected);
+                assert_eq!(String::from(Text::from(&expected)), expected);
+            }
+            writer.push_int(-120);
+            assert_eq!(writer.finish().as_str(), expected + "-120");
         }
     }
 

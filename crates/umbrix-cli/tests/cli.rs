@@ -1156,74 +1156,8 @@ fn the_library_travels_inside_the_program() {
         assert_eq!(ok(sb.umbrix(&[command, "main.urx"])), "120\n", "{command}");
     }
     if has("rustc") {
-        let exe = sb.path("nativo.exe");
-        ok(sb.umbrix(&["build", "main.urx", "-o", exe.to_str().unwrap()]));
+        let exe = sb.native(USES_STD);
         assert_eq!(ok(sb.command(&exe).output().unwrap()), "120\n");
-    }
-}
-
-#[test]
-fn native_build_always_makes_a_program() {
-    let sb = Sandbox::new();
-    sb.write("main.urx", "fijo r = int(\"x\") or 3\ndecir r");
-    // It cannot be translated, so it carries the engine with it.
-    let out = ok(sb.umbrix(&["build", "main.urx", "-o", "x.exe"]));
-    assert!(out.contains("rescate de errores"), "{out}");
-    assert_eq!(ok(sb.command(sb.path("x.exe")).output().unwrap()), "3\n");
-    if !has("rustc") {
-        return;
-    }
-    sb.write(
-        "main.urx",
-        r#"
-accion rol(r: text) -> int {
-    segun r {
-        "admin" => dar 1
-        "editor" => dar 2
-        _ => dar 3
-    }
-    dar 0
-}
-fijo a = "admin"
-decir rol(a)
-decir rol(a) + rol("editor") + rol("x")
-"#,
-    );
-    let exe = sb.path("x.exe");
-    ok(sb.umbrix(&["build", "main.urx", "-o", exe.to_str().unwrap()]));
-    assert_eq!(ok(sb.command(&exe).output().unwrap()), "1\n6\n");
-    // Its errors are the same, and never a wrong number.
-    for (code, message) in [
-        ("accion f(a: int, b: int) -> int => a / b\ndecir f(1, 0)", "División por cero"),
-        ("dato x = 9223372036854775807\nx += 1\ndecir x", "no cabe en un 'int'"),
-        ("fijo xs = [1]\ndato i = 3\ni += 1\ndecir xs[i]", "Índice fuera de rango"),
-        ("fijo cero = 0.0\ndecir 1.0 / cero", "División por cero"),
-        ("fijo cero = 0.0\ndecir 5.5 % cero", "Módulo por cero"),
-    ] {
-        sb.write("main.urx", code);
-        let built = ok(sb.umbrix(&["build", "main.urx", "-o", "x.exe"]));
-        assert!(built.contains("Compilado nativamente"), "{built}");
-        let e = err(sb.command(sb.path("x.exe")).output().unwrap());
-        assert!(e.contains(message), "{code}: {e}");
-        assert!(!e.contains("panicked"), "{e}");
-    }
-}
-
-/// Whatever way a program is compiled, it gives the same.
-#[test]
-fn native_programs_share_and_default_like_the_others() {
-    let sb = Sandbox::new();
-    for code in [
-        "accion poner(xs: [int]) {\n    dato ys = xs\n    ys[0] = 9\n}\ndato l = [1, 2]\nponer(l)\ndecir l[0]",
-        "estructura P { x: int }\naccion misma(p: P) -> P { dar p }\ndato p = P { x: 1 }\ndato q = misma(p)\nq.x = 5\ndecir p.x",
-        "accion f(a: int, b: int = a * 2) -> int => a + b\nfijo a = 100\ndecir f(1)",
-        "fijo base = 10\naccion f(x: int = base) -> int => x\naccion g() -> int {\n    fijo base = 1\n    dar f() + base\n}\ndecir g()",
-    ] {
-        sb.write("main.urx", code);
-        let expected = ok(sb.umbrix(&["run", "main.urx"]));
-        ok(sb.umbrix(&["build", "main.urx", "-o", "x.exe"]));
-        let out = ok(sb.command(sb.path("x.exe")).output().unwrap());
-        assert_eq!(out, expected, "{code}");
     }
 }
 

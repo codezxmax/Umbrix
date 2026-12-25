@@ -81,6 +81,11 @@ impl Native {
         Some(Self::at(at))
     }
 
+    /// Its position in the catalogue.
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+
     /// The function of `tensor` called like that.
     pub fn of_tensors(name: &str) -> Option<Self> {
         static FOUND: OnceLock<HashMap<&str, Native>> = OnceLock::new();

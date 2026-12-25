@@ -1,5 +1,6 @@
-use crate::codegen;
 use crate::compile::flatten;
+use crate::native;
+use crate::program::base_dir_of;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -30,7 +31,7 @@ pub fn run_benchmark(path: &str, project: &Project) {
 
     let flat = flatten(project);
     let tmp_exe = std::env::temp_dir().join(format!("umbrix_bench_{}.exe", std::process::id()));
-    if codegen::build_native_exe(&flat, &tmp_exe).is_ok() {
+    if native::build(project, &flat, base_dir_of(path), &tmp_exe).is_ok() {
         let t3 = Instant::now();
         let _ = Command::new(&tmp_exe).output();
         let native_ms = t3.elapsed().as_secs_f64() * 1000.0;

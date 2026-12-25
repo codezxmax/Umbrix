@@ -1,7 +1,7 @@
 //! `umbrix build`: turns a program into an executable or a web page.
 
-use crate::program::load_and_check;
-use crate::{bundle, codegen, isolation, default_exe_path, keep_program, option};
+use crate::program::{base_dir_of, load_and_check};
+use crate::{bundle, default_exe_path, isolation, keep_program, native, option};
 use std::fs;
 use std::path::{Path, PathBuf};
 use umbrix_ast::visit::prune_unused_acts;
@@ -50,7 +50,7 @@ fn build_file(path: &str, out_path: &Path) -> Result<(), i32> {
     })?;
     let compiled = match has_limits {
         Some(_) => Err("El proyecto tiene [permisos], y solo el motor de Umbrix los hace cumplir.".into()),
-        None => codegen::build_native_exe(&flatten(&project), out_path),
+        None => native::build(&project, &flatten(&project), base_dir_of(path), out_path),
     };
     let reason = match compiled {
         Ok(()) => {

@@ -3,8 +3,11 @@
 //!
 //! It holds no `Rc`, so background tasks on other threads use the same code.
 
+use crate::exec::Res;
 use crate::native::Native;
 use crate::text::Text;
+use crate::value::Value;
+use crate::Interpreter;
 use std::sync::Arc;
 use umbrix_ast::{BinaryOp, Diagnostic, Span};
 
@@ -26,15 +29,25 @@ pub enum Capture {
     Upvalue(u32),
 }
 
+/// An action translated by `umbrix build`, called at the place of the span. Its arguments
+/// are the last ones of the stack, as many as the number says. With named arguments all of
+/// them are there, and the list tells which ones were given.
+pub type Compiled = fn(&mut Interpreter, usize, Option<&[bool]>, &Span) -> Res<Value>;
+
 /// Code of an action, a lambda, a background block or a whole file.
 #[derive(Debug)]
 pub struct Proto {
+    /// Its place in `Parts::protos`.
+    pub id: u32,
+    pub compiled: Option<Compiled>,
     pub name: Text,
     pub params: Vec<Param>,
     /// Parameters that must be given; `self` does not count.
     pub required: usize,
     /// Its first parameter is `self`.
     pub is_method: bool,
+    /// It is interpreted, and none of its variables is in a cell.
+    pub is_simple: bool,
     pub slots: usize,
     pub cells: usize,
     pub captures: Vec<Capture>,
@@ -216,3 +229,16 @@ pub struct VariantInfo {
     pub name: Text,
     pub fields: Vec<FieldInfo>,
 }
+
+/// What compiled code refers to by its number, in the order of the program.
+#[derive(Debug, Clone, Default)]
+pub struct Parts {
+    /// The one of the file is first. An action comes before the ones inside it.
+    pub protos: Vec<Option<Arc<Proto>>>,
+    pub shapes: Vec<Arc<ShapeCode>>,
+    pub contracts: Vec<Contract>,
+    pub variants: Vec<Arc<VariantInfo>>,
+}
+
+/// The number of a contract and the actions it provides.
+pub type Contract = (u32, Vec<(Text, Arc<Proto>)>);

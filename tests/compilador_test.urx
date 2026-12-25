@@ -64,7 +64,11 @@ test_igual("un aviso muestra su línea", mostrar_aviso(analizar(codigo_con_error
 accion js(codigo: text) -> text => split(generar_js(analizar(codigo).ordenes), "async function () \{\n")[1]
 
 test_igual("una orden", js("decir 1 + 2.0"), "  __say(__add(1n, 2.0));\n\});\n")
-test_igual("las acciones van primero", contains(split(js("f()\naccion f() => 1"), "\n")[0], "__def($0, \"f\""), verdadero)
+test_igual("las acciones van primero", contains(split(js("f()\naccion f() => 1"), "\n")[0], "__act(\"f\""), verdadero)
+test_igual("las variables son de JavaScript", js("dato a = 1\na += 2\ndecir a"),
+    "  let a$1 = 1n;\n  a$1 = __add(a$1, 2n);\n  __say(a$1);\n\});\n")
+test_igual("las que usa una acción van en un objeto", js("fijo ñu = 1\naccion f() => ñu"),
+    "  const $2 = \{ p: null, _u$1: undefined \};\n  let f$4 = __act(\"f\", [], 0, $2, function ($3) \{\n    return ($2._u$1 === undefined ? __undefined(\"ñu\") : $2._u$1);\n  \});\n  $2._u$1 = 1n;\n\});\n")
 test_igual("los textos no cierran la página", js("decir \"</script>\\n\\\"\""),
     "  __say(\"\\u003c/script>\\n\\\"\");\n\});\n")
 test_igual("lo que Node no tiene", no_disponibles(analizar("sqlite.exec(\"a\", \"b\")\nfs.read(\"x\")\npuente js \"1\"").ordenes),

@@ -42,6 +42,10 @@ impl Numbers {
             }
         }
         let [next, end, step] = ints;
+        Self::of(next, end, step, matches!(args.get(3), Some(Value::Bool(true))))
+    }
+
+    pub fn of(next: i64, end: i64, step: i64, with_end: bool) -> Result<Self, String> {
         if step == 0 {
             return Err("El paso de un rango no puede ser 0".into());
         }
@@ -49,7 +53,7 @@ impl Numbers {
             next,
             end,
             step,
-            with_end: matches!(args.get(3), Some(Value::Bool(true))),
+            with_end,
             done: false,
         })
     }
@@ -89,10 +93,22 @@ impl Iterator for Numbers {
     }
 }
 
+#[cold]
+pub(crate) fn not_a_filter(given: &Value, span: Span) -> Fail {
+    fail(
+        format!(
+            "La acción de filter() debe dar 'bool', no '{}'",
+            given.type_name()
+        ),
+        span,
+    )
+}
+
 /// Natives that read a value of bytes as the list of its numbers.
 const ON_LISTS: [&str; 7] = ["map", "filter", "reduce", "sum", "sort", "sort_by", "join"];
 
-fn bytes_as_list(mut args: Vec<Value>) -> Vec<Value> {
+fn bytes_as_list(args: &[Value]) -> Vec<Value> {
+    let mut args = args.to_vec();
     if let Some(Value::Bytes(b)) = args.first() {
         let list = b.borrow().iter().map(|b| Value::Int(i64::from(*b))).collect();
         args[0] = Value::list(list);
@@ -110,28 +126,34 @@ impl Interpreter {
         }
     }
 
-    pub(crate) fn call_builtin(&mut self, name: &str, args: Vec<Value>, span: Span) -> Res<Value> {
-        let _turn = permissions::check(name, &args, span).map_err(Box::new)?;
+    pub(crate) fn call_builtin(&mut self, name: &str, args: &[Value], span: Span) -> Res<Value> {
+        let _turn = permissions::check(name, args, span).map_err(Box::new)?;
+        let listed;
         let args = match args.first() {
-            Some(Value::Bytes(_)) if ON_LISTS.contains(&name) => bytes_as_list(args),
+            Some(Value::Bytes(_)) if ON_LISTS.contains(&name) => {
+                listed = bytes_as_list(args);
+                &listed[..]
+            }
             _ => args,
         };
-        if let Some(result) = self.call_own(name, &args, span) {
+        if let Some(result) = self.call_own(name, args, span) {
             return result;
         }
-        if let Some(result) = basics::call(name, &args) {
+        if let Some(result) = basics::call(name, args) {
             return result.map_err(|e| fail(e, span));
         }
-        let of_modules = bytes::call(name, &args)
-            .or_else(|| xml::call(name, &args))
-            .or_else(|| image::call(name, &args));
+        let of_modules = bytes::call(name, args)
+            .or_else(|| xml::call(name, args))
+            .or_else(|| image::call(name, args));
         if let Some(result) = of_modules {
             return result.map_err(|e| fail(e, span));
         }
-        if let Some(result) = stdlib::call_stdlib(name, &args, span) {
+        if let Some(result) = stdlib::call_stdlib(name, args, span) {
             return result.map_err(Box::new);
         }
-        Err(fail(format!("Argumentos inválidos para {}()", name), span))
+        let message = basics::misfit(name, args)
+            .unwrap_or_else(|| format!("Argumentos inválidos para {}()", name));
+        Err(fail(message, span))
     }
 
     fn call_own(&mut self, name: &str, args: &[Value], span: Span) -> Option<Res<Value>> {
@@ -243,12 +265,7 @@ impl Interpreter {
                     match self.apply(action, item.clone(), span) {
                         Ok(Value::Bool(true)) => out.push(item),
                         Ok(Value::Bool(false)) => {}
-                        Ok(other) => {
-                            return Some(Err(no(format!(
-                                "La acción de filter() debe dar 'bool', no '{}'",
-                                other.type_name()
-                            ))))
-                        }
+                        Ok(other) => return Some(Err(not_a_filter(&other, span))),
                         Err(e) => return Some(Err(e)),
                     }
                 }
@@ -354,7 +371,7 @@ impl Interpreter {
     /// Calls an action with one argument.
     fn apply(&mut self, action: &Value, v: Value, span: Span) -> Res<Value> {
         self.stack.push(v);
-        self.invoke(action, 1, span)
+        self.invoke(action, 1, &span)
     }
 
     fn joined(&mut self, args: &[Value], span: Span) -> Res<String> {

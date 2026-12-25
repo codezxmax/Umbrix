@@ -8,24 +8,27 @@ mod builtins;
 mod bytes;
 mod channel;
 mod collections;
+pub mod compiled;
 mod compress;
 mod datetime;
 mod debug;
-mod exec;
+pub mod exec;
 pub mod foreign;
+mod free;
+mod hash;
 mod http;
 mod image;
-mod ir;
+pub mod ir;
 pub mod limits;
 mod link;
 pub mod modules;
 mod multipart;
-mod native;
+pub mod native;
 pub mod native_crypto;
 pub mod native_regex;
 pub mod permissions;
 mod profile;
-mod resolve;
+pub mod resolve;
 pub mod server;
 mod snapshot;
 mod sqlite;
@@ -82,6 +85,7 @@ pub fn with_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
             .stack_size(LARGE_STACK)
             .spawn_scoped(s, || {
                 STACK_BUDGET.set(LARGE_STACK - STACK_RESERVE);
+                free::set_room(LARGE_STACK / 8);
                 f()
             })
             .expect("no se pudo crear el hilo principal de Umbrix");
@@ -179,6 +183,8 @@ pub struct Interpreter {
     /// Globals of the runtime, which come first.
     native_count: usize,
     before_exit: Option<BeforeExit>,
+    /// Only in programs made by `umbrix build`.
+    constants: Option<&'static compiled::Constants>,
 }
 
 /// A copied program, ready to continue on another thread.
@@ -195,12 +201,14 @@ struct Seed {
     sources: Sources,
     capture: bool,
     coverage: Option<Arc<Mutex<Coverage>>>,
+    constants: Option<&'static compiled::Constants>,
 }
 
 impl Seed {
     /// Starts a copy on this thread, which must have a stack of `SPAWN_STACK`.
     fn wake(&self) -> (Interpreter, Value) {
         STACK_BUDGET.set(SPAWN_STACK - STACK_RESERVE);
+        free::set_room(SPAWN_STACK / 8);
         let mut out = Interpreter::empty();
         let mut values = self.values.restore().into_iter();
         let value = values.next().flatten().unwrap_or(Value::Void);
@@ -224,6 +232,7 @@ impl Seed {
         out.captured_output = self.capture.then(Vec::new);
         out.is_watched = self.coverage.is_some();
         out.coverage = self.coverage.clone();
+        out.constants = self.constants;
         out.stack_base = stack_position();
         (out, value)
     }
@@ -271,6 +280,7 @@ impl Interpreter {
             is_traced: false,
             native_count: 0,
             before_exit: None,
+            constants: None,
         }
     }
 
@@ -427,6 +437,7 @@ impl Interpreter {
             sources: self.sources.clone(),
             capture: self.captured_output.is_some(),
             coverage: self.coverage.clone(),
+            constants: self.constants,
         }
     }
 

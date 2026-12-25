@@ -69,17 +69,16 @@ fn list(items: Vec<Value>) -> Value {
 }
 
 pub fn keys_and_values(v: &Value) -> Result<Vec<(Text, Value)>, String> {
-    let fields = match v {
-        Value::Map(m) => &**m,
-        Value::Shape(s) => &s.fields,
-        other => return Err(format!("Se esperaba un mapa, no '{}'", other.type_name())),
-    };
-    let fields = fields.borrow();
-    Ok(fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+    let own = |(k, v): (&Text, &Value)| (k.clone(), v.clone());
+    match v {
+        Value::Map(m) => Ok(m.borrow().iter().map(own).collect()),
+        Value::Shape(s) => Ok(s.view().iter().map(own).collect()),
+        other => Err(format!("Se esperaba un mapa, no '{}'", other.type_name())),
+    }
 }
 
 /// Turns a position that may count from the end into a valid boundary.
-fn boundary(at: i64, len: usize) -> usize {
+pub(crate) fn boundary(at: i64, len: usize) -> usize {
     let at = if at < 0 {
         at.saturating_add(len as i64).max(0)
     } else {

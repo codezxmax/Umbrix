@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    embed_runtime();
     println!("cargo:rerun-if-changed=../../assets/umbrix-icon.ico");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -48,6 +49,41 @@ fn main() {
     if status.is_ok_and(|s| s.success()) && res_file.exists() {
         println!("cargo:rustc-link-arg-bin=umbrix={}", res_file.display());
     }
+}
+
+/// The files of a crate, by their path inside `src` with `/`.
+fn source_files(folder: &Path, inside: &str, out: &mut Vec<String>) {
+    for entry in fs::read_dir(folder).expect("source folder") {
+        let entry = entry.unwrap();
+        let name = format!("{inside}{}", entry.file_name().into_string().unwrap());
+        if entry.path().is_dir() {
+            source_files(&entry.path(), &format!("{name}/"), out);
+        } else if name.ends_with(".rs") || name.ends_with(".txt") {
+            out.push(name);
+        }
+    }
+}
+
+/// The source of the runtime, for `umbrix build` (see `src/native/toolchain.rs`).
+fn embed_runtime() {
+    let crates = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
+    let mut out = String::from("const RUNTIME: &[(&str, &str, &str)] = &[\n");
+    for name in ["ast", "lexer", "parser", "eval"] {
+        let folder = crates.join(format!("umbrix-{name}")).join("src");
+        println!("cargo:rerun-if-changed={}", folder.display());
+        let mut files = Vec::new();
+        source_files(&folder, "", &mut files);
+        files.sort();
+        for file in files {
+            let path = folder.join(&file).canonicalize().unwrap();
+            out.push_str(&format!(
+                "    (\"umbrix_{name}\", {file:?}, include_str!({path:?})),\n"
+            ));
+        }
+    }
+    out.push_str("];\n");
+    let target = PathBuf::from(env::var("OUT_DIR").unwrap()).join("runtime_sources.rs");
+    fs::write(target, out).unwrap();
 }
 
 fn find_rc_exe() -> Option<PathBuf> {
