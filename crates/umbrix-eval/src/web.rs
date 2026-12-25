@@ -93,6 +93,8 @@ impl Interpreter {
         }
         let _ = io::stdout().flush();
         self.finish();
+        // If a library is what is running, its process ends on its own.
+        let _ = self.close_bridges(None);
         if let Some(hook) = EXIT_HOOK.get() {
             hook();
         }

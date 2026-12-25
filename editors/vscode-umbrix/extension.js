@@ -31,6 +31,7 @@ const KEYWORDS = [
   ["opciones", "enum", "Declara un conjunto de opciones"],
   ["usar", "use", "Importa un módulo"],
   ["como", "as", "Da nombre a un módulo importado"],
+  ["externo", "extern", "Declara funciones de una biblioteca de C"],
   ["paralelo", "spawn", "Ejecuta en segundo plano"],
   ["puente", "bridge", "Ejecuta código de otro lenguaje"],
   ["verdadero", "true", "Valor lógico"],

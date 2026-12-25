@@ -44,7 +44,8 @@ pub const WORDS: &[Word] = &[
     w("estructura", "shape", "Declara un tipo con campos y acciones propias.", "estructura Punto {\n    x: int, y: int\n    accion a_texto(self) -> text => \"({self.x}, {self.y})\"\n}"),
     w("contrato", "contract", "Acciones que debe tener toda estructura que lo cumpla.", "contrato Animal {\n    accion nombre(self) -> text\n}\nestructura Perro: Animal {\n    accion nombre(self) -> text => \"perro\"\n}"),
     w("opciones", "enum", "Un valor que es uno de varios casos, cada uno con sus datos.", "opciones Figura {\n    Circulo(radio: float),\n    Punto\n}"),
-    w("usar", "use", "Importa un módulo. Con `como` sus nombres quedan detrás de un punto.", "usar \"std/csv\" como csv\ndecir csv.csv_parse(\"a,b\\n1,2\")"),
+    w("usar", "use", "Importa un módulo. Con `como` sus nombres quedan detrás de un punto. También trae bibliotecas de Python y JavaScript.", "usar \"std/csv\" como csv\ndecir csv.csv_parse(\"a,b\\n1,2\")\n\nusar python \"math\" como m\ndecir m.factorial(5)"),
+    w("externo", "extern", "Declara funciones de una biblioteca de C. Los tipos deben ser los de su documentación.", "externo \"libm\" {\n    accion coseno(x: float) -> float = \"cos\"\n}\ndecir coseno(0.0)"),
     w("como", "as", "Da nombre a un módulo importado.", "usar \"std/csv\" como csv"),
     w("paralelo", "spawn", "Ejecuta un bloque al mismo tiempo que el resto. Su resultado se lee con `esperar`.", "fijo tarea = paralelo { dar calcular() }\ndecir esperar(tarea)"),
     w("puente", "bridge", "Ejecuta código de otro lenguaje y da lo que muestra.", "puente python \"print(2 + 2)\""),
@@ -206,6 +207,17 @@ const FUNCTIONS: &[(&str, &str, &str)] = &[
     ("umbrix.recurso", "nombre", "Texto de un archivo que viene dentro de Umbrix, como `std/math.urx`."),
     ("umbrix.recursos", "", "Nombres de los archivos que vienen dentro de Umbrix."),
     ("umbrix.nativas", "", "Nombres de todas las funciones nativas."),
+    ("__externo", "lenguaje, nombre", "Lo que hace `usar python \"numpy\" como np`."),
+    ("__externo_c", "biblioteca, funcion, tipos, valores", "Lo que hace cada acción de `externo \"libm\" { ... }`."),
+    ("externo.modulo", "lenguaje, nombre", "Una biblioteca de Python o JavaScript, para usarla como un módulo. Es lo que hace `usar python \"numpy\" como np`."),
+    ("externo.codigo", "lenguaje, codigo", "Ejecuta código de Python o JavaScript en el mismo proceso que las bibliotecas y da lo que define. El código nunca debe llevar datos de otras personas."),
+    ("externo.valor", "objeto", "Copia a Umbrix un objeto de otro lenguaje: una matriz de numpy es una lista, y un conjunto también."),
+    ("externo.tupla", "lista", "La lista, que llegará al otro lenguaje como una tupla."),
+    ("externo.conjunto", "lista", "La lista, que llegará al otro lenguaje como un conjunto (`set`)."),
+    ("externo.fecha", "cuando", "Una fecha como `\"2026-12-25\"` o `\"2026-12-25T10:30:00\"`, o milisegundos desde 1970, que llegará al otro lenguaje como una fecha suya."),
+    ("externo.corte", "desde, hasta, paso", "Un trozo para usar como índice, como `a[1:3]` en Python. `nulo` es sin límite."),
+    ("externo.cerrar", "lenguaje", "Termina el proceso de un lenguaje. Se abre otro la próxima vez que haga falta."),
+    ("externo.texto", "bytes", "El texto que una función de C dejó en unos bytes o en una lista, hasta el 0 que lo termina."),
     ("umbrix.firma", "accion", "Nombre y parámetros de una acción: `{ nombre, parametros: [{ nombre, tipo, opcional }] }`."),
     ("bits.y", "a, b", "Bits que están en ambos números."),
     ("bits.o", "a, b", "Bits que están en alguno de los dos."),
@@ -436,7 +448,7 @@ mod tests {
             let tokens = Lexer::tokenize(w.example).unwrap();
             assert!(Parser::parse(tokens).is_ok(), "{}", w.name);
             // The ones that start a statement are really words of the language.
-            if !matches!(w.name, "paso" | "como" | "contrato" | "opciones" | "intentar") {
+            if !matches!(w.name, "paso" | "como" | "contrato" | "opciones" | "intentar" | "externo") {
                 assert_eq!(umbrix_lexer::keyword(w.name), umbrix_lexer::keyword(w.short));
                 assert!(umbrix_lexer::keyword(w.name).is_some(), "{}", w.name);
             }

@@ -281,6 +281,11 @@ pub fn base64_encode(data: &[u8]) -> String {
 }
 
 pub fn base64_decode(input: &str) -> Result<String, String> {
+    String::from_utf8(base64_bytes(input)?)
+        .map_err(|_| "Base64 decodificado no es UTF-8 válido".into())
+}
+
+pub fn base64_bytes(input: &str) -> Result<Vec<u8>, String> {
     let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     let (groups, rest) = clean.as_chunks::<4>();
     if !rest.is_empty() {
@@ -301,7 +306,7 @@ pub fn base64_decode(input: &str) -> Result<String, String> {
             out.push((n & 0xFF) as u8);
         }
     }
-    String::from_utf8(out).map_err(|_| "Base64 decodificado no es UTF-8 válido".into())
+    Ok(out)
 }
 
 fn b64_val(b: u8) -> Result<u32, String> {

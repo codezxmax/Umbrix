@@ -7,6 +7,7 @@ mod basics;
 mod builtins;
 mod bytes;
 mod channel;
+mod clib;
 mod collections;
 pub mod compiled;
 mod compress;
@@ -28,6 +29,7 @@ pub mod native_crypto;
 pub mod native_regex;
 pub mod permissions;
 mod profile;
+mod remote;
 pub mod resolve;
 pub mod server;
 mod snapshot;
@@ -61,6 +63,7 @@ use value::{CellRef, ShapeDef};
 
 pub use debug::Debugger;
 pub use profile::ActionStats;
+pub use remote::{library_program, Lang};
 pub use text::Text;
 pub use value::{ShapeInstance, Value, VariantValue};
 pub use value_map::ValueMap;
@@ -183,6 +186,9 @@ pub struct Interpreter {
     /// Globals of the runtime, which come first.
     native_count: usize,
     before_exit: Option<BeforeExit>,
+    /// Processes with libraries of other languages, shared with the background tasks.
+    bridges: Arc<remote::Bridges>,
+    lent: remote::Lent,
     /// Only in programs made by `umbrix build`.
     constants: Option<&'static compiled::Constants>,
 }
@@ -201,6 +207,7 @@ struct Seed {
     sources: Sources,
     capture: bool,
     coverage: Option<Arc<Mutex<Coverage>>>,
+    bridges: Arc<remote::Bridges>,
     constants: Option<&'static compiled::Constants>,
 }
 
@@ -232,6 +239,7 @@ impl Seed {
         out.captured_output = self.capture.then(Vec::new);
         out.is_watched = self.coverage.is_some();
         out.coverage = self.coverage.clone();
+        out.bridges = Arc::clone(&self.bridges);
         out.constants = self.constants;
         out.stack_base = stack_position();
         (out, value)
@@ -280,6 +288,8 @@ impl Interpreter {
             is_traced: false,
             native_count: 0,
             before_exit: None,
+            bridges: Arc::default(),
+            lent: remote::Lent::default(),
             constants: None,
         }
     }
@@ -382,6 +392,8 @@ impl Interpreter {
         let result = self.run_main(&proto);
         // Background tasks always end before the program does.
         self.finish_tasks();
+        // Nothing can be in the middle of a call any more.
+        let _ = self.close_bridges(None);
         result.map(|(value, _)| value).map_err(|e| *e)
     }
 
@@ -437,6 +449,7 @@ impl Interpreter {
             sources: self.sources.clone(),
             capture: self.captured_output.is_some(),
             coverage: self.coverage.clone(),
+            bridges: Arc::clone(&self.bridges),
             constants: self.constants,
         }
     }

@@ -32,6 +32,10 @@ enum Need {
     Connect(usize),
     Serve,
     Run,
+    /// Starts Python or Node, by the name of the language.
+    Language(usize),
+    /// Loads a library of C, which can do whatever a program can.
+    CLibrary(usize),
     Env,
     /// Windows and notifications.
     Window,
@@ -126,6 +130,11 @@ fn needs(name: &str) -> Option<&'static [Need]> {
         "http.request" | "http.stream" => Some(&[Connect(1)]),
         "http.serve" | "web.serve" => Some(&[Serve]),
         "os.run" => Some(&[Run]),
+        "__externo" | "externo.modulo" | "externo.codigo" => Some(&[Language(0)]),
+        "__externo_c" => Some(&[CLibrary(0)]),
+        // On objects that already exist, or only data.
+        "externo.valor" | "externo.tupla" | "externo.conjunto"
+        | "externo.fecha" | "externo.corte" | "externo.cerrar" | "externo.texto" => NOTHING,
         "os.env" => Some(&[Env]),
         "os.notify" | "lienzo.abrir" => Some(&[Window]),
         "os.launch_window" => Some(&[Launch]),
@@ -555,6 +564,13 @@ impl Permissions {
             // `may_serve` looks at it once its options, which say for whom it is, are known.
             Need::Serve => Ok(()),
             Need::Run => text(0).map_or(Ok(()), |program| self.run(&program)),
+            Need::Language(at) => match text(at).and_then(|l| crate::Lang::named(&l)) {
+                Some(lang) => self.language(&lang.programs()),
+                None => Ok(()),
+            },
+            Need::CLibrary(at) => text(at).map_or(Ok(()), |name| {
+                if self.run.has(|allowed| *allowed == name) { Ok(()) } else { self.run(&name) }
+            }),
             Need::Env => text(0).map_or(Ok(()), |name| self.env(&name)),
             Need::Window => self.window(),
             Need::Launch => {
@@ -683,6 +699,14 @@ impl Permissions {
             return Ok(());
         }
         Err(Refusal::new(format!("ejecutar '{}'", program), format!("ejecutar:{}", program)))
+    }
+
+    /// Any of the names of a language allows it.
+    fn language(&self, programs: &[String]) -> Result<(), Refusal> {
+        match programs.iter().any(|p| self.run(p).is_ok()) {
+            true => Ok(()),
+            false => self.run(&programs[0]),
+        }
     }
 
     fn has_env(&self, name: &str) -> bool {

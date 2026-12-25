@@ -1,0 +1,17 @@
+nums = range(1, 11)
+print([n ** 2 for n in nums])
+print([n for n in nums if n % 2 == 0])
+print([(a, b) for a in range(3) for b in "xy" if a != 1])
+print({c: ord(c) for c in "abc"})
+print(sorted({len(p) for p in ["a", "bb", "cc", "ddd"]}))
+print(sum(n for n in nums if n > 5), max(len(p) for p in ["hola", "adiós"]))
+print(any(n > 9 for n in nums), all(n > 1 for n in nums))
+matriz = [[1, 2], [3, 4], [5, 6]]
+print([x for fila in matriz for x in fila], [[f[i] for f in matriz] for i in range(2)])
+print(["par" if n % 2 == 0 else "impar" for n in range(3)])
+edades = {"Ana": 30, "Leo": 17, "Eva": 45}
+print([n for n, e in edades.items() if e >= 18])
+print({n: e + 1 for n, e in edades.items() if e > 20})
+print(list(map(str, [1, 2])), list(filter(lambda x: x > 1, [1, 2, 3])), list(map(lambda x: x * 10, [1, 2])))
+print([i * v for i, v in enumerate([10, 20, 30])])
+print(", ".join(f"{k}={v}" for k, v in edades.items()))

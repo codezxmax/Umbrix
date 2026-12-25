@@ -1,0 +1,356 @@
+###
+  Preguntas sobre el árbol de un programa, y maneras de escribir que usan los dos lenguajes.
+###
+
+usar "arbol"
+usar "escritura"
+usar "plan"
+usar "tipos"
+
+fijo DECORADORES = ["staticmethod", "classmethod", "property", "lru_cache", "cache", "abstractmethod", "override", "wraps", "dataclass", "total_ordering", "setter"]
+
+# Se guarda en un mapa de Umbrix: sus claves son textos.
+accion es_mapa(tipo: Tipo) -> bool => tipo.n == "mapa" && tipo.nombre == "" && contains(["text", "-"], tipo.dentro().n) && !tipo.dentro().nulo
+
+# Se guarda en un PyDiccionario, porque tiene otras claves o un valor para las que faltan.
+accion es_diccionario(tipo: Tipo) -> bool =>
+    tipo.n == "mapa" && !tipo.nulo && (tipo.nombre != "" || !contains(["text", "-", "?"], tipo.dentro().n))
+
+accion nombre_de_campo(nombre: text) -> text => si es_de_umbrix(nombre) { nombre + "_" } sino { nombre }
+
+accion en_minuscula(nombre: text) -> text {
+    # 'CuentaBancaria' -> 'cuenta_bancaria'
+    dato escrito = ""
+    dato antes = ""
+    bucle letra en split(nombre, "") {
+        si letra != lower(letra) && antes != "" && antes != "_" && antes == lower(antes) { escrito += "_" }
+        escrito += lower(letra)
+        antes = letra
+    }
+    dar escrito
+}
+
+# "007" es "7", y "000" es "0".
+accion sin_ceros(cifras: text) -> text => si trim(replace(cifras, "0", " ")) == "" { "0" } sino { regex.replace("^0+", "", cifras) }
+
+accion nombre_de_opcion(nombre: text) -> text => upper(cortar(nombre, 0, 1)) + cortar(nombre, 1)
+
+accion nombre_de_clase(expr: Ex) -> text => segun expr {
+    Ex.Nombre(nombre) => nombre
+    Ex.Campo(_, nombre, _) => nombre
+    Ex.Nada => "NoneType"
+    _ => ""
+}
+
+accion nombre_de_decorador(expr: Ex) -> text => segun expr {
+    Ex.Llamada(funcion, _, _, _) => nombre_de_decorador(funcion)
+    _ => nombre_de_clase(expr)
+}
+
+accion nombre_de_par(par: Par) -> text => segun par.clave {
+    Ex.Texto(nombre) => nombre
+    _ => ""
+}
+
+accion es_resto(expr: Ex) -> bool => segun expr {
+    Ex.Esparcido(_, _) => verdadero
+    _ => falso
+}
+
+accion sin_asterisco(expr: Ex) -> Ex => segun expr {
+    Ex.Esparcido(valor, _) => valor
+    _ => expr
+}
+
+# El primer texto suelto de una acción o clase, que la explica.
+accion documentacion(cuerpo: [Orden]) -> text? => si len(cuerpo) == 0 { nulo } sino {
+    segun cuerpo[0].clase {
+        Or.Evalua(Ex.Texto(texto)) => texto
+        _ => nulo
+    }
+}
+
+# Las asignaciones ':=' que una expresión hace siempre.
+accion asignaciones_en(expr: Ex) -> [Ex] => segun expr {
+    Ex.AsignaValor(_, _, valor) => [...asignaciones_en(valor), expr]
+    Ex.Logica(izq, _, _) => asignaciones_en(izq)
+    Ex.Anonima(_) | Ex.Comprension(_, _, _, _) => []
+    _ => reducir(hijas_de(expr), [], \todas, hija => [...todas, ...asignaciones_en(hija)])
+}
+
+# Si algo cumple una condición en estas órdenes, sin entrar en las acciones que definen.
+accion alguna(cuerpo: [Orden], cumple: accion(any) -> bool, entra: accion(any) -> bool) -> bool {
+    bucle orden en cuerpo {
+        si cumple(orden) { dar verdadero }
+        si entra(orden) { bucle bloque en bloques_de(orden) { si alguna(bloque, cumple, entra) { dar verdadero } } }
+    }
+    dar falso
+}
+
+# Hace algo con cada expresión de estas órdenes, también con las de sus acciones y clases.
+accion cada_expresion(cuerpo: [Orden], hacer: accion(any)) {
+    accion en_expr(expr: Ex) {
+        hacer(expr)
+        bucle hija en hijas_de(expr) { en_expr(hija) }
+        segun expr {
+            Ex.Anonima(funcion) => {
+                si funcion.valor != nulo { en_expr(funcion.valor) }
+                mirar(funcion.cuerpo)
+            }
+            _ => {}
+        }
+    }
+    accion mirar(ordenes: [Orden]) {
+        bucle orden en ordenes {
+            bucle expr en expresiones_de(orden) { en_expr(expr) }
+            bucle bloque en bloques_de(orden) { mirar(bloque) }
+            segun orden.clase {
+                Or.Define(funcion) => mirar(funcion.cuerpo)
+                Or.DefineClase(definida) => mirar(definida.cuerpo)
+                _ => {}
+            }
+        }
+    }
+    mirar(cuerpo)
+}
+
+accion es_bucle(orden: Orden) -> bool => segun orden.clase {
+    Or.Mientras(_, _, _) | Or.Recorre(_, _, _, _, _) | Or.HazMientras(_, _) | Or.Cuenta(_, _, _, _) => verdadero
+    _ => falso
+}
+
+accion tiene_parar(cuerpo: [Orden]) -> bool => alguna(cuerpo, \o => o.clase == Or.Parar, \o => !es_bucle(o))
+
+accion tiene_seguir(cuerpo: [Orden]) -> bool => alguna(cuerpo, \o => o.clase == Or.Seguir, \o => !es_bucle(o))
+
+accion sale_del_bloque(cuerpo: [Orden]) -> bool => tiene_parar(cuerpo) || tiene_seguir(cuerpo) || alguna(cuerpo, \o => segun o.clase {
+    Or.Devuelve(_) => verdadero
+    _ => falso
+}, \_o => verdadero)
+
+# El 'break' que evita el 'else' de un bucle deja una marca antes.
+accion marcar_parar(orden: Orden, bandera: text) -> Orden {
+    fijo todas = \varias => map(varias, \o => marcar_parar(o, bandera))
+    fijo clase = segun orden.clase {
+        Or.Parar => Or.Bloque([
+            Orden { clase: Or.NoSe(bandera), linea: orden.linea },
+            Orden { clase: Or.Parar, linea: orden.linea }
+        ])
+        Or.Si(c, a, b) => Or.Si(c, todas(a), todas(b))
+        Or.Intenta(a, atrapados, b, c) => Or.Intenta(todas(a), map(atrapados, \x => Atrapa { clases: x.clases, nombre: x.nombre, cuerpo: todas(x.cuerpo) }), todas(b), todas(c))
+        Or.Con(abiertos, a) => Or.Con(abiertos, todas(a))
+        Or.Bloque(a) => Or.Bloque(todas(a))
+        Or.Elige(sujeto, casos) => Or.Elige(sujeto, map(casos, \k => Caso { patron: k.patron, condicion: k.condicion, cuerpo: todas(k.cuerpo), linea: k.linea }))
+        _ => orden.clase
+    }
+    dar Orden { clase: clase, linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado }
+}
+
+# Si toda ejecución de estas órdenes termina en 'return' o en un error.
+accion siempre_sale(cuerpo: [Orden]) -> bool {
+    si len(cuerpo) == 0 { dar falso }
+    dar segun cuerpo[len(cuerpo) - 1].clase {
+        Or.Devuelve(_) | Or.Lanza(_) => verdadero
+        Or.Si(_, a, b) => siempre_sale(a) && siempre_sale(b)
+        Or.Intenta(a, atrapados, b, c) => siempre_sale(c) || ((siempre_sale(a) || siempre_sale(b)) && len(filter(atrapados, \x => !siempre_sale(x.cuerpo))) == 0)
+        Or.Con(_, a) | Or.Bloque(a) => siempre_sale(a)
+        Or.Mientras(Ex.Logico(verdadero), a, _) => !tiene_parar(a)
+        Or.Elige(_, casos) => len(casos) > 0 && atrapa_todo(casos[len(casos) - 1]) && len(filter(casos, \k => !siempre_sale(k.cuerpo))) == 0
+        _ => falso
+    }
+}
+
+accion atrapa_todo(caso: Caso) -> bool => caso.condicion == nulo && segun caso.patron {
+    Ex.Nombre(_) => verdadero
+    _ => falso
+}
+
+accion produce(cuerpo: [Orden]) -> bool => alguna(cuerpo, \o => len(filter(expresiones_de(o), tiene_yield)) > 0, \_o => verdadero)
+
+accion tiene_yield(expr: Ex) -> bool => segun expr {
+    Ex.Produce(_, _) => verdadero
+    Ex.Anonima(_) => falso
+    _ => len(filter(hijas_de(expr), tiene_yield)) > 0
+}
+
+# Un generador cuyo bucle no termina nunca.
+accion sin_fin(cuerpo: [Orden]) -> bool => alguna(cuerpo, \o => segun o.clase {
+    Or.Mientras(Ex.Logico(verdadero), a, _) => produce(a) && !sale_del_bloque(a)
+    _ => falso
+}, \_o => verdadero)
+
+accion expresiones_de(orden: Orden) -> [Ex] => segun orden.clase {
+    Or.Asigna(destinos, _, valor, _, _) => si valor == nulo { destinos } sino { [...destinos, valor] }
+    Or.Evalua(valor) => [valor]
+    Or.Si(c, _, _) | Or.Mientras(c, _, _) | Or.HazMientras(_, c) => [c]
+    Or.Recorre(destino, origen, _, _, _) => [destino, origen]
+    Or.Cuenta(_, condicion, avance, _) => si condicion == nulo { avance } sino { [condicion, ...avance] }
+    Or.Devuelve(valor) | Or.Lanza(valor) => si valor == nulo { [] } sino { [valor] }
+    Or.Con(abiertos, _) => map(abiertos, \p => p.valor)
+    Or.Elige(sujeto, _) => [sujeto]
+    Or.Afirma(c, m) => si m == nulo { [c] } sino { [c, m] }
+    Or.Borra(varios) => varios
+    _ => []
+}
+
+# Si estas órdenes le dan otro valor a una variable.
+accion escribe_en(cuerpo: [Orden], nombre: text) -> bool => planear(cuerpo, []).tiene(nombre)
+
+# Si cambian lo que hay dentro de una lista o diccionario: 'x.append(1)', 'x[0] = 1'.
+accion escribe_dentro(cuerpo: [Orden], nombre: text) -> bool {
+    fijo es_el = \e => e == Ex.Nombre(nombre)
+    dar alguna(cuerpo, \o => segun o.clase {
+        Or.Asigna([Ex.Indice(objeto, _, _)], _, _, _, _) => es_el(objeto)
+        Or.Evalua(Ex.Llamada(Ex.Campo(objeto, metodo, _), _, _, _)) => es_el(objeto) && contains(CAMBIAN, metodo)
+        _ => falso
+    }, \_o => verdadero)
+}
+
+fijo CAMBIAN = ["append", "pop", "remove", "insert", "extend", "clear", "add", "discard", "update", "sort", "reverse", "popleft", "appendleft", "setdefault"]
+
+accion cambia_lo_que_recorre(origen: Ex, cuerpo: [Orden]) -> bool => segun origen {
+    Ex.Nombre(nombre) => alguna(cuerpo, \o => segun o.clase {
+        Or.Evalua(Ex.Llamada(Ex.Campo(objeto, metodo, _), _, _, _)) => objeto == origen && contains(["append", "pop", "remove", "insert", "extend", "clear"], metodo)
+        Or.Borra(varios) => len(filter(varios, \v => segun v {
+            Ex.Indice(objeto, _, _) => objeto == origen
+            _ => falso
+        })) > 0
+        _ => falso
+    }, \_o => verdadero) && nombre != ""
+    _ => falso
+}
+
+accion solo_globales(cuerpo: [Orden]) -> [text] => declaradas_afuera(cuerpo)
+
+accion son_independientes(destinos: [Ex], valores: [Ex]) -> bool {
+    bucle i en 0..len(destinos) {
+        bucle nombre en leidos(destinos[i]) {
+            bucle j en i + 1..len(valores) { si contains(nombres_en(valores[j]), nombre) { dar falso } }
+        }
+    }
+    dar len(filter(destinos, \d => es_resto(d))) == 0
+}
+
+# Lo que cambia al asignar a un destino: la variable, o la lista de 'x[0]'.
+accion leidos(destino: Ex) -> [text] => segun destino {
+    Ex.Nombre(nombre) => [nombre]
+    Ex.Indice(objeto, _, _) | Ex.Campo(objeto, _, _) => nombres_en(objeto)
+    _ => nombres_en(destino)
+}
+
+accion nombres_en(expr: Ex) -> [text] => segun expr {
+    Ex.Nombre(nombre) => [nombre]
+    Ex.Llamada(_, _, _, _) => reducir(hijas_de(expr), [], \todos, h => [...todos, ...nombres_en(h)])
+    _ => reducir(hijas_de(expr), [], \todos, h => [...todos, ...nombres_en(h)])
+}
+
+accion decimal_escrito(cifras: text) -> text {
+    si starts_with(cifras, ".") { dar "0" + cifras }
+    si ends_with(cifras, ".") { dar cifras + "0" }
+    dar replace(lower(cifras), ".e", ".0e")
+}
+
+# Un índice que puede contar desde el final: hay que mirarlo al ejecutar.
+accion puede_ser_negativo(expr: Ex, codigo: Codigo) -> bool => segun expr {
+    Ex.Entero(_) => falso
+    Ex.Nombre(_) | Ex.Campo(_, _, _) => falso
+    Ex.Binaria(_, "+", _) | Ex.Binaria(_, "//", _) | Ex.Binaria(_, "*", _) | Ex.Binaria(_, "%", _) => falso
+    Ex.Binaria(Ex.Llamada(Ex.Nombre("len"), _, _, _), "-", _) => falso
+    Ex.Binaria(_, "-", _) => verdadero
+    _ => codigo.tipo.n != "int" || contains(codigo.t, "-")
+}
+
+accion elemento_de(tipo: Tipo) -> Tipo => segun tipo.n {
+    "tupla" => reducir(tipo.d, NADA_AUN, unir_tipos)
+    "lista" | "tuplas" | "conjunto" => tipo.dentro()
+    "text" => TEXTO
+    "mapa" => tipo.dentro()
+    "-" => NADA_AUN
+    _ => CUALQUIERA
+}
+
+# Sumar un entero positivo con otro ya no asegura nada de su signo.
+accion suma_de_tipos(tipo: Tipo) -> Tipo => si tipo.n == "int" { ENTERO } sino { tipo }
+
+accion con_cero(codigo: Codigo, op: text) -> Codigo => cod("{codigo.t} {op} 0", LOGICO, 50)
+
+accion sin_dos_puntos(codigo: Codigo) -> text => si regex.is_match("^[\\w.]+(\\(.*\\)|\\[.*\\])?$", codigo.t) { codigo.t } sino { "({codigo.t})" }
+
+accion anonima_escrita(vuelta: any, valor: Codigo) -> text => si vuelta.previo == "" {
+    "\\{vuelta.nombre} => {valor.t}"
+} sino {
+    "\\{vuelta.nombre} \{ {vuelta.previo}; dar {valor.t} \}"
+}
+
+# 'nombre' en vez de '"nombre"' como clave de un mapa.
+accion clave_de_mapa(escrita: text) -> text {
+    fijo sin_comillas = cortar(escrita, 1, -1)
+    dar si regex.is_match("^[A-Za-z_][A-Za-z0-9_]*$", sin_comillas) { sin_comillas } sino { escrita }
+}
+
+# Los elementos en una línea si caben, o uno en cada una.
+accion en_renglones(abre: text, partes: [text], cierra: text) -> text {
+    fijo seguido = abre + join(partes, ", ") + cierra
+    si len(partes) == 0 { dar trim(abre) + trim(cierra) }
+    si len(seguido) <= 100 && !contains(seguido, "\n") { dar seguido }
+    dar trim(abre) + "\n" + join(map(partes, \p => "    " + replace(p, "\n", "\n    ")), ",\n") + "\n" + trim(cierra)
+}
+
+accion sin_saltos_al_inicio(renglones: [text]) -> [text] {
+    dato i = 0
+    bucle mientras i < len(renglones) && renglones[i] == "" { i += 1 }
+    dar cortar(renglones, i)
+}
+
+# La misma expresión con otra en lugar de un nombre.
+accion cambiar_nombre(expr: Ex, nombre: text, por: Ex) -> Ex {
+    fijo otra = \e => cambiar_nombre(e, nombre, por)
+    fijo quizas = \e => si e == nulo { nulo } sino { cambiar_nombre(e, nombre, por) }
+    fijo otras = \varias => map(varias, otra)
+    fijo pares = \varios => map(varios, \p => Par { clave: quizas(p.clave), valor: otra(p.valor) })
+    dar segun expr {
+        Ex.Nombre(suyo) => si suyo == nombre { por } sino { expr }
+        Ex.Plantilla(partes) => Ex.Plantilla(_cambiar_en_partes(partes, nombre, por))
+        Ex.Lista(v) => Ex.Lista(otras(v))
+        Ex.Tupla(v) => Ex.Tupla(otras(v))
+        Ex.Conjunto(v) => Ex.Conjunto(otras(v))
+        Ex.Mapa(v) => Ex.Mapa(pares(v))
+        Ex.Esparcido(v, m) => Ex.Esparcido(otra(v), m)
+        Ex.Campo(o, n, q) => Ex.Campo(otra(o), n, q)
+        Ex.Indice(o, i, q) => Ex.Indice(otra(o), otra(i), q)
+        Ex.Corte(o, a, b, c) => Ex.Corte(otra(o), quizas(a), quizas(b), quizas(c))
+        Ex.Llamada(f, d, c, q) => Ex.Llamada(otra(f), otras(d), pares(c), q)
+        Ex.Nueva(c, d) => Ex.Nueva(otra(c), otras(d))
+        Ex.Unaria(op, v) => Ex.Unaria(op, otra(v))
+        Ex.Binaria(a, op, b) => Ex.Binaria(otra(a), op, otra(b))
+        Ex.Logica(a, op, b) => Ex.Logica(otra(a), op, otra(b))
+        Ex.Compara(a, resto) => Ex.Compara(otra(a), map(resto, \r => Comparado { op: r.op, valor: otra(r.valor) }))
+        Ex.Eleccion(a, b, c) => Ex.Eleccion(otra(a), otra(b), otra(c))
+        Ex.Comprension(q, c, v, vueltas) => Ex.Comprension(q, quizas(c), otra(v), map(vueltas, \x => Vuelta { destino: x.destino, origen: otra(x.origen), condiciones: otras(x.condiciones) }))
+        Ex.Anonima(f) => Ex.Anonima(Funcion { nombre: f.nombre, parametros: f.parametros, cuerpo: f.cuerpo, valor: quizas(f.valor) })
+        _ => expr
+    }
+}
+
+accion _cambiar_en_partes(partes: [Parte], nombre: text, por: Ex) -> [Parte] => map(partes, \p => segun p {
+    Parte.Valor(e, c, f) => Parte.Valor(cambiar_nombre(e, nombre, por), c, _cambiar_en_partes(f, nombre, por))
+    _ => p
+})
+
+# Un mapa con una sola clave, que no se conoce al escribir el programa.
+accion con_uno(clave: text, valor: any) -> map {
+    fijo mapa = {}
+    mapa[clave] = valor
+    dar mapa
+}
+
+# El argumento de 'super().__init__(...)' en una clase de error.
+accion mensaje_del_padre(cuerpo: [Orden]) -> Ex? {
+    bucle orden en cuerpo {
+        segun orden.clase {
+            Or.Evalua(Ex.Llamada(Ex.Campo(Ex.Llamada(Ex.Nombre("super"), _, _, _), "__init__", _), datos, _, _)) => dar datos[0] ?? nulo
+            _ => {}
+        }
+    }
+    dar nulo
+}

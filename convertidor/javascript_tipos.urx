@@ -1,0 +1,121 @@
+###
+  Los tipos de JavaScript y de las anotaciones de TypeScript, como los entiende el conversor.
+###
+
+usar "arbol"
+usar "tipos"
+
+fijo INDEFINIDO = Tipo { n: "nulo", vacio: "undefined" }
+
+# Lo que da 'typeof' con cada tipo.
+fijo TIPOS_DE_JS = {
+    int: "number", float: "number", num: "number", text: "string", bool: "boolean", accion: "function", "accion anonima": "function",
+    "clase misma": "function"
+}
+
+# Los que en una condición son verdaderos siempre que no falten.
+fijo SIEMPRE_CIERTOS = ["lista", "mapa", "clase", "jsmapa", "jsconjunto", "fecha", "regular", "coincidencia", "error", "accion anonima"]
+
+fijo ERRORES_DE_JS = ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError"]
+
+accion tipo_de_typescript(escrito: TipoEscrito?, propios: map, clases: map, hondo: int) -> Tipo {
+    si escrito == nulo { dar NADA_AUN }
+    si hondo > 6 { dar CUALQUIERA }
+    fijo adentro = \i => si i < len(escrito.datos) { tipo_de_typescript(escrito.datos[i], propios, clases, hondo + 1) } sino { CUALQUIERA }
+    dar segun escrito.nombre {
+        # Puede ser entero o decimal: se ve por cómo se usa.
+        "number" | "bigint" => Tipo { n: "-", nombre: "num" }
+        "string" => TEXTO
+        "boolean" => LOGICO
+        "null" => Tipo { n: "nulo", vacio: "null" }
+        "undefined" => INDEFINIDO
+        "void" | "never" => NADA_AUN
+        "Array" | "ReadonlyArray" | "Iterable" | "Iterator" | "Generator" | "IterableIterator" => lista_de(adentro(0))
+        "tupla" => lista_de(reducir(map(0..len(escrito.datos), adentro), NADA_AUN, unir_tipos))
+        "Map" | "ReadonlyMap" => Tipo { n: "jsmapa", d: [adentro(0), adentro(1)] }
+        "Set" | "ReadonlySet" => Tipo { n: "jsconjunto", d: [adentro(0)] }
+        "Promise" => adentro(0)
+        "Date" => simple("fecha")
+        "RegExp" => simple("regular")
+        "Function" => Tipo { n: "accion anonima", d: [adentro(0)] }
+        "Union" => reducir(map(0..len(escrito.datos), adentro), NADA_AUN, unir_tipos)
+        "objeto" => _de_objeto(escrito, propios, clases, hondo)
+        "Record" => mapa_de(TEXTO, _de_record(escrito, propios, clases, hondo))
+        _ si contains(clases, escrito.nombre) => Tipo { n: "clase", nombre: escrito.nombre }
+        _ si contains(propios, escrito.nombre) => tipo_de_typescript(propios[escrito.nombre], propios, clases, hondo + 2)
+        _ => CUALQUIERA
+    }
+}
+
+accion _de_objeto(escrito: TipoEscrito, propios: map, clases: map, hondo: int) -> Tipo {
+    fijo campos = {}
+    bucle campo en escrito.datos { campos[campo.nombre] = tipo_de_typescript(campo.datos[0], propios, clases, hondo + 1) }
+    dar Tipo { n: "mapa", d: [TEXTO, reducir(valores(campos), NADA_AUN, unir_tipos)], campos: campos }
+}
+
+# Record<string, V> y \{ [clave: string]: V \}.
+accion _de_record(escrito: TipoEscrito, propios: map, clases: map, hondo: int) -> Tipo {
+    si len(escrito.datos) == 2 && !contains(map(escrito.datos, \d => d.nombre), "*") { dar tipo_de_typescript(escrito.datos[1], propios, clases, hondo + 1) }
+    fijo valor = filter(escrito.datos, \d => d.nombre == "*")
+    dar si len(valor) == 0 { CUALQUIERA } sino { tipo_de_typescript(valor[0].datos[0], propios, clases, hondo + 1) }
+}
+
+# El tipo de lista[i].
+accion elemento_en(tipo: Tipo, indice: Ex) -> Tipo => segun indice {
+    # Un par [clave, valor] sabe el tipo de cada uno.
+    Ex.Entero(cifras) si contains(tipo.campos, cifras) => tipo.campos[cifras]
+    _ => tipo.dentro()
+}
+
+accion par_de(clave: Tipo, valor: Tipo) -> Tipo => Tipo { n: "lista", d: [unir_tipos(clave, valor)], campos: { "0": clave, "1": valor } }
+
+# ', "null"' si el valor puede ser null y no undefined.
+accion vacio_escrito(c, tipo: Tipo) -> text {
+    si contains(tipo.vacio, "null") && contains(tipo.vacio, "undefined") {
+        c.nota("si falta, JavaScript puede mostrar 'null' o 'undefined', y aquí siempre 'undefined'")
+        dar ""
+    }
+    dar si tipo.vacio == "null" { ", \"null\"" } sino { "" }
+}
+
+# ---------- Expresiones regulares ----------
+
+# Un grupo que no participó es undefined.
+fijo _QUIZAS_TEXTO = Tipo { n: "text", nulo: verdadero, vacio: "undefined" }
+
+# El tipo de cada grupo de una expresión regular: texto, o quizás nada si es opcional.
+accion tipos_de_grupos(patron: text) -> [Tipo] {
+    fijo inciertos: [bool] = []
+    # Los paréntesis abiertos: qué grupo es cada uno, y si tiene un '|' adentro.
+    fijo abiertos: [map] = [{ grupo: -1, desde: 0, alterna: falso }]
+    fijo letras = split(patron, "")
+    dato i = 0
+    dato en_clase = falso
+    bucle mientras i < len(letras) {
+        fijo letra = letras[i]
+        i += 1
+        si letra == "\\" { i += 1 } sino si en_clase { en_clase = letra != "]" } sino si letra == "[" { en_clase = verdadero } sino si letra == "|" {
+            abiertos[len(abiertos) - 1].alterna = verdadero
+        } sino si letra == "(" {
+            fijo captura = (letras[i] ?? "") != "?" || (letras[i + 1] ?? "") == "<" && !contains("=!", letras[i + 2] ?? "=")
+            push(abiertos, { grupo: si captura { len(inciertos) } sino { -1 }, desde: len(inciertos), alterna: falso })
+            si captura { push(inciertos, falso) }
+        } sino si letra == ")" && len(abiertos) > 1 {
+            fijo suyo = pop(abiertos)
+            fijo opcional = contains(["?", "*"], letras[i] ?? "") || (letras[i] ?? "") + (letras[i + 1] ?? "") == "\{0"
+            bucle g en suyo.desde..len(inciertos) { si opcional || suyo.alterna && g != suyo.grupo { inciertos[g] = verdadero } }
+        }
+    }
+    dar map(inciertos, \x => si x || abiertos[0].alterna { _QUIZAS_TEXTO } sino { TEXTO })
+}
+
+accion coincidencia_de(regular: Tipo, nulo_: bool) -> Tipo => Tipo { n: "coincidencia", d: regular.d, nulo: nulo_, vacio: si nulo_ { "null" } sino { "" } }
+
+# El tipo de m[i]. Si no se sabe cómo es la expresión, un grupo puede faltar.
+accion grupo_de(coincidencia: Tipo, i: int) -> Tipo => si i == 0 { TEXTO } sino { coincidencia.d[i - 1] ?? _QUIZAS_TEXTO }
+
+accion partes_de(coincidencia: Tipo) -> Tipo {
+    fijo campos = { "0": TEXTO }
+    bucle i, tipo en coincidencia.d { campos["{i + 1}"] = tipo }
+    dar Tipo { n: "lista", d: [reducir(coincidencia.d, si len(coincidencia.d) == 0 { _QUIZAS_TEXTO } sino { TEXTO }, unir_tipos)], campos: campos }
+}

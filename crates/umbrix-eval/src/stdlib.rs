@@ -16,7 +16,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use umbrix_ast::natives::{self, NATIVES};
@@ -56,11 +56,11 @@ fn list_value(items: Vec<Value>) -> Value {
     Value::List(Rc::new(RefCell::new(items)))
 }
 
-static PROGRAM_ARGS: OnceLock<Vec<String>> = OnceLock::new();
+static PROGRAM_ARGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Arguments that follow the program on the command line, returned by `os.args()`.
 pub fn set_program_args(args: Vec<String>) {
-    let _ = PROGRAM_ARGS.set(args);
+    *PROGRAM_ARGS.lock().unwrap() = args;
 }
 
 thread_local! {
@@ -708,9 +708,9 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
         })()),
         "os.args" => Some(Ok(list_value(
             PROGRAM_ARGS
-                .get()
-                .into_iter()
-                .flatten()
+                .lock()
+                .unwrap()
+                .iter()
                 .cloned()
                 .map(Value::text)
                 .collect(),
@@ -1007,6 +1007,8 @@ fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Re
         | Value::Constructor(_)
         | Value::Task(_)
         | Value::Channel(_) => out.push_str("null"),
+        // Saying nothing would lose data that looks saved.
+        Value::Remote(r) => return Err(r.not_data()),
         Value::Text(s) => quote_json(s, out),
         Value::Bytes(b) => {
             let items: Vec<String> = b.borrow().iter().map(u8::to_string).collect();

@@ -1,0 +1,2079 @@
+###
+  Lo propio de Python al pasarlo a Umbrix. El resto está en conversor.urx.
+###
+
+usar "arbol"
+usar "ayudas"
+usar "clases_python"
+usar "conversor"
+usar "escritura"
+usar "plan"
+usar "python_sintaxis"
+usar "tipos"
+
+# Convierte las órdenes de los archivos de un programa, una detrás de otra.
+accion convertir_ordenes_python(ordenes: [Orden], archivos: [Archivo]) -> [Conversion] =>
+    convertir_con(Conversor { idioma: Python {}, archivos: archivos, clases: clases_de_python(ordenes) }, ordenes)
+
+# Lo que sabe hacer un archivo que otros importan: 'if __name__ == "__main__"' no se cumple.
+accion con_main_aparte(ordenes: [Orden]) -> [Orden] => map(ordenes, \orden => segun orden.clase {
+    Or.Si(Ex.Compara(Ex.Nombre("__name__"), [{ op: "==" }]), entonces, _) => Orden {
+        clase: Or.Define(Funcion { nombre: "al_ejecutar", parametros: [], cuerpo: entonces }), linea: orden.linea, al_lado: orden.al_lado,
+        antes: [...orden.antes, "Lo que hacía este archivo al ejecutarlo: llama a al_ejecutar() si lo necesitas."]
+    }
+    _ => orden
+})
+
+# 'try: import a … except ImportError: import b': se queda con la primera que Umbrix conoce, y si
+# ninguna, con la del 'try'.
+accion con_importas_directas(ordenes: [Orden]) -> [Orden] {
+    bucle orden en ordenes {
+        segun orden.clase {
+            Or.Intenta(cuerpo, atrapados, si_no, al_final) si len(cuerpo) > 0 && len(filter(cuerpo, \o => !_importa_o_pasa(o))) == 0 => {
+                fijo caminos = [cuerpo, ...map(atrapados, \a => a.cuerpo)]
+                fijo conocidos = filter(caminos, \c => len(filter(c, \o => _importa_conocido(o))) > 0 && len(filter(c, \o => !_importa_o_pasa(o))) == 0)
+                orden.clase = Or.Bloque([...(conocidos[0] ?? cuerpo), ...si_no, ...al_final])
+            }
+            Or.Define(funcion) => con_importas_directas(funcion.cuerpo)
+            Or.DefineClase(definida) => con_importas_directas(definida.cuerpo)
+            _ => { bucle bloque en bloques_de(orden) { con_importas_directas(bloque) } }
+        }
+    }
+    dar ordenes
+}
+
+accion _importa_o_pasa(orden: Orden) -> bool => segun orden.clase {
+    Or.Importa(_, _, _) | Or.Pasa => verdadero
+    Or.Bloque(varias) => len(filter(varias, \o => !_importa_o_pasa(o))) == 0
+    _ => falso
+}
+
+accion _importa_conocido(orden: Orden) -> bool => segun orden.clase {
+    Or.Importa(modulo, _, _) => contains(_MODULOS, modulo)
+    _ => falso
+}
+
+# El contenido de 'if __name__ == "__main__":' va como cualquier otra orden.
+accion sin_main(ordenes: [Orden]) -> [Orden] {
+    fijo todas: [Orden] = []
+    bucle orden en ordenes {
+        segun orden.clase {
+            Or.Si(Ex.Compara(Ex.Nombre("__name__"), [{ op: "==" }]), entonces, _) => {
+                bucle i, interna en entonces {
+                    si i == 0 { interna.antes = [...orden.antes, ...interna.antes] }
+                    push(todas, interna)
+                }
+            }
+            Or.Bloque(varias) si len(varias) > 0 => { bucle interna en varias { push(todas, interna) } }
+            _ => push(todas, orden)
+        }
+    }
+    dar todas
+}
+
+estructura Python {
+    lenguaje: text = "Python",
+    modulo: text = "std/como_python",
+    prefijo: text = "py_",
+    puente: text = "python",
+    # Las variables de un bloque son de toda la acción.
+    de_la_accion: any = nulo
+
+    # Un valor que se guarda, se da o se usa como condición. En JavaScript puede faltar.
+    accion valor(self, c, expr: Ex, esperado: Tipo) -> Codigo => c.expr(expr, esperado)
+    accion valor_para(self, c, _destino: Ex, expr: Ex, esperado: Tipo) -> Codigo => c.expr(expr, esperado)
+    accion quizas(self, c, expr: Ex) -> Codigo => c.expr(expr)
+    accion orden_sola(self, c, expr: Ex) -> Codigo => c.expr(expr)
+    accion otra(self, c, expr: Ex, esperado: Tipo) -> Codigo => c.raro("esta expresión")
+
+    # Lo que va después del programa.
+    accion al_abrir(self, archivo: Archivo) {}
+    accion al_cerrar(self, c, archivo: Archivo) {}
+
+    accion borra(self, c, valor: Ex) {
+        segun valor {
+            Ex.Indice(objeto, indice, _) => {
+                fijo dentro = c.expr(objeto)
+                fijo i = c.expr(indice)
+                si es_diccionario(dentro.tipo) {
+                    c.poner("{dentro.t}.sacar({i.t})")
+                } sino si es_mapa(dentro.tipo) {
+                    c.poner("quitar({dentro.t}, {i.t})")
+                } sino {
+                    c.ayuda = verdadero
+                    c.poner(si dentro.tipo.n == "lista" { "py_sacar({dentro.t}, {i.t})" } sino { "quitar({dentro.t}, {i.t})" })
+                }
+            }
+            # Umbrix olvida las variables al terminar su bloque.
+            Ex.Nombre(_) => {}
+            _ => c.poner(c.raro("este 'del'").t)
+        }
+    }
+
+    # Cómo se escribe 'for destino in origen': los nombres, lo que recorre, y lo primero que
+    # hace cada vuelta.
+    accion vuelta_de(self, c, destino: Ex, origen: Ex, _que: text) -> map {
+        fijo ambito = c.ambito()
+        fijo lugar = lugar_de([...c.aqui, "cuerpo", "for"])
+        # Un nombre que solo existe en el bucle y que nadie cambia puede ir directo.
+        fijo directo = \d => segun d {
+            Ex.Nombre(nombre) => ambito.plan.declaran["{lugar}:{nombre}"] == "fijo" ?? falso
+            _ => falso
+        }
+        fijo escrito = \d => nombre_libre(nombres_de(d)[0])
+        fijo pares = segun destino {
+            Ex.Tupla([a, b]) si directo(a) && directo(b) => [a, b]
+            _ => nulo
+        }
+        si pares != nulo {
+            fijo [a, b] = pares
+            segun origen {
+                # for i, x in enumerate(lista)
+                Ex.Llamada(Ex.Nombre("enumerate"), [lista], [], _) => {
+                    fijo codigo = c.expr(lista)
+                    si contains(["lista", "text", "tupla", "tuplas"], codigo.tipo.n) || self.es_iterable_de_lista(c, lista) {
+                        fijo valores = self.como_lista(c, lista, verdadero)
+                        c.nacer(lugar)
+                        c.aprender(a, ENTERO)
+                        c.aprender(b, valores.tipo.dentro())
+                        dar { nombres: "{escrito(a)}, {escrito(b)}", origen: valores.t, primero: \() => nulo }
+                    }
+                }
+                # for clave, valor in mapa.items()
+                Ex.Llamada(Ex.Campo(mapa, "items", _), [], [], _) => {
+                    fijo codigo = c.expr(mapa)
+                    si es_mapa(codigo.tipo) {
+                        c.nacer(lugar)
+                        c.aprender(a, TEXTO)
+                        c.aprender(b, codigo.tipo.dentro(1))
+                        dar { nombres: "{escrito(a)}, {escrito(b)}", origen: codigo.t, primero: \() => nulo }
+                    }
+                }
+                _ => {}
+            }
+        }
+        fijo valores = self.como_lista(c, origen, verdadero)
+        fijo elemento = valores.tipo.dentro()
+        c.nacer(lugar)
+        si directo(destino) {
+            c.aprender(destino, elemento)
+            dar { nombres: escrito(destino), origen: valores.t, primero: \() => nulo }
+        }
+        # Los demás reciben su valor al empezar cada vuelta.
+        fijo nombre = segun destino {
+            Ex.Nombre(suyo) => c.temporal("{nombre_libre(suyo)}_")
+            _ => c.temporal("par")
+        }
+        dar { nombres: nombre, origen: valores.t, primero: \() => c.guarda(destino, cod(nombre, elemento), lugar) }
+    }
+
+    accion es_iterable_de_lista(self, c, origen: Ex) -> bool => contains(["lista", "text"], c.tipo_de_expr(origen).n)
+
+    # ---------- Errores ----------
+    accion lanza(self, c, valor: Ex?) {
+        fijo ambito = c.ambito()
+        si valor == nulo {
+            fijo ultimo = c.atendidos[len(c.atendidos) - 1] ?? "motivo"
+            c.poner("fallar({ultimo})")
+            dar
+        }
+        si ambito.recorre {
+            segun valor {
+                Ex.Nombre("StopIteration") | Ex.Llamada(Ex.Nombre("StopIteration"), _, _, _) => {
+                    c.poner("dar nulo")
+                    dar
+                }
+                _ => {}
+            }
+        }
+        c.poner("fallar({self.error_de(c, valor)})")
+    }
+
+    # El texto con que Umbrix lleva un error: "ValueError: el mensaje".
+    accion error_de(self, c, valor: Ex) -> text {
+        segun valor {
+            Ex.Nombre(nombre) => {
+                fijo tipo = c.tipo_de(nombre)
+                si tipo.n == "error" { dar nombre_libre(nombre) }
+                dar "\"{nombre}: \""
+            }
+            Ex.Llamada(Ex.Nombre(nombre), datos, con_nombre, _) => {
+                fijo clase = c.clases[nombre] ?? nulo
+                si clase != nulo && clase.inicio != nulo {
+                    fijo dados = join(map([...datos, ...map(con_nombre, \p => p.valor)], \d => c.expr(d).t), ", ")
+                    dar "mensaje_de_{nombre}({dados})"
+                }
+                si len(datos) == 0 { dar "\"{nombre}: \"" }
+                si len(datos) > 1 { c.nota("el error '{nombre}' lleva varios datos y aquí solo su primer texto") }
+                fijo mensaje = c.expr(datos[0])
+                # str(KeyError("x")) muestra el texto entre comillas.
+                fijo escrito = si nombre == "KeyError" { c.con_ayuda("py_repr({mensaje.t})", TEXTO) } sino { self.como_texto(c, mensaje) }
+                dar segun datos[0] {
+                    Ex.Texto(texto) si nombre != "KeyError" => texto_escrito("{nombre}: {texto}").t
+                    Ex.Plantilla(partes) si nombre != "KeyError" => plantilla(["{nombre}: ", ...c.piezas_de(partes)]).t
+                    _ => plantilla(["{nombre}: ", escrito]).t
+                }
+            }
+            _ => dar c.expr(valor).t
+        }
+    }
+
+    accion es_de_clase(self, c, nombre: text, clases: [text]) -> text {
+        c.ayuda = verdadero
+        fijo escritas = join(map(clases, \x => "\"{x}\""), ", ")
+        fijo propias = filter(claves(c.clases), \x => c.clases[x].es_error)
+        si len(propias) == 0 { dar "py_es_error({nombre}, [{escritas}])" }
+        fijo padres = join(map(propias, \x => "{x}: \"{si c.clases[x].padre == "" { "Exception" } sino { c.clases[x].padre }}\""), ", ")
+        dar "py_es_error({nombre}, [{escritas}], \{ {padres} \})"
+    }
+
+    accion con(self, c, abiertos: [Par], cuerpo: [Orden], lugar: text) {
+        bucle abierto en abiertos {
+            fijo valor = c.expr(abierto.valor)
+            si contains(["archivo", "?"], valor.tipo.n) == falso && valor.tipo.n != "clase" && valor.tipo.n != "ajeno" {
+                c.poner(c.raro("este 'with'").t)
+                dar
+            }
+            si valor.tipo.n == "archivo" {
+                self.lee_todo_o_abre(c, abierto, valor, cuerpo, lugar)
+                seguir
+            }
+            fijo objeto = c.temporal("contexto")
+            c.poner("fijo {objeto} = {valor.t}")
+            fijo adentro = cod("{objeto}.__enter__()", si valor.tipo.n == "clase" { valor.tipo } sino { CUALQUIERA })
+            si abierto.clave == nulo { c.poner(adentro.t) } sino { c.guarda(abierto.clave, adentro, lugar) }
+            c.bloque("intentar \{", cuerpo, "con")
+            pop(c.hoja.renglones)
+            fijo nombre = c.temporal("motivo_contexto")
+            c.hoja.bloque("\} si_falla {nombre} \{", \() {
+                c.poner("{objeto}.__exit__({nombre}, {nombre}, nulo)")
+                c.poner("fallar({nombre})")
+            }, "\}")
+            c.poner("{objeto}.__exit__(nulo, nulo, nulo)")
+            si len(abiertos) > 1 { c.nota("este 'with' abre varias cosas: revisa el orden en que se cierran") }
+            dar
+        }
+        si !abre_archivos(abiertos) {
+            c.en_bloque("con", \() { c.ordenes(cuerpo) })
+            dar
+        }
+        # El cuerpo queda en este mismo bloque.
+        fijo aqui = c.aqui
+        bucle i, interna en cuerpo { c.orden(interna, dentro_de_con(aqui, i)) }
+        c.aqui = aqui
+    }
+
+    accion lee_todo_o_abre(self, c, abierto: Par, valor: Codigo, cuerpo: [Orden], lugar: text) {
+        si abierto.clave == nulo {
+            c.poner(valor.t)
+        } sino {
+            c.guarda(abierto.clave, valor, lugar)
+        }
+    }
+
+    # ---------- Acciones ----------
+    accion tipo_anotado(self, c, escrito: TipoEscrito?) -> Tipo {
+        si escrito == nulo { dar NADA_AUN }
+        fijo adentro = map(escrito.datos, \d => self.tipo_anotado(c, d))
+        fijo uno = \i => adentro[i] ?? CUALQUIERA
+        dar segun escrito.nombre {
+            "int" => ENTERO
+            # Un 'float' anotado puede recibir enteros.
+            "float" => DECIMAL
+            "bool" => LOGICO
+            "str" => TEXTO
+            "None" => NULO
+            "list" | "List" | "Sequence" | "Iterable" | "Iterator" | "Generator" => lista_de(uno(0))
+            "dict" | "Dict" | "Mapping" => mapa_de(uno(0), uno(1))
+            "set" | "Set" | "frozenset" | "FrozenSet" => Tipo { n: "conjunto", d: [uno(0)] }
+            "tuple" | "Tuple" => si len(adentro) == 2 && escrito.datos[1].nombre == "None" && escrito.datos[0].nombre != "None" {
+                Tipo { n: "tuplas", d: [uno(0)] }
+            } sino {
+                Tipo { n: "tupla", d: adentro }
+            }
+            "Optional" => unir_tipos(uno(0), NULO)
+            "Union" => reducir(adentro, NADA_AUN, unir_tipos)
+            "Final" | "ClassVar" => uno(0)
+            _ si contains(c.clases, escrito.nombre) => Tipo { n: "clase", nombre: escrito.nombre }
+            _ => CUALQUIERA
+        }
+    }
+
+    accion texto_de_datos(self, c, clase: any) {
+        c.ayuda = verdadero
+        fijo piezas: [any] = ["{clase.nombre}("]
+        bucle i, campo en clase.campos {
+            push(piezas, "{si i > 0 { ", " } sino { "" }}{campo.nombre}=")
+            push(piezas, self.como_repr(c, cod("self.{nombre_de_campo(campo.nombre)}", c.tipos["{clase.nombre}.{campo.nombre}"] ?? CUALQUIERA)))
+        }
+        push(piezas, ")")
+        c.poner("accion a_texto(self) -> text => {plantilla(piezas).t}")
+    }
+
+    accion entero(self, c, cifras: text) -> Codigo {
+        fijo escrito = lower(cifras)
+        fijo en_base = starts_with(escrito, "0x") || starts_with(escrito, "0b")
+        fijo valor = si starts_with(escrito, "0o") { text(py_octal(cortar(escrito, 2))) } sino { sin_ceros(escrito) }
+        si (en_base && len(escrito) > (si escrito[1] == "x" { 17 } sino { 65 })) || (!en_base && !intentar(\() => int(valor)).ok) {
+            dar c.raro("el entero {cifras}, que no cabe en 64 bits")
+        }
+        dar cod(si en_base { escrito } sino { valor }, ENTERO)
+    }
+
+    accion nombre(self, c, nombre: text) -> Codigo {
+        si nombre == "__name__" { dar cod("\"__main__\"", TEXTO) }
+        si nombre == "__file__" { dar c.raro("'__file__'") }
+        si contains(c.importados, nombre) && c.clave_de(nombre) == nulo { dar self.importado(c, c.importados[nombre], nombre) }
+        fijo tipo = c.tipo_de(nombre)
+        # Las del lenguaje que se usan como un valor: 'map(str, lista)'
+        si tipo.n == "?" && c.clave_de(nombre) == nulo && c.tipo_tapado(nombre) == nulo && contains(_DEL_LENGUAJE, nombre) {
+            dar c.anonima(Funcion {
+                nombre: "", parametros: [Parametro { nombre: Ex.Nombre("x") }], cuerpo: [],
+                valor: Ex.Llamada(Ex.Nombre(nombre), [Ex.Nombre("x")], [], falso)
+            }, [])
+        }
+        si c.es_el_objeto(nombre) { dar cod("self", tipo) }
+        si c.clave_de(nombre) == nulo && c.tipo_tapado(nombre) == nulo {
+            si tipo.n == "clase misma" { dar self.clase_como_valor(c, nombre, tipo) }
+            si tipo.n == "?" { dar c.raro(si contains(_NOMBRES_DE_PYTHON, nombre) { "'{nombre}'" } sino { "'{nombre}': el programa no dice de dónde sale" }) }
+        }
+        dar cod(nombre_libre(nombre), tipo)
+    }
+
+    # Una clase que se guarda o se da a otra acción es, en Umbrix, la acción que crea sus objetos.
+    accion clase_como_valor(self, c, nombre: text, tipo: Tipo) -> Codigo {
+        fijo clase = c.clases[nombre]
+        si clase.es_error { dar c.raro("la clase de error '{nombre}' como un valor") }
+        si clase.es_enum { dar cod(nombre_libre(nombre), tipo) }
+        fijo nombres = si clase.forma == "crear" {
+            map(filter(cortar(clase.inicio.funcion.parametros, 1), \p => p.clase == "" && p.defecto == nulo), \p => nombres_de(p.nombre)[0])
+        } sino {
+            map(filter(clase.campos, \x => x.se_da && x.defecto == nulo), \x => x.parametro)
+        }
+        fijo suya = Funcion {
+            nombre: "", parametros: map(nombres, \n => Parametro { nombre: Ex.Nombre(n) }), cuerpo: [],
+            valor: Ex.Llamada(Ex.Nombre(nombre), map(nombres, \n => Ex.Nombre(n)), [], falso)
+        }
+        dar cod(c.anonima(suya, []).t, tipo, 0)
+    }
+
+    accion mapa(self, c, entradas: [Par], esperado: Tipo) -> Codigo {
+        dato tipo_clave = NADA_AUN
+        dato tipo_valor = NADA_AUN
+        fijo esperado_adentro = si esperado.n == "mapa" { esperado.dentro(1) } sino { NADA_AUN }
+        fijo pares: [any] = []
+        bucle entrada en entradas {
+            fijo valor = c.expr(entrada.valor, esperado_adentro)
+            si entrada.clave == nulo {
+                si valor.tipo.n == "mapa" {
+                    tipo_clave = unir_tipos(tipo_clave, valor.tipo.dentro(0))
+                    tipo_valor = unir_tipos(tipo_valor, valor.tipo.dentro(1))
+                } sino {
+                    tipo_clave = CUALQUIERA
+                }
+                push(pares, [nulo, valor])
+            } sino {
+                fijo clave = c.expr(entrada.clave)
+                tipo_clave = unir_tipos(tipo_clave, clave.tipo)
+                tipo_valor = unir_tipos(tipo_valor, valor.tipo)
+                push(pares, [clave, valor])
+            }
+        }
+        fijo tipo = Tipo { n: "mapa", d: [tipo_clave, tipo_valor] }
+        fijo final = si esperado.n == "mapa" { unir_tipos(tipo, Tipo { n: "mapa", d: esperado.d, nombre: "" }) } sino { tipo }
+        fijo con_otros = len(filter(pares, \p => p[0] == nulo)) > 0
+        si es_mapa(final) {
+            fijo escritos = map(pares, \p => si p[0] == nulo { "...{con_fuerza(p[1], 100)}" } sino { "{clave_de_mapa(p[0].t)}: {p[1].t}" })
+            fijo variables = filter(pares, \p => p[0] != nulo && !starts_with(p[0].t, "\"") || p[0] != nulo && contains(p[0].t, "\{"))
+            # Las claves de un mapa de Umbrix se escriben tal cual: las calculadas van aparte.
+            si len(variables) > 0 { dar c.con_ayuda("py_mapa({self.pares_escritos(c, pares)})", tipo) }
+            dar cod(en_renglones("\{ ", escritos, " \}"), tipo)
+        }
+        si con_otros { dar c.con_ayuda("py_diccionario({self.pares_escritos(c, pares)})", tipo) }
+        dar c.con_ayuda("py_diccionario({si len(pares) == 0 { "" } sino { self.pares_escritos(c, pares) }})", tipo)
+    }
+
+    accion pares_escritos(self, c, pares: [any]) -> text => en_renglones("[", map(pares, \p => si p[0] == nulo {
+        "...{c.con_ayuda("py_pares({p[1].t})").t}"
+    } sino {
+        "[{p[0].t}, {p[1].t}]"
+    }), "]")
+
+    accion cierto(self, c, valor: Codigo) -> Codigo {
+        si valor.tipo.nulo && contains(["clase", "coincidencia", "fecha", "accion"], valor.tipo.n) { dar cod("{con_fuerza(valor, 50)} != nulo", LOGICO, 40) }
+        si !valor.tipo.nulo {
+            segun valor.tipo.n {
+                "bool" => dar valor
+                "int" | "num" | "float" => dar cod("{con_fuerza(valor, 50)} != 0", LOGICO, 40)
+                "text" => dar cod("{con_fuerza(valor, 50)} != \"\"", LOGICO, 40)
+                "lista" | "tupla" | "tuplas" => dar cod("len({valor.t}) > 0", LOGICO, 50)
+                "conjunto" => dar cod("{con_fuerza(valor, 100)}.cuantos() > 0", LOGICO, 50)
+                "mapa" si es_mapa(valor.tipo) => dar cod("len({valor.t}) > 0", LOGICO, 50)
+                "clase" => {
+                    fijo clase = c.clases[valor.tipo.nombre]
+                    si clase.tiene("__bool__") { dar cod("{con_fuerza(valor, 100)}.es_cierto()", LOGICO) }
+                    si clase.tiene("__len__") { dar cod("{con_fuerza(valor, 100)}.largo() > 0", LOGICO, 50) }
+                }
+                _ => {}
+            }
+        }
+        dar c.con_ayuda("py_cierto({valor.t})", LOGICO)
+    }
+
+    accion logica(self, c, izq: Ex, op: text, der: Ex, esperado: Tipo) -> Codigo {
+        fijo a = c.expr(izq, esperado)
+        fijo b = c.expr(der, esperado)
+        si a.tipo.es(["bool"]) && b.tipo.es(["bool"]) { dar operar(a, op, b, LOGICO) }
+        # 'a or b' da uno de los dos valores, no verdadero o falso.
+        fijo tipo = unir_tipos(sin_nulo(a.tipo), b.tipo)
+        fijo es_simple = regex.is_match("^[\\w.]+$", a.t)
+        si op == "&&" {
+            si es_simple { dar cod("si {self.cierto(c, a).t} \{ {b.t} \} sino \{ {a.t} \}", unir_tipos(a.tipo, b.tipo), 0) }
+            dar cod("(\\v => si {self.cierto(c, cod("v", a.tipo)).t} \{ {b.t} \} sino \{ v \})({a.t})", unir_tipos(a.tipo, b.tipo))
+        }
+        si es_simple { dar cod("si {self.cierto(c, a).t} \{ {a.t} \} sino \{ {b.t} \}", tipo, 0) }
+        si regex.is_match("^[\\w.\"\\[\\]\{\} -]*$", b.t) { dar c.con_ayuda("py_o({a.t}, {b.t})", tipo) }
+        dar cod("(\\v => si {self.cierto(c, cod("v", a.tipo)).t} \{ v \} sino \{ {b.t} \})({a.t})", tipo)
+    }
+
+    accion una_comparacion(self, c, izq: Ex, op: text, der: Ex) -> Codigo {
+        si op == "in" || op == "not in" {
+            fijo esta = self.contiene(c, der, c.expr(izq))
+            dar si op == "in" { esta } sino { negar(esta) }
+        }
+        fijo a = c.expr(izq)
+        fijo b = c.expr(der, a.tipo)
+        si op == "is" || op == "is not" {
+            fijo igual = si op == "is" { "==" } sino { "!=" }
+            si b.tipo.n != "nulo" && a.tipo.n != "nulo" && b.tipo.n != "bool" {
+                c.nota("'is' pregunta si son el mismo objeto; Umbrix compara lo que contienen")
+            }
+            dar operar(a, igual, b, LOGICO)
+        }
+        self.operar_con_metodo(c, a, si op == "==" || op == "!=" { "__eq__" } sino { "__lt__" }, b)
+        si op == "==" || op == "!=" {
+            fijo sin_igual = filter([a, b], \x => x.tipo.n == "clase" && !c.clases[x.tipo.nombre].tiene("__eq__")
+                    && !c.clases[x.tipo.nombre].es_datos && !c.clases[x.tipo.nombre].es_enum)
+            si len(sin_igual) == 2 { c.nota("Python compara estos objetos por identidad; Umbrix compara sus campos") }
+            si (a.tipo.n == "bool") != (b.tipo.n == "bool") && (es_numero(a.tipo) || es_numero(b.tipo)) {
+                dar operar(self.como_numero(c, a), op, self.como_numero(c, b), LOGICO)
+            }
+            # type(x) == int
+            si a.tipo.n == "nombre de tipo" && contains(["accion", "clase misma"], b.tipo.n) || contains(_TIPOS_DE_PYTHON, nombre_de_clase(der)) && a.tipo.n == "nombre de tipo" {
+                dar operar(a, op, texto_escrito(nombre_de_clase(der)), LOGICO)
+            }
+            dar operar(a, op, b, LOGICO)
+        }
+        # Las listas y las tuplas se comparan elemento por elemento.
+        fijo simples = ["int", "float", "num", "text", "clase", "fecha", "duracion"]
+        si contains(["lista", "tupla", "tuplas"], a.tipo.n) || contains(["lista", "tupla", "tuplas"], b.tipo.n) {
+            dar c.con_ayuda("py_comparar({a.t}, {b.t})", ENTERO) |> con_cero(op)
+        }
+        si a.tipo.n == "conjunto" {
+            dar segun op {
+                "<=" => cod("{con_fuerza(a, 100)}.dentro_de({b.t})", LOGICO)
+                ">=" => cod("{con_fuerza(b, 100)}.dentro_de({a.t})", LOGICO)
+                _ => c.raro("comparar conjuntos con '{op}'")
+            }
+        }
+        si !contains(simples, a.tipo.n) && !contains(simples, b.tipo.n) && a.tipo.n != "-" && b.tipo.n != "-" && a.tipo.n != "ajeno" {
+            dar c.con_ayuda("py_comparar({a.t}, {b.t})", ENTERO) |> con_cero(op)
+        }
+        dar operar(self.como_numero(c, a), op, self.como_numero(c, b), LOGICO)
+    }
+
+    accion como_numero(self, c, dado: Codigo) -> Codigo => si dado.tipo.es(["bool"]) { cod("int({dado.t})", ENTERO) } sino { dado }
+
+    accion contiene(self, c, donde: Ex, que: Codigo) -> Codigo {
+        fijo dentro = c.expr(donde)
+        dar segun dentro.tipo.n {
+            "conjunto" => cod("{con_fuerza(dentro, 100)}.tiene({que.t})", LOGICO)
+            "mapa" si es_diccionario(dentro.tipo) => cod("{con_fuerza(dentro, 100)}.tiene({que.t})", LOGICO)
+            "mapa" si es_mapa(dentro.tipo) && que.tipo.n == "text" => cod("contains({dentro.t}, {que.t})", LOGICO)
+            "lista" | "tupla" | "tuplas" | "text" => cod("contains({dentro.t}, {que.t})", LOGICO)
+            "clase" si c.clases[dentro.tipo.nombre].tiene("__contains__") => cod("{con_fuerza(dentro, 100)}.tiene({que.t})", LOGICO)
+            "clase misma" => cod("contains({self.como_lista(c, donde).t}, {que.t})", LOGICO)
+            _ => c.con_ayuda("py_contiene({dentro.t}, {que.t})", LOGICO)
+        }
+    }
+
+    # ---------- Operaciones ----------
+    accion unaria(self, c, op: text, valor: Codigo) -> Codigo => segun op {
+        "-" => cod("-{con_fuerza(self.como_numero(c, valor), 90)}", si valor.tipo.n == "bool" { ENTERO } sino { valor.tipo }, 90)
+        "+" => self.como_numero(c, valor)
+        _ => cod("bits.no({valor.t})", ENTERO)
+    }
+
+    # Una operación escrita en el código, donde todavía se ve qué hay a cada lado.
+    accion dos(self, c, izq: Ex, op: text, der: Ex) -> Codigo {
+        si op == "+" {
+            fijo piezas = self.texto_por_partes(c, Ex.Binaria(izq, op, der))
+            si piezas != nulo { dar plantilla(piezas) }
+        }
+        si op == "%" {
+            segun izq {
+                Ex.Texto(formato) => dar self.con_porcentajes(c, formato, der)
+                _ => {}
+            }
+        }
+        dar self.binaria(c, c.expr(izq), op, c.expr(der), der)
+    }
+
+    # "Hola " + nombre + "!" es "Hola {nombre}!". Nulo si no todo es texto o no hay nada escrito.
+    accion texto_por_partes(self, c, expr: Ex) -> [any]? {
+        fijo partes: [Ex] = []
+        accion abrir(e: Ex) {
+            segun e {
+                Ex.Binaria(a, "+", b) => {
+                    abrir(a)
+                    push(partes, b)
+                }
+                _ => push(partes, e)
+            }
+        }
+        abrir(expr)
+        dato hay_escrito = falso
+        fijo piezas: [any] = []
+        bucle parte en partes {
+            segun parte {
+                Ex.Texto(texto) => {
+                    hay_escrito = verdadero
+                    push(piezas, texto)
+                }
+                Ex.Plantilla(suyas) => {
+                    hay_escrito = verdadero
+                    bucle pieza en c.piezas_de(suyas) { push(piezas, pieza) }
+                }
+                # str(x)
+                Ex.Llamada(Ex.Nombre("str"), [dato_], [], _) => push(piezas, self.como_texto(c, c.expr(dato_)))
+                _ => {
+                    fijo codigo = c.expr(parte)
+                    si !codigo.tipo.es(["text"]) { dar nulo }
+                    push(piezas, codigo)
+                }
+            }
+        }
+        dar si hay_escrito && len(filter(piezas, \p => type_of(p) != "text")) > 0 { piezas } sino { nulo }
+    }
+
+    accion binaria(self, c, a: Codigo, op: text, b: Codigo, der: Ex = Ex.Nada) -> Codigo {
+        si a.tipo.n == "ajeno" || b.tipo.n == "ajeno" {
+            si contains(["+", "-", "*", "/", "%"], op) { dar operar(a, op, b, Tipo { n: "ajeno" }) }
+        }
+        fijo numeros = es_numero(a.tipo) && es_numero(b.tipo)
+        fijo resultado = si a.tipo.n == "-" || b.tipo.n == "-" { NADA_AUN } sino si !numeros { CUALQUIERA } sino { unir_tipos(a.tipo, b.tipo) |> suma_de_tipos }
+        si a.tipo.es(["bool"]) || b.tipo.es(["bool"]) {
+            si contains(["&", "|"], op) && a.tipo.n == b.tipo.n { dar operar(a, op + op, b, LOGICO) }
+            dar self.binaria(c, self.como_numero(c, a), op, self.como_numero(c, b), der)
+        }
+        self.operar_con_metodo(c, a, segun op { "+" => "__add__", "-" => "__sub__", "*" => "__mul__", "/" => "__truediv__", _ => "__mod__" }, b)
+        fijo de_clase = segun a.tipo.n {
+            "clase" => self.resultado_de_operador(c, a.tipo.nombre, op)
+            "fecha" => si op == "-" && b.tipo.n == "fecha" { Tipo { n: "duracion" } } sino { a.tipo }
+            "duracion" => si b.tipo.n == "fecha" { b.tipo } sino { a.tipo }
+            _ => nulo
+        }
+        si de_clase != nulo && contains(["+", "-", "*", "/", "%"], op) { dar operar(a, op, b, de_clase) }
+        si b.tipo.n == "clase" && contains(["*", "+"], op) { dar operar(a, op, b, self.resultado_de_operador(c, b.tipo.nombre, op)) }
+        dar segun op {
+            "+" => self.suma(c, a, b, resultado)
+            "-" => si a.tipo.n == "conjunto" { operar(a, "-", b, a.tipo) } sino { operar(a, "-", b, resultado) }
+            "*" => self.producto(c, a, b, resultado)
+            "/" => self.cociente(c, a, b)
+            "//" => si numeros && a.tipo.n == "int" && b.tipo.n == "int" && _es_positivo(der) && _no_es_negativo(a) {
+                operar(a, "/", b, ENTERO)
+            } sino {
+                c.con_ayuda("py_div({a.t}, {b.t})", resultado)
+            }
+            "%" => si a.tipo.n == "text" { c.raro("un texto con '%' que no está escrito ahí mismo") } sino si _no_es_negativo(a) && _es_positivo(der) && numeros {
+                operar(a, "%", b, resultado)
+            } sino {
+                c.con_ayuda("py_resto({a.t}, {b.t})", resultado)
+            }
+            "**" => si a.tipo.n == "float" || b.tipo.n == "float" {
+                cod("math.pow({a.t}, {b.t})", DECIMAL)
+            } sino si b.t == "2" && regex.is_match("^[\\w.]+$", a.t) && es_numero(a.tipo) {
+                operar(a, "*", a, a.tipo)
+            } sino {
+                c.con_ayuda("py_potencia({a.t}, {b.t})", si a.tipo.n == "int" && _es_positivo(der) { ENTERO } sino si numeros { NUMERO } sino { resultado })
+            }
+            "&" => si a.tipo.n == "conjunto" { cod("{con_fuerza(a, 100)}.interseccion({b.t})", a.tipo) } sino { cod("bits.y({a.t}, {b.t})", ENTERO) }
+            "|" => si a.tipo.n == "conjunto" { cod("{con_fuerza(a, 100)}.union({b.t})", unir_tipos(a.tipo, b.tipo)) } sino si es_mapa(a.tipo) && es_mapa(b.tipo) {
+                cod("\{ ...{con_fuerza(a, 100)}, ...{con_fuerza(b, 100)} \}", unir_tipos(a.tipo, b.tipo))
+            } sino si a.tipo.n == "mapa" {
+                c.raro("unir diccionarios con '|'")
+            } sino {
+                cod("bits.o({a.t}, {b.t})", ENTERO)
+            }
+            "^" => si a.tipo.n == "conjunto" { cod("{con_fuerza(a, 100)}.exclusivos({b.t})", a.tipo) } sino { cod("bits.xor({a.t}, {b.t})", ENTERO) }
+            "<<" => cod("bits.izquierda({a.t}, {b.t})", ENTERO)
+            ">>" => cod("bits.derecha({a.t}, {b.t})", ENTERO)
+            _ => c.raro("el operador '{op}'")
+        }
+    }
+
+    # 'a + b' llama a un método de 'a', que recibe 'b'.
+    accion operar_con_metodo(self, c, a: Codigo, metodo: text, b: Codigo) {
+        si a.tipo.n != "clase" { dar }
+        fijo suyo = c.clases[a.tipo.nombre].busca(metodo)
+        si suyo != nulo && len(suyo.funcion.parametros) == 2 { c.anotar("{suyo.id}:{nombres_de(suyo.funcion.parametros[1].nombre)[0]}", b.tipo) }
+    }
+
+    accion resultado_de_operador(self, c, clase: text, op: text) -> Tipo {
+        fijo metodo = c.clases[clase]?.busca(segun op {
+            "+" => "__add__"
+            "-" => "__sub__"
+            "*" => "__mul__"
+            "/" => "__truediv__"
+            _ => "__mod__"
+        })
+        dar si metodo == nulo { CUALQUIERA } sino { c.sabido("{metodo.id}=") }
+    }
+
+    accion suma(self, c, a: Codigo, b: Codigo, tipo: Tipo) -> Codigo {
+        si a.tipo.es(["text"]) && b.tipo.es(["text"]) { dar operar(a, "+", b, TEXTO) }
+        fijo listas = ["lista", "tupla", "tuplas"]
+        si contains(listas, a.tipo.n) || contains(listas, b.tipo.n) {
+            fijo elemento = unir_tipos(elemento_de(a.tipo), elemento_de(b.tipo))
+            fijo suyo = si a.tipo.n == "tupla" && b.tipo.n == "tupla" { tupla_de([...a.tipo.d, ...b.tipo.d]) } sino {
+                Tipo { n: si a.tipo.n == "lista" || b.tipo.n == "lista" { "lista" } sino { "tuplas" }, d: [elemento] }
+            }
+            # [...lista, 1] es más claro que unir dos listas.
+            fijo partes = \x => si regex.is_match("^\\[[^\\[\\]]*\\]$", x.t) { cortar(x.t, 1, -1) } sino { "...{con_fuerza(x, 100)}" }
+            dar cod("[{join(filter([partes(a), partes(b)], \p => p != ""), ", ")}]", suyo)
+        }
+        dar operar(a, "+", b, tipo)
+    }
+
+    accion producto(self, c, a: Codigo, b: Codigo, tipo: Tipo) -> Codigo {
+        bucle par en [[a, b], [b, a]] {
+            fijo [uno, otro] = par
+            si uno.tipo.es(["text"]) { dar c.con_ayuda("join(py_repetir([{uno.t}], {otro.t}), \"\")", TEXTO) }
+            si contains(["lista", "tuplas", "tupla"], uno.tipo.n) { dar c.con_ayuda("py_repetir({uno.t}, {otro.t})", lista_de(elemento_de(uno.tipo))) }
+        }
+        dar operar(a, "*", b, tipo)
+    }
+
+    accion cociente(self, c, a: Codigo, b: Codigo) -> Codigo {
+        si a.tipo.n == "float" || b.tipo.n == "float" { dar operar(a, "/", b, DECIMAL) }
+        # Un entero escrito pasa a decimal ahí mismo: 'x / 2.0'.
+        si regex.is_match("^[0-9]+$", b.t) { dar operar(a, "/", cod(b.t + ".0", DECIMAL), DECIMAL) }
+        si regex.is_match("^[0-9]+$", a.t) { dar operar(cod(a.t + ".0", DECIMAL), "/", b, DECIMAL) }
+        dar operar(cod("float({a.t})", DECIMAL), "/", b, DECIMAL)
+    }
+
+    # ---------- Textos ----------
+    # Un valor como lo muestra str(valor).
+    accion como_texto(self, c, dado: Codigo) -> Codigo {
+        si dado.tipo.es(["text", "int"]) { dar dado }
+        si !dado.tipo.nulo && dado.tipo.n == "error" { dar c.con_ayuda("py_mensaje({dado.t})", TEXTO) }
+        si !dado.tipo.nulo && dado.tipo.n == "clase" {
+            fijo clase = c.clases[dado.tipo.nombre]
+            si clase.es_enum { dar plantilla(["{dado.tipo.nombre}.", cod("nombre_de_{dado.tipo.nombre}({dado.t})", TEXTO)]) }
+            dar dado
+        }
+        si contains(["fecha", "duracion", "ajeno"], dado.tipo.n) && !dado.tipo.nulo { dar dado }
+        dar c.con_ayuda("py_texto({dado.t}{self.forma_de(c, dado.tipo)})", TEXTO)
+    }
+
+    accion como_repr(self, c, dado: Codigo) -> Codigo =>
+        si dado.tipo.es(["int"]) { dado } sino { c.con_ayuda("py_repr({dado.t}{self.forma_de(c, dado.tipo)})", TEXTO) }
+
+    # Dónde hay tuplas, para mostrarlas con paréntesis.
+    accion forma_de(self, c, tipo: Tipo) -> text {
+        si _puede_llevar_tuplas(tipo) && c.hay_tuplas {
+            c.nota("si aquí hay una tupla, Python la muestra con paréntesis y Umbrix con corchetes")
+        }
+        si contains(["conjunto"], tipo.n) { c.nota("el orden en que un conjunto muestra sus elementos no es el mismo que en Python") }
+        dar si lleva_tuplas(tipo) { ", \"{_forma(tipo)}\"" } sino { "" }
+    }
+
+    # f"{valor:.2f}"
+    accion con_formato(self, c, valor: Codigo, formato: [Parte]) -> Codigo {
+        si len(formato) == 0 { dar self.como_texto(c, valor) }
+        fijo escrito = segun formato {
+            [Parte.Literal(texto)] => texto
+            _ => nulo
+        }
+        si escrito == nulo {
+            dar c.con_ayuda("py_formato({valor.t}, {plantilla(c.piezas_de(formato)).t})", TEXTO)
+        }
+        fijo numero = es_numero(valor.tipo)
+        fijo suyo = si numero && regex.is_match("^[<>]?[0-9]*\\.[0-9]+f$", escrito) { cortar(escrito, 0, -1) } sino si valor.tipo.es(["int"]) && regex.is_match("^[<>]?[0-9]+d?$", escrito) {
+            replace(escrito, "d", "")
+        } sino si valor.tipo.es(["text", "int"]) && regex.is_match("^[<>][0-9]+$", escrito) {
+            escrito
+        } sino si valor.tipo.es(["text"]) && regex.is_match("^[1-9][0-9]*$", escrito) {
+            "<" + escrito
+        } sino si numero && regex.is_match("^\\.[0-9]+%$", escrito) {
+            escrito
+        } sino {
+            ""
+        }
+        si suyo != "" { dar Codigo { t: "{sin_dos_puntos(valor)}:{suyo}", tipo: TEXTO, f: 0 } }
+        dar c.con_ayuda("py_formato({valor.t}, \"{escapar(escrito)}\")", TEXTO)
+    }
+
+    # "%s tiene %d" % (nombre, n)
+    accion con_porcentajes(self, c, formato: text, datos: Ex) -> Codigo {
+        fijo valores = elementos_de(datos)
+        fijo piezas: [any] = []
+        dato lugar = 0
+        dato i = 0
+        bucle encontrado en regex.matches("%([-+0# ]*)([0-9]*)(\\.[0-9]+)?([sdifgexXor%])", formato) {
+            push(piezas, cortar(formato, lugar, encontrado.inicio))
+            lugar = encontrado.fin
+            fijo [marcas, ancho, decimales, tipo] = map(encontrado.grupos, \g => g ?? "")
+            si tipo == "%" {
+                push(piezas, "%")
+                seguir
+            }
+            si i >= len(valores) { dar c.raro("un texto con '%' y datos que no se ven aquí") }
+            dato valor = c.expr(valores[i])
+            i += 1
+            si tipo == "r" { valor = self.como_repr(c, valor) }
+            si tipo == "d" && valor.tipo.n != "int" { valor = cod("int({valor.t})", ENTERO) }
+            si tipo == "s" { valor = self.como_texto(c, valor) }
+            fijo lado = si contains(marcas, "-") { "<" } sino si ancho != "" && !contains(marcas, "0") { ">" } sino { "" }
+            fijo cero = si contains(marcas, "0") && !contains(marcas, "-") { "0" } sino { "" }
+            fijo signo = si contains(marcas, "+") { "+" } sino { "" }
+            fijo final = segun tipo { "s" | "r" => "", "d" | "i" => "", _ => tipo }
+            fijo spec = lado + signo + cero + ancho + (si decimales == "" && contains("fe", tipo) { ".6" } sino { decimales }) + final
+            push(piezas, self.con_formato(c, valor, si spec == "" { [] } sino { [Parte.Literal(spec)] }))
+        }
+        push(piezas, cortar(formato, lugar))
+        si i != len(valores) || regex.is_match("%\\(", formato) { dar c.raro("un texto con '%' y nombres") }
+        dar plantilla(filter(piezas, \p => type_of(p) != "text" || p != ""))
+    }
+
+    # "…{}…{1}…{nombre:>5}".format(…)
+    accion con_llaves(self, c, formato: text, datos: [Ex], con_nombre: [Par]) -> Codigo {
+        fijo piezas: [any] = []
+        dato lugar = 0
+        dato siguiente = 0
+        bucle encontrado en regex.matches("\\\{\\\{|\\\}\\\}|\\\{([A-Za-z0-9_]*)(![rs])?(?::([^\\\{\\\}]*))?\\\}", formato) {
+            push(piezas, cortar(formato, lugar, encontrado.inicio))
+            lugar = encontrado.fin
+            si contains(["\{\{", "\}\}"], encontrado.texto) {
+                push(piezas, encontrado.texto[0])
+                seguir
+            }
+            fijo [cual, conversion, spec] = map(encontrado.grupos, \g => g ?? "")
+            dato expr: Ex? = nulo
+            si cual == "" {
+                expr = datos[siguiente] ?? nulo
+                siguiente += 1
+            } sino si regex.is_match("^[0-9]+$", cual) {
+                expr = datos[int(cual)] ?? nulo
+            } sino {
+                bucle par en con_nombre { si par.clave == Ex.Texto(cual) { expr = par.valor } }
+            }
+            si expr == nulo { dar c.raro("un '.format()' con datos que no se ven aquí") }
+            fijo valor = si conversion == "!r" { self.como_repr(c, c.expr(expr)) } sino { c.expr(expr) }
+            push(piezas, self.con_formato(c, valor, si spec == "" { [] } sino { [Parte.Literal(spec)] }))
+        }
+        push(piezas, cortar(formato, lugar))
+        si regex.is_match("\\\{[^\{\}]*[.\\[]", replace(formato, "\{\{", "")) { dar c.raro("un '.format()' que mira dentro de sus datos") }
+        dar plantilla(filter(piezas, \p => type_of(p) != "text" || p != ""))
+    }
+
+    # ---------- Campos e índices ----------
+    accion campo(self, c, objeto: Ex, nombre: text) -> Codigo {
+        fijo camino = self.camino_de_modulo(c, objeto)
+        si camino != nulo { dar self.importado(c, "{camino}.{nombre}", nombre) }
+        # Color.ROJO.value
+        segun objeto {
+            Ex.Campo(Ex.Nombre(clase), opcion, _) si contains(c.clases, clase) && c.clases[clase].es_enum => {
+                si nombre == "value" { dar c.expr(c.clases[clase].atributos[opcion]) }
+                si nombre == "name" { dar texto_escrito(opcion) }
+            }
+            _ => {}
+        }
+        fijo de = c.expr(objeto)
+        fijo base = con_fuerza(de, 100)
+        si de.tipo.n == "clase misma" {
+            fijo clase = c.clases[de.tipo.nombre]
+            si clase.es_enum { dar cod("{nombre_libre(clase.nombre)}.{nombre_de_opcion(nombre)}", Tipo { n: "clase", nombre: clase.nombre }) }
+            si nombre == "__name__" { dar texto_escrito(clase.nombre) }
+            fijo donde = clase.con_atributo(nombre)
+            si donde != "" { dar cod(c.atributo_de_clase(donde, nombre), c.sabido("{donde}.{nombre}")) }
+            dar c.raro("'{clase.nombre}.{nombre}'")
+        }
+        si de.tipo.n == "clase" {
+            fijo clase = c.clases[de.tipo.nombre]
+            si clase.es_enum {
+                si nombre == "value" { dar cod("valor_de_{clase.nombre}({de.t})", c.sabido("{clase.nombre}=valor")) }
+                si nombre == "name" { dar cod("nombre_de_{clase.nombre}({de.t})", TEXTO) }
+            }
+            si nombre == "__class__" { dar cod("type_of({de.t})", Tipo { n: "nombre de tipo" }) }
+            fijo propiedad = si contains(clase.todas_las_propiedades, nombre) { clase.busca(nombre) } sino { nulo }
+            si propiedad != nulo { dar cod("{base}.{nombre_de_campo(nombre)}()", c.sabido("{propiedad.id}=")) }
+            si contains(clase.todos_los_campos, nombre) {
+                dar cod("{base}.{nombre_de_campo(nombre)}", c.sabido("{c.clase_con(clase.nombre, nombre)}.{nombre}"))
+            }
+            fijo donde = clase.con_atributo(nombre)
+            si donde != "" { dar cod(c.atributo_de_clase(donde, nombre), c.sabido("{donde}.{nombre}")) }
+            si clase.busca(nombre) != nulo { dar cod("{base}.{nombre_de_campo(nombre)}") }
+            dar self.que_no_tiene(c, clase, nombre)
+        }
+        si contains(["accion", "accion anonima"], de.tipo.n) || contains(_COMO_VALORES, nombre_de_clase(objeto)) && c.clave_de(nombre_de_clase(objeto)) == nulo {
+            dar si nombre == "__name__" && de.tipo.n == "accion" { texto_escrito(de.tipo.nombre) } sino { c.raro("'{nombre}' de una función") }
+        }
+        si de.tipo.n == "nombre de tipo" && nombre == "__name__" { dar cod(de.t, TEXTO) }
+        si de.tipo.n == "error" {
+            si nombre == "args" { dar c.con_ayuda("[py_mensaje({de.t})]", lista_de(TEXTO)) }
+            si nombre == "__class__" { dar c.con_ayuda("py_clase_de_error({de.t})", Tipo { n: "nombre de tipo" }) }
+            dar c.con_ayuda("py_dato_de_error({de.t}, \"{nombre}\")")
+        }
+        si contains(["fecha", "duracion"], de.tipo.n) {
+            fijo parte = _PARTES_DE_FECHA[nombre] ?? ""
+            si parte != "" { dar cod("{base}.parte(\"{parte}\")", ENTERO) }
+        }
+        # Un método de un texto o una lista tomado como valor: 'map(str.upper, x)'
+        si contains(["str", "list", "dict", "int"], nombre_de_clase(objeto)) && c.clave_de(nombre_de_clase(objeto)) == nulo {
+            dar c.anonima(Funcion {
+                nombre: "", parametros: [Parametro { nombre: Ex.Nombre("x") }], cuerpo: [],
+                valor: Ex.Llamada(Ex.Campo(Ex.Nombre("x"), nombre, falso), [], [], falso)
+            }, [si nombre_de_clase(objeto) == "str" { TEXTO } sino { CUALQUIERA }])
+        }
+        # Un método tomado como valor: 'clave=mapa.get'
+        fijo metodos = segun de.tipo.n { "text" | "lista" | "mapa" | "conjunto" => verdadero, _ => falso }
+        si metodos {
+            dar c.anonima(Funcion {
+                nombre: "", parametros: [Parametro { nombre: Ex.Nombre("x") }], cuerpo: [],
+                valor: Ex.Llamada(Ex.Campo(objeto, nombre, falso), [Ex.Nombre("x")], [], falso)
+            }, [])
+        }
+        si de.tipo.n == "?" {
+            # Una propiedad de alguna clase del programa, aunque no se sepa de cuál.
+            fijo con_propiedad = filter(valores(c.clases), \x => contains(x.todas_las_propiedades, nombre))
+            fijo con_campo = filter(valores(c.clases), \x => contains(x.todos_los_campos, nombre))
+            si len(con_propiedad) > 0 && len(con_campo) == 0 { dar cod("{base}.{nombre_de_campo(nombre)}()") }
+            si len(con_propiedad) > 0 { c.nota("'{nombre}' es un campo en una clase y una propiedad en otra: si es una propiedad, llámala con ()") }
+        }
+        dar cod("{base}.{nombre_de_campo(nombre)}", si de.tipo.n == "ajeno" { de.tipo } sino { CUALQUIERA })
+    }
+
+    accion indice(self, c, objeto: Ex, indice: Ex) -> Codigo {
+        fijo dentro = c.expr(objeto)
+        fijo base = con_fuerza(dentro, 100)
+        fijo i = c.expr(indice)
+        segun dentro.tipo.n {
+            "lista" | "tuplas" | "text" | "tupla" => {
+                fijo tipo = si dentro.tipo.n == "text" { TEXTO } sino si dentro.tipo.n == "tupla" { _tipo_en_tupla(dentro.tipo, indice) } sino { dentro.tipo.dentro() }
+                fijo negativo = _numero_negativo(indice)
+                dar si negativo > 0 {
+                    # lista[-1]
+                    si regex.is_match("^[\\w.]+$", base) { cod("{base}[len({base}) - {negativo}]", tipo) } sino { c.con_ayuda("py_en({dentro.t}, -{negativo})", tipo) }
+                } sino si puede_ser_negativo(indice, i) {
+                    c.con_ayuda("py_en({dentro.t}, {i.t})", tipo)
+                } sino {
+                    cod("{base}[{i.t}]", tipo)
+                }
+            }
+            "mapa" si es_diccionario(dentro.tipo) => dar cod("{base}.obtener({i.t})", dentro.tipo.dentro(1))
+            "mapa" si es_mapa(dentro.tipo) => dar cod("{base}[{i.t}]", dentro.tipo.dentro(1))
+            "mapa" => dar c.con_ayuda("py_en({dentro.t}, {i.t})", dentro.tipo.dentro(1))
+            "clase" => {
+                fijo metodo = c.clases[dentro.tipo.nombre].busca("__getitem__")
+                dar si metodo == nulo { c.raro("un índice en un objeto '{dentro.tipo.nombre}'") } sino {
+                    cod("{base}.obtener({i.t})", c.sabido("{metodo.id}="))
+                }
+            }
+            "ajeno" => dar cod("{base}[{i.t}]", dentro.tipo)
+            "-" => dar cod("{base}[{i.t}]", NADA_AUN)
+            "coincidencia" => dar cod("{base}.group({i.t})", TEXTO)
+            _ => dar c.con_ayuda("py_en({dentro.t}, {i.t})")
+        }
+    }
+
+    accion corte(self, c, objeto: Ex, desde: Ex?, hasta: Ex?, salto: Ex?) -> Codigo {
+        fijo dentro = c.expr(objeto)
+        fijo escrito = \e => si e == nulo { "nulo" } sino { c.expr(e).t }
+        fijo tipo = segun dentro.tipo.n {
+            "tupla" => Tipo { n: "tuplas", d: [elemento_de(dentro.tipo)] }
+            "lista" | "tuplas" | "text" => dentro.tipo
+            "-" => NADA_AUN
+            _ => CUALQUIERA
+        }
+        si salto != nulo {
+            si desde == nulo && hasta == nulo && c.expr(salto).t == "-1" && contains(["lista", "text"], dentro.tipo.n) { dar cod("reverse({dentro.t})", tipo) }
+            dar c.con_ayuda("py_cortar({dentro.t}, {escrito(desde)}, {escrito(hasta)}, {escrito(salto)})", tipo)
+        }
+        si desde == nulo && hasta == nulo { dar si dentro.tipo.n == "text" { dentro } sino { cod("[...{con_fuerza(dentro, 100)}]", tipo) } }
+        si contains(["lista", "tupla", "tuplas", "text", "?", "-"], dentro.tipo.n) {
+            fijo inicio = si desde == nulo { "0" } sino { c.expr(desde).t }
+            dar cod(si hasta == nulo { "cortar({dentro.t}, {inicio})" } sino { "cortar({dentro.t}, {inicio}, {c.expr(hasta).t})" }, tipo)
+        }
+        si dentro.tipo.n == "ajeno" {
+            fijo inicio = si desde == nulo { "0" } sino { c.expr(desde).t }
+            # Sin final, primero se trae a Umbrix.
+            si hasta == nulo { dar cod("cortar(externo.valor({dentro.t}), {inicio})", CUALQUIERA) }
+            dar cod("{con_fuerza(dentro, 100)}[{inicio}..{con_fuerza(c.expr(hasta), 61)}]", dentro.tipo)
+        }
+        dar c.raro("este corte")
+    }
+
+    # ---------- Listas ----------
+    # Algo que un 'for' recorre, como lista de Umbrix. En un bucle hay formas más directas.
+    accion como_lista(self, c, expr: Ex, en_bucle: bool = falso) -> Codigo {
+        segun expr {
+            Ex.Llamada(Ex.Nombre("range"), datos, [], _) si c.clave_de("range") == nulo => dar c.rango_de(datos)
+            # Al recorrer, una tupla escrita y un conjunto escrito son su lista de elementos.
+            Ex.Conjunto(varios) => {
+                c.nota("el orden en que se recorre un conjunto no es el mismo que en Python")
+                dar self.lista_de_codigo(c, c.conjunto_de(c.lista(varios, NADA_AUN)), falso)
+            }
+            _ => {}
+        }
+        fijo codigo = c.expr(expr)
+        si en_bucle {
+            si codigo.tipo.n == "text" && !codigo.tipo.nulo { dar cod(codigo.t, lista_de(TEXTO), codigo.f) }
+            si codigo.tipo.n == "archivo" { dar cod(codigo.t, lista_de(TEXTO), codigo.f) }
+            si es_mapa(codigo.tipo) && !codigo.tipo.nulo { dar cod(codigo.t, lista_de(TEXTO), codigo.f) }
+        }
+        dar self.lista_de_codigo(c, codigo)
+    }
+
+    accion lista_de_codigo(self, c, codigo: Codigo, avisar: bool = verdadero) -> Codigo {
+        si codigo.tipo.nulo { dar c.con_ayuda("py_lista({codigo.t})", lista_de(CUALQUIERA)) }
+        segun codigo.tipo.n {
+            "lista" | "tuplas" | "-" => dar cod(codigo.t, si codigo.tipo.n == "-" { lista_de(NADA_AUN) } sino { lista_de(codigo.tipo.dentro()) }, codigo.f)
+            "tupla" => dar cod(codigo.t, lista_de(elemento_de(codigo.tipo)), codigo.f)
+            "text" => dar cod("split({codigo.t}, \"\")", lista_de(TEXTO))
+            "mapa" si es_mapa(codigo.tipo) => dar cod("claves({codigo.t})", lista_de(TEXTO))
+            "mapa" si es_diccionario(codigo.tipo) => dar cod("{con_fuerza(codigo, 100)}.claves()", lista_de(codigo.tipo.dentro()))
+            "conjunto" => {
+                si avisar { c.nota("el orden en que se recorre un conjunto no es el mismo que en Python") }
+                dar cod("{con_fuerza(codigo, 100)}.lista()", lista_de(codigo.tipo.dentro()))
+            }
+            "archivo" => dar cod("{con_fuerza(codigo, 100)}.readlines()", lista_de(TEXTO))
+            "clase" => dar self.elementos_de_clase(c, codigo)
+            "clase misma" => {
+                fijo clase = c.clases[codigo.tipo.nombre]
+                dar si clase.es_enum {
+                    cod("[{join(map(claves(clase.atributos), \n => "{clase.nombre}.{nombre_de_opcion(n)}"), ", ")}]", lista_de(Tipo { n: "clase", nombre: clase.nombre }))
+                } sino {
+                    c.raro("recorrer una clase")
+                }
+            }
+            "ajeno" => dar cod(codigo.t, lista_de(codigo.tipo), codigo.f)
+            _ => dar c.con_ayuda("py_lista({codigo.t})", lista_de(CUALQUIERA))
+        }
+    }
+
+    accion elementos_de_clase(self, c, codigo: Codigo) -> Codigo {
+        fijo clase = c.clases[codigo.tipo.nombre]
+        si clase.tiene("__next__") {
+            fijo metodo = clase.busca("__next__")
+            dar cod(codigo.t, lista_de(sin_nulo(c.sabido("{metodo.id}="))), codigo.f)
+        }
+        fijo metodo = clase.busca("__iter__")
+        si metodo != nulo {
+            fijo suyo = c.sabido("{metodo.id}=")
+            dar cod("{con_fuerza(codigo, 100)}.elementos()", lista_de(suyo.dentro()))
+        }
+        si clase.es_tupla { dar cod("[{join(map(clase.campos, \x => "{con_fuerza(codigo, 100)}.{x.nombre}"), ", ")}]", lista_de(CUALQUIERA)) }
+        dar c.raro("recorrer un objeto '{clase.nombre}'")
+    }
+
+    accion comprension(self, c, que: text, clave: Ex?, valor: Ex, vueltas: [Vuelta], esperado: Tipo) -> Codigo {
+        si que == "mapa" {
+            fijo pares = self.lista_comprendida(c, Ex.Tupla([clave ?? Ex.Nada, valor]), vueltas)
+            fijo par = pares.tipo.dentro()
+            fijo tipo = mapa_de(par.dentro(0), par.dentro(1))
+            fijo final = si esperado.n == "mapa" { unir_tipos(tipo, Tipo { n: "mapa", d: esperado.d }) } sino { tipo }
+            dar c.con_ayuda("{si es_mapa(final) { "py_mapa" } sino { "py_diccionario" }}({pares.t})", tipo)
+        }
+        fijo lista = self.lista_comprendida(c, valor, vueltas)
+        dar si que == "conjunto" { c.conjunto_de(lista) } sino { lista }
+    }
+
+    accion lista_comprendida(self, c, valor: Ex, vueltas: [Vuelta]) -> Codigo {
+        fijo vuelta = vueltas[0]
+        fijo ambito = c.ambito()
+        # 'for k, v in mapa.items()' sobre un mapa: las claves, y v es mapa[k].
+        fijo simple_ = self.vuelta_simple(c, vuelta)
+        fijo origen = simple_.origen
+        fijo nombres = {}
+        bucle nombre, tipo en simple_.tipos { nombres[nombre] = tipo }
+        push(ambito.tapados, nombres)
+        fijo cambiar = simple_.cambiar
+        fijo condiciones = map(vuelta.condiciones, cambiar)
+        fijo filtro = si len(condiciones) == 0 { nulo } sino {
+            reducir(cortar(condiciones, 1), c.condicion(condiciones[0]), \a, b => operar(a, "&&", c.condicion(b), LOGICO))
+        }
+        fijo otras = cortar(vueltas, 1)
+        fijo adentro = si len(otras) > 0 {
+            self.lista_comprendida(c, cambiar(valor), map(otras, \v => Vuelta { destino: v.destino, origen: cambiar(v.origen), condiciones: map(v.condiciones, cambiar) }))
+        } sino {
+            c.expr(cambiar(valor))
+        }
+        pop(ambito.tapados)
+        dato lista = origen
+        si filtro != nulo { lista = cod("filter({lista.t}, {anonima_escrita(simple_, filtro)})", origen.tipo) }
+        fijo es_el_mismo = len(otras) == 0 && adentro.t == simple_.nombre && simple_.previo == ""
+        si !es_el_mismo {
+            lista = si filtro != nulo {
+                cod("{origen_en_linea(origen)} |> filter({anonima_escrita(simple_, filtro)}) |> map({anonima_escrita(simple_, adentro)})", lista_de(adentro.tipo), 10)
+            } sino {
+                cod("map({lista.t}, {anonima_escrita(simple_, adentro)})", lista_de(adentro.tipo))
+            }
+        }
+        dar si len(otras) > 0 { c.con_ayuda("py_aplanar({lista.t})", lista_de(adentro.tipo.dentro())) } sino { lista }
+    }
+
+    # Una vuelta de comprensión como una acción de un dato: su nombre, lo que recorre, y qué se
+    # cambia en las expresiones de adentro.
+    accion vuelta_simple(self, c, vuelta: Vuelta) -> map {
+        fijo igual = \e => e
+        fijo nombres = map(elementos_de(vuelta.destino), nombres_de)
+        segun vuelta.destino {
+            Ex.Tupla([Ex.Nombre(a), Ex.Nombre(b)]) => {
+                segun vuelta.origen {
+                    Ex.Llamada(Ex.Campo(Ex.Nombre(mapa), "items", _), [], [], _) si es_mapa(c.tipo_de(mapa)) => {
+                        fijo tipo = c.tipo_de(mapa)
+                        fijo suyo = Ex.Indice(Ex.Nombre(mapa), Ex.Nombre(a), falso)
+                        dar {
+                            nombre: nombre_libre(a), previo: "", origen: cod("claves({c.expr(Ex.Nombre(mapa)).t})", lista_de(TEXTO)),
+                            tipos: con_uno(a, TEXTO), cambiar: \e => cambiar_nombre(e, b, suyo), suyo: tipo
+                        }
+                    }
+                    Ex.Llamada(Ex.Nombre("enumerate"), [Ex.Nombre(lista)], [], _) si contains(["lista", "text"], c.tipo_de(lista).n) => {
+                        fijo suyo = Ex.Indice(Ex.Nombre(lista), Ex.Nombre(a), falso)
+                        dar {
+                            nombre: nombre_libre(a), previo: "", origen: cod("0..len({c.expr(Ex.Nombre(lista)).t})", lista_de(ENTERO), 60),
+                            tipos: con_uno(a, Tipo { n: "int", nombre: "positivo" }), cambiar: \e => cambiar_nombre(e, b, suyo)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        fijo origen = self.como_lista(c, vuelta.origen)
+        fijo elemento = origen.tipo.dentro()
+        segun vuelta.destino {
+            Ex.Nombre(nombre) => dar { nombre: nombre_libre(nombre), previo: "", origen: origen, tipos: con_uno(nombre, elemento), cambiar: igual }
+            _ => {}
+        }
+        fijo tipos = {}
+        fijo escritos: [text] = []
+        bucle i, destino en elementos_de(vuelta.destino) {
+            segun destino {
+                Ex.Nombre(nombre) => {
+                    tipos[nombre] = si elemento.n == "tupla" { elemento.dentro(i) } sino si elemento.n == "-" { NADA_AUN } sino { elemento_de(elemento) }
+                    push(escritos, nombre_libre(nombre))
+                }
+                Ex.Tupla(varios) si len(filter(varios, \v => len(nombres_de(v)) != 1)) == 0 => {
+                    c.nota("esta comprensión abre un par dentro de otro: revisa sus nombres")
+                    bucle nombre en nombres[i] { tipos[nombre] = CUALQUIERA }
+                    push(escritos, "_otro")
+                }
+                _ => push(escritos, "_otro")
+            }
+        }
+        dar { nombre: "par", previo: "fijo [{join(escritos, ", ")}] = par", origen: origen, tipos: tipos, cambiar: igual }
+    }
+
+    # Una acción que recibe datos de estos tipos, con el tipo de lo que da en 'd[0]'.
+    accion accion_para(self, c, expr: Ex, tipos: [Tipo]) -> Codigo {
+        segun expr {
+            Ex.Anonima(funcion) => dar c.anonima(funcion, tipos)
+            Ex.Nombre(nombre) si c.clave_de(nombre) == nulo && c.tipo_tapado(nombre) == nulo => {
+                fijo definida = c.accion_llamada(nombre)
+                si definida != nulo {
+                    bucle i, p en definida.funcion.parametros { si i < len(tipos) { c.anotar("{definida.id}:{nombres_de(p.nombre)[0]}", tipos[i]) } }
+                    dar cod(nombre_libre(nombre), Tipo { n: "accion anonima", d: [c.sabido("{definida.id}=")] })
+                }
+                si contains(_DEL_LENGUAJE, nombre) || contains(c.clases, nombre) || contains(c.importados, nombre) {
+                    fijo parametros = map(0..math.max(len(tipos), 1), \i => ["x", "y", "z"][i] ?? "x{i}")
+                    dar c.anonima(Funcion {
+                        nombre: "", parametros: map(parametros, \p => Parametro { nombre: Ex.Nombre(p) }), cuerpo: [],
+                        valor: Ex.Llamada(expr, map(parametros, \p => Ex.Nombre(p)), [], falso)
+                    }, tipos)
+                }
+            }
+            # operator.itemgetter(1) y operator.attrgetter("x")
+            Ex.Llamada(funcion, [Ex.Entero(_) | Ex.Texto(_)], [], _) si contains(["operator.itemgetter"], self.nombre_importado(c, funcion)) => {
+                fijo cual = elementos_de(expr)[0]
+                fijo indice_ = hijas_de(cual)[1]
+                dar c.anonima(Funcion { nombre: "", parametros: [Parametro { nombre: Ex.Nombre("x") }], cuerpo: [], valor: Ex.Indice(Ex.Nombre("x"), indice_, falso) }, tipos)
+            }
+            Ex.Campo(objeto, nombre, _) => {
+                fijo de = c.tipo_de_expr(objeto)
+                fijo es_tipo = contains(["str", "list", "dict", "int"], nombre_de_clase(objeto)) && c.clave_de(nombre_de_clase(objeto)) == nulo
+                si es_tipo {
+                    dar c.anonima(Funcion {
+                        nombre: "", parametros: [Parametro { nombre: Ex.Nombre("x") }], cuerpo: [],
+                        valor: Ex.Llamada(Ex.Campo(Ex.Nombre("x"), nombre, falso), [], [], falso)
+                    }, [si nombre_de_clase(objeto) == "str" { TEXTO } sino { tipos[0] ?? CUALQUIERA }])
+                }
+                si contains(["text", "lista", "mapa", "conjunto"], de.n) || self.camino_de_modulo(c, objeto) != nulo {
+                    dar c.anonima(Funcion {
+                        nombre: "", parametros: [Parametro { nombre: Ex.Nombre("x") }], cuerpo: [],
+                        valor: Ex.Llamada(expr, [Ex.Nombre("x")], [], falso)
+                    }, tipos)
+                }
+            }
+            _ => {}
+        }
+        fijo codigo = c.expr(expr)
+        dar cod(codigo.t, si codigo.tipo.n == "accion anonima" { codigo.tipo } sino { Tipo { n: "accion anonima", d: [CUALQUIERA] } }, codigo.f)
+    }
+
+    # ---------- Llamadas ----------
+    accion llamada(self, c, funcion: Ex, datos: [Ex], con_nombre: [Par], esperado: Tipo) -> Codigo {
+        segun funcion {
+            Ex.Nombre(nombre) => {
+                si nombre == "super" { dar cod("super", Tipo { n: "super" }) }
+                si c.tipo_tapado(nombre) == nulo && c.clave_de(nombre) == nulo {
+                    fijo definida = c.accion_llamada(nombre)
+                    si definida != nulo {
+                        dar cod("{nombre_libre(nombre)}({c.argumentos(definida.funcion, definida.id, datos, con_nombre, falso)})", c.sabido("{definida.id}="))
+                    }
+                    si contains(c.clases, nombre) { dar c.crear(c.clases[nombre], datos, con_nombre) }
+                    si contains(c.importados, nombre) { dar self.de_modulo(c, c.importados[nombre], datos, con_nombre, esperado) }
+                    si contains(_DEL_LENGUAJE, nombre) { dar self.del_lenguaje(c, nombre, datos, con_nombre, esperado) }
+                }
+            }
+            Ex.Campo(objeto, metodo, _) => {
+                fijo camino = self.camino_de_modulo(c, objeto)
+                si camino != nulo { dar self.de_modulo(c, "{camino}.{metodo}", datos, con_nombre, esperado) }
+                dar self.metodo_de(c, objeto, metodo, datos, con_nombre, esperado)
+            }
+            _ => {}
+        }
+        fijo codigo = c.expr(funcion)
+        fijo sueltos = join(map(datos, \d => c.expr(d).t), ", ")
+        si codigo.tipo.n == "ajeno" { dar cod("{con_fuerza(codigo, 100)}({self.argumentos_sueltos(c, datos, con_nombre)})", codigo.tipo) }
+        si codigo.tipo.n == "clase" { dar cod("{con_fuerza(codigo, 100)}.llamar({sueltos})", c.resultado_de(codigo.tipo.nombre, "__call__")) }
+        si codigo.tipo.n == "clase misma" { dar c.crear(c.clases[codigo.tipo.nombre], datos, con_nombre) }
+        dar cod("{con_fuerza(codigo, 100)}({self.argumentos_sueltos(c, datos, con_nombre)})", si codigo.tipo.n == "accion anonima" { codigo.tipo.dentro() } sino { CUALQUIERA })
+    }
+
+    accion argumentos_sueltos(self, c, datos: [Ex], con_nombre: [Par]) -> text {
+        fijo escritos = map(datos, \d => c.expr(d).t)
+        bucle par en con_nombre {
+            push(escritos, si par.clave == nulo { c.raro("un '**' en esta llamada").t } sino { "{nombre_de_par(par)}: {c.expr(par.valor).t}" })
+        }
+        dar join(escritos, ", ")
+    }
+
+    accion que_no_tiene(self, c, clase: any, nombre: text) -> Codigo {
+        fijo afuera = c.hereda_de_afuera(clase.nombre)
+        dar c.raro("'{nombre}'" + si afuera == "" { ", que '{clase.nombre}' no tiene" } sino { ", que viene de '{afuera}', una clase de otro programa" })
+    }
+
+    # Un dato que puede ser el nombre de una acción.
+    accion accion_o_valor(self, c, expr: Ex, esperado: Tipo) -> Codigo => segun expr {
+        Ex.Nombre(nombre) si c.clave_de(nombre) == nulo && c.tipo_tapado(nombre) == nulo && (c.accion_llamada(nombre) != nulo || contains(_DEL_LENGUAJE, nombre)) => self.accion_para(c, expr, [])
+        _ => c.expr(expr, esperado)
+    }
+
+    accion metodo_de(self, c, objeto: Ex, metodo: text, datos: [Ex], con_nombre: [Par], esperado: Tipo) -> Codigo {
+        # "…".format(…) y ", ".join(…)
+        segun objeto {
+            Ex.Texto(formato) si metodo == "format" => dar self.con_llaves(c, formato, datos, con_nombre)
+            Ex.Llamada(Ex.Nombre("super"), _, _, _) => dar c.del_padre(metodo, datos, con_nombre)
+            _ => {}
+        }
+        fijo de = c.expr(objeto)
+        fijo base = con_fuerza(de, 100)
+        # Clase.metodo(objeto) y Clase.metodo_estatico()
+        si de.tipo.n == "clase misma" {
+            fijo clase = c.clases[de.tipo.nombre]
+            fijo suelto = clase.busca_suelto(metodo)
+            si suelto != nulo {
+                fijo es_de_clase = contains(map(suelto.funcion.decoradores, nombre_de_decorador), "classmethod")
+                dar cod("{en_minuscula(suelto.de)}_{metodo}({c.argumentos(suelto.funcion, suelto.id, datos, con_nombre, es_de_clase)})", c.sabido("{suelto.id}="))
+            }
+            fijo suyo = clase.busca(metodo)
+            si suyo != nulo && len(datos) > 0 { dar self.metodo_de(c, datos[0], metodo, cortar(datos, 1), con_nombre, esperado) }
+            dar c.raro("'{clase.nombre}.{metodo}()'")
+        }
+        si de.tipo.n == "clase" {
+            fijo clase = c.clases[de.tipo.nombre]
+            fijo suelto = clase.busca_suelto(metodo)
+            si suelto != nulo {
+                fijo es_de_clase = contains(map(suelto.funcion.decoradores, nombre_de_decorador), "classmethod")
+                dar cod("{en_minuscula(suelto.de)}_{metodo}({c.argumentos(suelto.funcion, suelto.id, datos, con_nombre, es_de_clase)})", c.sabido("{suelto.id}="))
+            }
+            fijo suyo = clase.busca(metodo)
+            si suyo != nulo {
+                fijo dados = c.argumentos(suyo.funcion, suyo.id, datos, con_nombre, verdadero)
+                # Quien hereda puede tener su propia versión, con otro resultado.
+                dato tipo = c.sabido("{suyo.id}=")
+                bucle otra en clases_que_heredan(c.clases, clase.nombre) {
+                    fijo version = c.clases[otra].busca(metodo)
+                    si version.id != suyo.id {
+                        c.argumentos(version.funcion, version.id, datos, con_nombre, verdadero)
+                        tipo = unir_tipos(tipo, c.sabido("{version.id}="))
+                    }
+                }
+                dar cod("{base}.{nombre_de_campo(suyo.escrito)}({dados})", tipo)
+            }
+            si metodo == "_replace" || metodo == "_asdict" { dar c.raro("'{metodo}()'") }
+            # Un campo que guarda una acción.
+            si !contains(clase.todos_los_campos, metodo) && clase.con_atributo(metodo) == "" { dar self.que_no_tiene(c, clase, metodo) }
+        }
+        si contains(["accion", "accion anonima"], de.tipo.n) || contains(["object", "type", "super"], nombre_de_clase(objeto)) { dar c.raro("'{metodo}()' de una función") }
+        si de.tipo.n == "ajeno" { dar cod("{base}.{metodo}({self.argumentos_sueltos(c, datos, con_nombre)})", de.tipo) }
+        si !de.tipo.nulo {
+            fijo propio = segun de.tipo.n {
+                "text" => self.metodo_de_texto(c, de, metodo, datos, con_nombre)
+                "lista" => self.metodo_de_lista(c, objeto, de, metodo, datos, con_nombre)
+                "tupla" | "tuplas" si contains(["count", "index"], metodo) => self.metodo_de_lista(c, objeto, de, metodo, datos, con_nombre)
+                "mapa" => self.metodo_de_mapa(c, objeto, de, metodo, datos, con_nombre)
+                "conjunto" => self.metodo_de_conjunto(c, objeto, de, metodo, datos)
+                "archivo" | "coincidencia" | "fecha" | "duracion" => self.metodo_de_ayuda(c, de, metodo, datos)
+                _ => nulo
+            }
+            si propio != nulo { dar propio }
+        }
+        si de.tipo.n == "-" {
+            bucle uno en datos { c.expr(uno) }
+            dar cod("{base}.{metodo}()", NADA_AUN)
+        }
+        dar self.metodo_de_alguien(c, objeto, de, metodo, datos, con_nombre)
+    }
+
+    # Un método de algo que no se sabe qué es: si solo una cosa lo tiene, es esa.
+    accion metodo_de_alguien(self, c, objeto: Ex, de: Codigo, metodo: text, datos: [Ex], con_nombre: [Par]) -> Codigo {
+        fijo base = con_fuerza(de, 100)
+        fijo con_el = filter(claves(c.clases), \x => c.clases[x].busca(metodo) != nulo)
+        si len(con_el) > 0 {
+            dato tipo = NADA_AUN
+            dato dados = ""
+            bucle nombre en con_el {
+                fijo suyo = c.clases[nombre].busca(metodo)
+                dados = c.argumentos(suyo.funcion, suyo.id, datos, con_nombre, verdadero)
+                tipo = unir_tipos(tipo, c.sabido("{suyo.id}="))
+            }
+            dar cod("{base}.{c.clases[con_el[0]].busca(metodo).escrito |> nombre_de_campo}({dados})", tipo)
+        }
+        fijo primero = \() => c.expr(datos[0]).t
+        fijo segundo = \() => c.expr(datos[1]).t
+        si contains(_SOLO_DE_TEXTO, metodo) {
+            fijo propio = self.metodo_de_texto(c, cod(de.t, TEXTO, de.f), metodo, datos, con_nombre)
+            si propio != nulo { dar propio }
+        }
+        segun metodo {
+            "append" => dar cod("push({de.t}, {primero()})", NULO)
+            "items" => dar c.con_ayuda("py_pares({de.t})", lista_de(tupla_de([CUALQUIERA, CUALQUIERA])))
+            "keys" => dar c.con_ayuda("py_lista({de.t})", lista_de(CUALQUIERA))
+            "values" => dar c.con_ayuda("map(py_pares({de.t}), \\par => par[1])", lista_de(CUALQUIERA))
+            "get" si len(datos) > 0 => dar c.con_ayuda("py_obtener({de.t}, {join(map(datos, \d => c.expr(d).t), ", ")})")
+            "copy" => dar c.con_ayuda("py_copiar({de.t})")
+            "sort" => dar self.ordena_aqui(c, de, con_nombre)
+            "extend" => dar c.con_ayuda("py_extender({de.t}, {primero()})", NULO)
+            "pop" si len(datos) == 0 => dar c.con_ayuda("py_sacar({de.t})")
+            "index" => dar c.con_ayuda("py_indice({de.t}, {primero()})", ENTERO)
+            "count" => dar c.con_ayuda("py_contar({de.t}, {primero()})", ENTERO)
+            "remove" => dar c.con_ayuda("py_quitar_valor({de.t}, {primero()})", NULO)
+            "insert" => dar c.con_ayuda("py_insertar({de.t}, {primero()}, {segundo()})", NULO)
+            "update" si len(datos) == 1 => dar c.con_ayuda("py_actualizar({de.t}, {primero()})", NULO)
+            "clear" => dar c.con_ayuda("py_vaciar({de.t})", NULO)
+            "reverse" => dar c.con_ayuda("py_invertir({de.t})", NULO)
+            _ => {
+                # Un campo que guarda una acción, o algo que solo se sabrá al ejecutar.
+                dar cod("{base}.{nombre_de_campo(metodo)}({self.argumentos_sueltos(c, datos, con_nombre)})")
+            }
+        }
+    }
+
+    accion metodo_de_ayuda(self, c, de: Codigo, metodo: text, datos: [Ex]) -> Codigo? {
+        fijo dados = join(map(datos, \d => c.expr(d).t), ", ")
+        fijo tipo = segun "{de.tipo.n}.{metodo}" {
+            "archivo.read" | "archivo.readline" => TEXTO
+            "archivo.readlines" => lista_de(TEXTO)
+            "archivo.write" => ENTERO
+            "archivo.close" | "archivo.flush" | "archivo.writelines" => NULO
+            "coincidencia.group" => CUALQUIERA
+            "coincidencia.groups" => Tipo { n: "tuplas", d: [CUALQUIERA] }
+            "coincidencia.start" | "coincidencia.end" => ENTERO
+            "coincidencia.span" => tupla_de([ENTERO, ENTERO])
+            "fecha.strftime" | "fecha.isoformat" => TEXTO
+            "fecha.weekday" | "fecha.isoweekday" => ENTERO
+            "fecha.date" => de.tipo
+            "duracion.total_seconds" => DECIMAL
+            _ => nulo
+        }
+        si tipo == nulo { dar c.raro("'.{metodo}()' de {_NOMBRES_DE_AYUDA[de.tipo.n]}") }
+        dar cod("{con_fuerza(de, 100)}.{metodo}({dados})", tipo)
+    }
+
+    # ---------- Métodos de los textos ----------
+    accion metodo_de_texto(self, c, de: Codigo, metodo: text, datos: [Ex], con_nombre: [Par]) -> Codigo? {
+        fijo t = de.t
+        fijo dado = \i => c.expr(datos[i]).t
+        fijo n = len(datos)
+        fijo textos = lista_de(TEXTO)
+        segun metodo {
+            "upper" => dar cod("upper({t})", TEXTO)
+            "lower" | "casefold" => dar cod("lower({t})", TEXTO)
+            "strip" si n == 0 => dar cod("trim({t})", TEXTO)
+            "strip" => dar c.con_ayuda("py_recortar({t}, {dado(0)})", TEXTO)
+            "lstrip" => dar c.con_ayuda("py_recortar({t}, {si n == 0 { "nulo" } sino { dado(0) }}, \"izquierda\")", TEXTO)
+            "rstrip" => dar c.con_ayuda("py_recortar({t}, {si n == 0 { "nulo" } sino { dado(0) }}, \"derecha\")", TEXTO)
+            "split" si n == 0 && len(con_nombre) == 0 => dar c.con_ayuda("py_palabras({t})", textos)
+            "split" si n == 1 && len(con_nombre) == 0 => dar segun c.expr(datos[0]).tipo.n {
+                "text" => cod("split({t}, {dado(0)})", textos)
+                "nulo" => c.con_ayuda("py_palabras({t})", textos)
+                _ => c.con_ayuda("py_dividir({t}, {dado(0)}, len({t}))", textos)
+            }
+            "split" si n == 2 => dar c.con_ayuda("py_dividir({t}, {dado(0)}, {dado(1)})", textos)
+            "split" si len(con_nombre) == 1 => dar c.con_ayuda("py_dividir({t}, {si n == 1 { dado(0) } sino { "nulo" }}, {c.expr(con_nombre[0].valor).t})", textos)
+            "splitlines" si n == 0 => dar c.con_ayuda("py_lineas({t})", textos)
+            "join" => dar self.unir_textos(c, de, datos[0])
+            "replace" si n == 2 => dar cod("replace({t}, {dado(0)}, {dado(1)})", TEXTO)
+            "replace" si n == 3 => dar c.con_ayuda("py_reemplazar({t}, {dado(0)}, {dado(1)}, {dado(2)})", TEXTO)
+            "startswith" | "endswith" si n == 1 => {
+                fijo nativa = si metodo == "startswith" { "starts_with" } sino { "ends_with" }
+                fijo opciones_ = segun datos[0] { Ex.Tupla(varias) => varias, _ => [datos[0]] }
+                dar reducir(cortar(opciones_, 1), cod("{nativa}({t}, {c.expr(opciones_[0]).t})", LOGICO), \a, b => operar(a, "||", cod("{nativa}({t}, {c.expr(b).t})", LOGICO), LOGICO))
+            }
+            "find" si n == 1 => dar cod("posicion({t}, {dado(0)})", ENTERO)
+            "find" si n == 2 => dar c.con_ayuda("py_buscar({t}, {dado(0)}, {dado(1)})", ENTERO)
+            "rfind" si n == 1 => dar c.con_ayuda("py_buscar_ultimo({t}, {dado(0)})", ENTERO)
+            "index" si n == 1 => dar c.con_ayuda("py_indice({t}, {dado(0)})", ENTERO)
+            "count" si n == 1 => dar c.con_ayuda("py_contar({t}, {dado(0)})", ENTERO)
+            "capitalize" => dar c.con_ayuda("py_capitalizar({t})", TEXTO)
+            "title" => dar c.con_ayuda("py_titulo({t})", TEXTO)
+            "swapcase" => dar c.con_ayuda("py_cambiar_mayusculas({t})", TEXTO)
+            "isdigit" | "isnumeric" | "isdecimal" => dar c.con_ayuda("py_es_todo({t}, \"cifras\")", LOGICO)
+            "isalpha" => dar c.con_ayuda("py_es_todo({t}, \"letras\")", LOGICO)
+            "isalnum" => dar c.con_ayuda("py_es_todo({t}, \"letras o cifras\")", LOGICO)
+            "isspace" => dar c.con_ayuda("py_es_todo({t}, \"espacios\")", LOGICO)
+            "isupper" => dar c.con_ayuda("py_es_mayuscula({t})", LOGICO)
+            "islower" => dar c.con_ayuda("py_es_minuscula({t})", LOGICO)
+            "ljust" | "rjust" | "center" => {
+                fijo lado = segun metodo { "ljust" => "izquierda", "rjust" => "derecha", _ => "ambos" }
+                dar c.con_ayuda("py_rellenar({t}, {dado(0)}, \"{lado}\"{si n > 1 { ", " + dado(1) } sino { "" }})", TEXTO)
+            }
+            "zfill" => dar c.con_ayuda("py_con_ceros({t}, {dado(0)})", TEXTO)
+            "partition" => dar c.con_ayuda("py_partir({t}, {dado(0)})", tupla_de([TEXTO, TEXTO, TEXTO]))
+            "removeprefix" => dar cod("si starts_with({t}, {dado(0)}) \{ cortar({t}, len({dado(0)})) \} sino \{ {t} \}", TEXTO, 0)
+            "removesuffix" => dar cod("si ends_with({t}, {dado(0)}) \{ cortar({t}, 0, len({t}) - len({dado(0)})) \} sino \{ {t} \}", TEXTO, 0)
+            _ => dar c.raro("'.{metodo}()' de un texto")
+        }
+    }
+
+    accion unir_textos(self, c, separador: Codigo, lista: Ex) -> Codigo {
+        fijo codigo = self.como_lista(c, lista)
+        # join(split(x, ""), "") es x.
+        dar cod("join({codigo.t}, {separador.t})", TEXTO)
+    }
+
+    # ---------- Métodos de las listas ----------
+    accion metodo_de_lista(self, c, objeto: Ex, de: Codigo, metodo: text, datos: [Ex], con_nombre: [Par]) -> Codigo? {
+        fijo t = de.t
+        fijo elemento = elemento_de(de.tipo)
+        fijo dado = \i => self.accion_o_valor(c, datos[i], elemento)
+        segun metodo {
+            "append" => {
+                fijo valor = dado(0)
+                c.aprender(objeto, lista_de(valor.tipo))
+                dar cod("push({t}, {valor.t})", NULO)
+            }
+            "pop" si len(datos) == 0 => dar cod("pop({t})", elemento)
+            "pop" si _numero_negativo(datos[0]) == 1 => dar cod("pop({t})", elemento)
+            "pop" => dar si puede_ser_negativo(datos[0], dado(0)) { c.con_ayuda("py_sacar({t}, {dado(0).t})", elemento) } sino { cod("quitar({t}, {dado(0).t})", elemento) }
+            "popleft" => dar cod("quitar({t}, 0)", elemento)
+            "appendleft" | "insert" => {
+                fijo valor = dado(len(datos) - 1)
+                c.aprender(objeto, lista_de(valor.tipo))
+                dar c.con_ayuda("py_insertar({t}, {si metodo == "insert" { c.expr(datos[0]).t } sino { "0" }}, {valor.t})", NULO)
+            }
+            "extend" => {
+                fijo otros = self.como_lista(c, datos[0])
+                c.aprender(objeto, lista_de(otros.tipo.dentro()))
+                dar c.con_ayuda("py_extender({t}, {otros.t})", NULO)
+            }
+            "remove" => dar c.con_ayuda("py_quitar_valor({t}, {dado(0).t})", NULO)
+            "index" => dar c.con_ayuda("py_indice({t}, {dado(0).t})", ENTERO)
+            "count" => dar c.con_ayuda("py_contar({t}, {dado(0).t})", ENTERO)
+            "sort" => dar self.ordena_aqui(c, de, con_nombre)
+            "reverse" => dar c.con_ayuda("py_invertir({t})", NULO)
+            "copy" => dar cod("[...{con_fuerza(de, 100)}]", de.tipo)
+            "clear" => dar c.con_ayuda("py_vaciar({t})", NULO)
+            _ => dar c.raro("'.{metodo}()' de una lista")
+        }
+    }
+
+    accion ordena_aqui(self, c, de: Codigo, con_nombre: [Par]) -> Codigo {
+        dar c.con_ayuda("py_ordenar_aqui({de.t}{self.orden_pedido(c, con_nombre, elemento_de(de.tipo))})", NULO)
+    }
+
+    # Los datos 'key' y 'reverse', como los reciben las acciones de ayuda.
+    accion orden_pedido(self, c, con_nombre: [Par], elemento: Tipo) -> text {
+        dato escrito = ""
+        bucle par en con_nombre {
+            segun nombre_de_par(par) {
+                "key" => escrito += ", clave: {self.accion_para(c, par.valor, [elemento]).t}"
+                "reverse" => escrito += ", al_reves: {c.condicion(par.valor).t}"
+                "default" => c.nota("'default' no se convirtió: con una lista vacía hay un error")
+                _ => {}
+            }
+        }
+        dar escrito
+    }
+
+    # ---------- Métodos de los diccionarios y conjuntos ----------
+    accion metodo_de_mapa(self, c, objeto: Ex, de: Codigo, metodo: text, datos: [Ex], con_nombre: [Par]) -> Codigo? {
+        fijo t = de.t
+        fijo base = con_fuerza(de, 100)
+        fijo clave = de.tipo.dentro(0)
+        fijo valor = de.tipo.dentro(1)
+        fijo dado = \i => c.expr(datos[i], valor)
+        fijo propio = es_diccionario(de.tipo)
+        fijo es_simple = es_mapa(de.tipo)
+        segun metodo {
+            "get" => {
+                fijo buscada = c.expr(datos[0])
+                fijo respaldo = si len(datos) > 1 { dado(1) } sino { cod("nulo", NULO) }
+                fijo tipo = unir_tipos(valor, respaldo.tipo)
+                # '??' también usaría el respaldo si el valor guardado es nulo.
+                dar si es_simple && (respaldo.tipo.n == "nulo" || !valor.nulo && valor.n != "?" && valor.n != "nulo") {
+                    cod("{base}[{buscada.t}] ?? {con_fuerza(respaldo, 6)}", tipo, 5)
+                } sino si propio {
+                    cod("{base}.buscar({buscada.t}{si len(datos) > 1 { ", " + respaldo.t } sino { "" }})", tipo)
+                } sino {
+                    c.con_ayuda("py_obtener({t}, {buscada.t}{si len(datos) > 1 { ", " + respaldo.t } sino { "" }})", tipo)
+                }
+            }
+            "keys" => dar si es_simple { cod("claves({t})", lista_de(TEXTO)) } sino si propio { cod("{base}.claves()", lista_de(clave)) } sino { c.con_ayuda("py_lista({t})", lista_de(clave)) }
+            "values" => dar si es_simple { cod("valores({t})", lista_de(valor)) } sino si propio { cod("{base}.valores()", lista_de(valor)) } sino {
+                c.con_ayuda("map(py_pares({t}), \\par => par[1])", lista_de(valor))
+            }
+            "items" => dar si propio { cod("{base}.pares()", lista_de(tupla_de([clave, valor]))) } sino { c.con_ayuda("py_pares({t})", lista_de(tupla_de([clave, valor]))) }
+            "pop" => dar si len(datos) > 1 { c.con_ayuda("py_sacar_clave({t}, {dado(0).t}, {dado(1).t})", unir_tipos(valor, dado(1).tipo)) } sino si propio {
+                cod("{base}.sacar({dado(0).t})", valor)
+            } sino {
+                cod("quitar({t}, {dado(0).t})", valor)
+            }
+            "setdefault" => {
+                fijo nuevo = si len(datos) > 1 { dado(1) } sino { cod("nulo", NULO) }
+                c.aprender(objeto, Tipo { n: "mapa", d: [c.expr(datos[0]).tipo, nuevo.tipo], nombre: de.tipo.nombre })
+                dar c.con_ayuda("py_poner_si_falta({t}, {c.expr(datos[0]).t}, {nuevo.t})", unir_tipos(valor, nuevo.tipo))
+            }
+            "update" => {
+                fijo otro = si len(datos) == 1 { dado(0) } sino { self.mapa(c, con_nombre, NADA_AUN) }
+                si de.tipo.nombre == "Counter" { dar cod("{base}.contar({otro.t})", NULO) }
+                si otro.tipo.n == "mapa" { c.aprender(objeto, Tipo { n: "mapa", d: otro.tipo.d, nombre: de.tipo.nombre }) }
+                dar c.con_ayuda("py_actualizar({t}, {otro.t})", NULO)
+            }
+            "copy" => dar si propio { cod("{base}.copia()", de.tipo) } sino { cod("\{ ...{base} \}", de.tipo) }
+            "clear" => dar c.con_ayuda("py_vaciar({t})", NULO)
+            "most_common" => dar cod("{base}.mas_comunes({si len(datos) > 0 { dado(0).t } sino { "" }})", lista_de(tupla_de([clave, ENTERO])))
+            "popitem" => dar c.raro("'popitem()'")
+            _ => dar c.raro("'.{metodo}()' de un diccionario")
+        }
+    }
+
+    accion metodo_de_conjunto(self, c, objeto: Ex, de: Codigo, metodo: text, datos: [Ex]) -> Codigo? {
+        fijo base = con_fuerza(de, 100)
+        fijo otro = \() => segun c.expr(datos[0]).tipo.n {
+            "conjunto" => c.expr(datos[0])
+            _ => c.conjunto_de(self.como_lista(c, datos[0]))
+        }
+        segun metodo {
+            "add" => {
+                fijo valor = c.expr(datos[0])
+                c.aprender(objeto, Tipo { n: "conjunto", d: [valor.tipo] })
+                dar cod("{base}.agregar({valor.t})", NULO)
+            }
+            "discard" => dar cod("{base}.quitar({c.expr(datos[0]).t})", NULO)
+            "remove" => dar c.con_ayuda("py_quitar_valor({de.t}, {c.expr(datos[0]).t})", NULO)
+            "update" => {
+                fijo lista = self.como_lista(c, datos[0])
+                c.aprender(objeto, Tipo { n: "conjunto", d: [lista.tipo.dentro()] })
+                dar cod("{base}.agregar_todos({lista.t})", NULO)
+            }
+            "union" => dar cod("{base}.union({otro().t})", unir_tipos(de.tipo, otro().tipo))
+            "intersection" => dar cod("{base}.interseccion({otro().t})", de.tipo)
+            "difference" => dar cod("{base}.diferencia({otro().t})", de.tipo)
+            "symmetric_difference" => dar cod("{base}.exclusivos({otro().t})", de.tipo)
+            "issubset" => dar cod("{base}.dentro_de({otro().t})", LOGICO)
+            "issuperset" => dar cod("{con_fuerza(otro(), 100)}.dentro_de({de.t})", LOGICO)
+            "isdisjoint" => dar cod("{base}.interseccion({otro().t}).cuantos() == 0", LOGICO, 40)
+            "copy" => dar cod("{base}.copia()", de.tipo)
+            _ => dar c.raro("'.{metodo}()' de un conjunto")
+        }
+    }
+
+    # ---------- Funciones de Python ----------
+    accion del_lenguaje(self, c, nombre: text, datos: [Ex], con_nombre: [Par], esperado: Tipo) -> Codigo {
+        fijo n = len(datos)
+        fijo dado = \i => c.expr(datos[i])
+        segun nombre {
+            "print" => dar self.muestra(c, datos, con_nombre)
+            "input" => dar cod("input({si n == 0 { "" } sino { self.como_texto(c, dado(0)).t }})", TEXTO)
+            "len" => dar self.largo(c, dado(0))
+            "str" => dar si n == 0 { cod("\"\"", TEXTO) } sino { self.a_texto(c, dado(0)) }
+            "repr" | "ascii" => dar c.con_ayuda("py_repr({dado(0).t}{self.forma_de(c, dado(0).tipo)})", TEXTO)
+            "int" => dar si n == 0 { cod("0", ENTERO) } sino si n == 2 { c.con_ayuda("py_entero({dado(0).t}, {dado(1).t})", ENTERO) } sino { cod("int({dado(0).t})", ENTERO) }
+            "float" => dar si n == 0 { cod("0.0", DECIMAL) } sino { cod("float({self.como_numero(c, dado(0)).t})", DECIMAL) }
+            "bool" => dar si n == 0 { cod("falso", LOGICO) } sino { c.condicion(datos[0]) }
+            "abs" => dar cod("math.abs({self.como_numero(c, dado(0)).t})", self.como_numero(c, dado(0)).tipo)
+            "ord" => dar cod("codigo({dado(0).t})", ENTERO)
+            "chr" => dar cod("caracter({dado(0).t})", TEXTO)
+            "round" => {
+                fijo valor = dado(0)
+                dar si n == 1 && len(con_nombre) == 0 { c.con_ayuda("py_redondear({valor.t})", ENTERO) } sino {
+                    c.con_ayuda("py_redondear({valor.t}, {si n > 1 { dado(1).t } sino { c.expr(con_nombre[0].valor).t }})", si valor.tipo.n == "int" { ENTERO } sino { DECIMAL })
+                }
+            }
+            "divmod" => dar c.con_ayuda("[py_div({dado(0).t}, {dado(1).t}), py_resto({dado(0).t}, {dado(1).t})]", tupla_de([ENTERO, ENTERO]))
+            "pow" si n == 2 => dar self.binaria(c, dado(0), "**", dado(1), datos[1])
+            "list" => dar si n == 0 { c.lista([], esperado) } sino { self.copia_en_lista(c, datos[0]) }
+            "tuple" => {
+                si n == 0 { dar c.tupla([], NADA_AUN) }
+                c.hay_tuplas = verdadero
+                fijo lista = self.como_lista(c, datos[0])
+                dar cod(lista.t, Tipo { n: "tuplas", d: lista.tipo.d }, lista.f)
+            }
+            "set" | "frozenset" => dar c.conjunto_de(si n == 0 { cod("[]", lista_de(NADA_AUN)) } sino { self.como_lista(c, datos[0]) })
+            "dict" => dar self.dict(c, datos, con_nombre, esperado)
+            "sum" => dar self.suma_de(c, datos)
+            "min" | "max" => dar self.extremo(c, nombre, datos, con_nombre)
+            "sorted" => {
+                fijo lista = self.como_lista(c, datos[0])
+                fijo elemento = lista.tipo.dentro()
+                fijo pedido = self.orden_pedido(c, con_nombre, elemento)
+                dar si pedido == "" && es_numero(elemento) {
+                    cod("ordenar({lista.t})", lista_de(elemento))
+                } sino si pedido == ", al_reves: verdadero" && elemento.es(["int"]) {
+                    cod("reverse(ordenar({lista.t}))", lista_de(elemento))
+                } sino {
+                    c.con_ayuda("py_ordenar({lista.t}{pedido})", lista_de(elemento))
+                }
+            }
+            "reversed" => dar cod("reverse({self.como_lista(c, datos[0]).t})", self.como_lista(c, datos[0]).tipo)
+            "enumerate" => {
+                fijo lista = self.como_lista(c, datos[0])
+                fijo desde = si n > 1 { ", " + dado(1).t } sino si len(con_nombre) > 0 { ", " + c.expr(con_nombre[0].valor).t } sino { "" }
+                dar c.con_ayuda("py_enumerar({lista.t}{desde})", lista_de(tupla_de([ENTERO, lista.tipo.dentro()])))
+            }
+            "zip" => {
+                fijo listas = map(datos, \d => self.como_lista(c, d))
+                dar c.con_ayuda("py_juntar([{join(map(listas, \l => l.t), ", ")}])", lista_de(tupla_de(map(listas, \l => l.tipo.dentro()))))
+            }
+            "any" | "all" => dar self.alguno_o_todos(c, nombre, datos[0])
+            "map" => dar self.mapea(c, datos)
+            "filter" => dar self.filtra(c, datos)
+            "range" => {
+                fijo rango_ = c.rango_de(datos)
+                dar si contains(rango_.t, " paso ") { cod("({rango_.t})", rango_.tipo) } sino { rango_ }
+            }
+            "open" => {
+                fijo modo = si n > 1 { dado(1).t } sino { join(map(filter(con_nombre, \p => nombre_de_par(p) == "mode"), \p => c.expr(p.valor).t), "") }
+                dar c.con_ayuda("py_abrir({dado(0).t}{si modo == "" || modo == "\"r\"" { "" } sino { ", " + modo }})", Tipo { n: "archivo" })
+            }
+            "isinstance" => dar self.es_de_tipo(c, dado(0), datos[1])
+            "type" si n == 1 => dar segun dado(0).tipo.n {
+                "tupla" | "tuplas" => cod("\"tuple\"", Tipo { n: "nombre de tipo" })
+                "error" => c.con_ayuda("py_clase_de_error({dado(0).t})", Tipo { n: "nombre de tipo" })
+                _ => c.con_ayuda("py_tipo({dado(0).t})", Tipo { n: "nombre de tipo" })
+            }
+            "hex" | "bin" | "oct" => dar c.con_ayuda("py_en_base({dado(0).t}, {segun nombre { "hex" => 16, "bin" => 2, _ => 8 }})", TEXTO)
+            "format" => dar si n == 1 { self.como_texto(c, dado(0)) } sino { c.con_ayuda("py_formato({dado(0).t}, {dado(1).t})", TEXTO) }
+            "callable" => dar cod("type_of({dado(0).t}) == \"act\"", LOGICO, 40)
+            "exit" | "quit" => dar cod("os.exit({si n == 0 { "" } sino { dado(0).t }})", NULO)
+            "iter" => dar self.como_lista(c, datos[0])
+            "hasattr" => dar cod("intentar(\\() => {con_fuerza(dado(0), 100)}.{segun datos[1] { Ex.Texto(campo) => campo, _ => "?" }}).ok", LOGICO)
+            _ => dar c.raro("'{nombre}()'")
+        }
+    }
+
+    accion mapea(self, c, datos: [Ex]) -> Codigo {
+        si len(datos) != 2 { dar c.raro("'map()' con varias listas") }
+        fijo lista = self.como_lista(c, datos[1])
+        fijo accion_ = self.accion_para(c, datos[0], [lista.tipo.dentro()])
+        dar cod("map({lista.t}, {accion_.t})", lista_de(accion_.tipo.dentro()))
+    }
+
+    accion filtra(self, c, datos: [Ex]) -> Codigo {
+        fijo lista = self.como_lista(c, datos[1])
+        fijo elemento = lista.tipo.dentro()
+        segun datos[0] {
+            Ex.Nada => dar cod("filter({lista.t}, \\x => {self.cierto(c, cod("x", elemento)).t})", lista.tipo)
+            Ex.Anonima(funcion) => {
+                fijo nombre = nombres_de(funcion.parametros[0].nombre)[0]
+                push(c.ambito().tapados, con_uno(nombre, elemento))
+                fijo condicion = c.condicion(funcion.valor ?? Ex.Nada).t
+                pop(c.ambito().tapados)
+                dar cod("filter({lista.t}, \\{nombre_libre(nombre)} => {condicion})", lista.tipo)
+            }
+            _ => {
+                fijo accion_ = self.accion_para(c, datos[0], [elemento])
+                si accion_.tipo.dentro().es(["bool"]) { dar cod("filter({lista.t}, {accion_.t})", lista.tipo) }
+                fijo valor = cod("{con_fuerza(accion_, 100)}(x)", accion_.tipo.dentro())
+                dar cod("filter({lista.t}, \\x => {self.cierto(c, valor).t})", lista.tipo)
+            }
+        }
+    }
+
+    accion a_texto(self, c, valor: Codigo) -> Codigo {
+        si valor.tipo.es(["int"]) { dar cod("text({valor.t})", TEXTO) }
+        fijo escrito = self.como_texto(c, valor)
+        si escrito.t == valor.t && !valor.tipo.es(["text"]) { dar cod("text({valor.t})", TEXTO) }
+        dar escrito
+    }
+
+    accion largo(self, c, valor: Codigo) -> Codigo => segun valor.tipo.n {
+        "conjunto" => cod("{con_fuerza(valor, 100)}.cuantos()", ENTERO)
+        "mapa" si es_diccionario(valor.tipo) => cod("{con_fuerza(valor, 100)}.cuantos()", ENTERO)
+        "clase" si c.clases[valor.tipo.nombre].tiene("__len__") => cod("{con_fuerza(valor, 100)}.largo()", ENTERO)
+        "text" | "lista" | "tupla" | "tuplas" | "-" => cod("len({valor.t})", Tipo { n: "int", nombre: "positivo" })
+        "mapa" si es_mapa(valor.tipo) => cod("len({valor.t})", Tipo { n: "int", nombre: "positivo" })
+        "ajeno" => cod("len({valor.t})", ENTERO)
+        _ => c.con_ayuda("py_largo({valor.t})", ENTERO)
+    }
+
+    accion copia_en_lista(self, c, dado: Ex) -> Codigo {
+        fijo lista = self.como_lista(c, dado)
+        fijo original = c.expr(dado)
+        # Solo una lista que alguien más puede tener necesita copiarse.
+        si original.t == lista.t && regex.is_match("^[\\w.]+$", lista.t) { dar cod("[...{lista.t}]", lista.tipo) }
+        dar lista
+    }
+
+    accion dict(self, c, datos: [Ex], con_nombre: [Par], esperado: Tipo) -> Codigo {
+        si len(datos) == 0 { dar self.mapa(c, con_nombre, esperado) }
+        fijo dado = c.expr(datos[0])
+        si dado.tipo.n == "mapa" && len(con_nombre) == 0 {
+            dar si es_diccionario(dado.tipo) { c.con_ayuda("py_diccionario({dado.t})", Tipo { n: "mapa", d: dado.tipo.d }) } sino { cod("\{ ...{con_fuerza(dado, 100)} \}", dado.tipo) }
+        }
+        fijo lista = self.como_lista(c, datos[0])
+        fijo par = lista.tipo.dentro()
+        fijo tipo = mapa_de(par.dentro(0), par.dentro(1))
+        fijo final = si esperado.n == "mapa" { unir_tipos(tipo, Tipo { n: "mapa", d: esperado.d }) } sino { tipo }
+        si len(con_nombre) > 0 { dar c.raro("este 'dict()'") }
+        dar c.con_ayuda("{si es_mapa(final) { "py_mapa" } sino { "py_diccionario" }}({lista.t})", tipo)
+    }
+
+    accion suma_de(self, c, datos: [Ex]) -> Codigo {
+        fijo lista = self.como_lista(c, datos[0])
+        fijo elemento = lista.tipo.dentro()
+        si elemento.es(["bool"]) { dar cod("len(filter({lista.t}, \\x => x))", ENTERO) }
+        si len(datos) == 1 && es_numero(elemento) { dar cod("sum({lista.t})", unir_tipos(ENTERO, elemento) |> _suma_con_cero(elemento)) }
+        dar c.con_ayuda("py_sumar({lista.t}{si len(datos) > 1 { ", " + c.expr(datos[1]).t } sino { "" }})", si elemento.n == "-" { ENTERO } sino si es_numero(elemento) { elemento } sino { CUALQUIERA })
+    }
+
+    accion extremo(self, c, nombre: text, datos: [Ex], con_nombre: [Par]) -> Codigo {
+        fijo suya = si nombre == "min" { "py_minimo" } sino { "py_maximo" }
+        fijo sin_defecto = filter(con_nombre, \p => nombre_de_par(p) != "default")
+        si len(datos) > 1 {
+            fijo codigos = map(datos, \d => c.expr(d))
+            fijo tipo = reducir(codigos, NADA_AUN, \t, c => unir_tipos(t, c.tipo))
+            si len(datos) == 2 && tipo.n == "int" && len(con_nombre) == 0 { dar cod("int(math.{nombre}({codigos[0].t}, {codigos[1].t}))", ENTERO) }
+            dar c.con_ayuda("{suya}([{join(map(codigos, \x => x.t), ", ")}]{self.orden_pedido(c, con_nombre, tipo)})", tipo)
+        }
+        fijo lista = self.como_lista(c, datos[0])
+        fijo elemento = lista.tipo.dentro()
+        fijo codigo = "{suya}({lista.t}{self.orden_pedido(c, sin_defecto, elemento)})"
+        si len(sin_defecto) < len(con_nombre) {
+            fijo defecto = c.expr(filter(con_nombre, \p => nombre_de_par(p) == "default")[0].valor)
+            dar c.con_ayuda("(\\todos => si len(todos) == 0 \{ {defecto.t} \} sino \{ {suya}(todos{self.orden_pedido(c, sin_defecto, elemento)}) \})({lista.t})", unir_tipos(elemento, defecto.tipo))
+        }
+        dar c.con_ayuda(codigo, elemento)
+    }
+
+    accion alguno_o_todos(self, c, nombre: text, dado: Ex) -> Codigo {
+        segun dado {
+            # any(x > 3 for x in lista)
+            Ex.Comprension(_, _, valor, [vuelta]) si len(vuelta.condiciones) == 0 => {
+                fijo simple_ = self.vuelta_simple(c, vuelta)
+                push(c.ambito().tapados, simple_.tipos)
+                fijo cambiar = simple_.cambiar
+                fijo condicion = c.condicion(cambiar(valor))
+                pop(c.ambito().tapados)
+                fijo filtro = si nombre == "any" { condicion } sino { negar(condicion) }
+                fijo signo = si nombre == "any" { ">" } sino { "==" }
+                dar cod("len(filter({simple_.origen.t}, {anonima_escrita(simple_, filtro)})) {signo} 0", LOGICO, si nombre == "any" { 50 } sino { 40 })
+            }
+            _ => dar c.con_ayuda("{si nombre == "any" { "py_alguno" } sino { "py_todos" }}({self.como_lista(c, dado).t})", LOGICO)
+        }
+    }
+
+    accion es_de_tipo(self, c, valor: Codigo, tipos: Ex) -> Codigo {
+        fijo nombres: [text] = []
+        bucle tipo en elementos_de(tipos) {
+            fijo nombre = nombre_de_clase(tipo)
+            si contains(["list", "tuple"], nombre) && !contains(["lista", "tupla", "tuplas"], valor.tipo.n) && c.hay_tuplas {
+                c.nota("en Umbrix una lista y una tupla son lo mismo: aquí no se distinguen")
+            }
+            fijo es_otra = nombre == "list" && contains(["tupla", "tuplas"], valor.tipo.n) || nombre == "tuple" && valor.tipo.n == "lista"
+            fijo suyos = segun nombre {
+                "int" => ["int", "bool"]
+                "float" | "bool" => [nombre]
+                "str" => ["text"]
+                "dict" => ["map", "PyDiccionario"]
+                "set" => ["Conjunto"]
+                "list" | "tuple" => si es_otra { [] } sino { ["list"] }
+                _ si contains(c.clases, nombre) => [nombre, ...clases_que_heredan(c.clases, nombre)]
+                _ => nulo
+            }
+            si suyos == nulo { dar c.raro("comparar con el tipo '{nombre}'") }
+            bucle suyo en suyos { si !contains(nombres, suyo) { push(nombres, suyo) } }
+        }
+        si len(nombres) == 0 { dar cod("falso", LOGICO) }
+        si len(nombres) == 1 { dar cod("type_of({valor.t}) == \"{nombres[0]}\"", LOGICO, 40) }
+        dar cod("contains([{join(map(nombres, \x => "\"{x}\""), ", ")}], type_of({valor.t}))", LOGICO)
+    }
+
+    # print(a, b, sep="-", end="")
+    accion muestra(self, c, datos: [Ex], con_nombre: [Par]) -> Codigo {
+        fijo opcion = \cual => segun filter(con_nombre, \p => nombre_de_par(p) == cual) {
+            [par] => par.valor
+            _ => nulo
+        }
+        si opcion("file") != nulo { c.nota("esto iba a la salida de errores (o a un archivo) y aquí va a la pantalla") }
+        fijo separador = segun opcion("sep") {
+            nulo => " "
+            Ex.Texto(texto) => texto
+            _ => nulo
+        }
+        fijo final = segun opcion("end") {
+            nulo => "\n"
+            Ex.Texto(texto) => texto
+            _ => nulo
+        }
+        si separador == nulo || final == nulo || len(filter(datos, es_resto)) > 0 {
+            fijo lista = c.lista(datos, NADA_AUN)
+            fijo union = si opcion("sep") == nulo { "\" \"" } sino { c.expr(opcion("sep") ?? Ex.Nada).t }
+            fijo todo = c.con_ayuda("join(map({lista.t}, \\x => py_texto(x)), {union})", TEXTO)
+            si final == "\n" { dar cod("decir {todo.t}", NULO) }
+            fijo cola = si opcion("end") == nulo { "\"\"" } sino { c.expr(opcion("end") ?? Ex.Nada).t }
+            dar cod("print({todo.t} + {cola})", NULO)
+        }
+        fijo piezas: [any] = []
+        bucle i, dato_ en datos {
+            si i > 0 && separador != "" { push(piezas, separador) }
+            segun dato_ {
+                Ex.Texto(texto) => push(piezas, texto)
+                Ex.Plantilla(partes) => { bucle pieza en c.piezas_de(partes) { push(piezas, pieza) } }
+                _ => {
+                    fijo partes = segun dato_ { Ex.Binaria(_, "+", _) => self.texto_por_partes(c, dato_), _ => nulo }
+                    si partes != nulo { bucle pieza en partes { push(piezas, pieza) } } sino { push(piezas, self.como_texto(c, c.expr(dato_))) }
+                }
+            }
+        }
+        si final != "\n" { dar cod("print({plantilla([...piezas, final]).t})", NULO) }
+        si len(piezas) == 0 { dar cod("decir \"\"", NULO) }
+        # Un número o un texto solo no necesita comillas.
+        si len(piezas) == 1 && type_of(piezas[0]) != "text" && piezas[0].f > 0 { dar cod("decir {piezas[0].t}", NULO) }
+        dar cod("decir {plantilla(piezas).t}", NULO)
+    }
+
+    # ---------- Módulos de Python ----------
+    # "math" si es el nombre de un módulo importado, u "os.path".
+    accion camino_de_modulo(self, c, objeto: Ex) -> text? {
+        segun objeto {
+            Ex.Nombre(nombre) si contains(c.importados, nombre) && c.clave_de(nombre) == nulo => {
+                fijo camino = c.importados[nombre]
+                dar si contains(_MODULOS, camino) || !contains(camino, ".") || nombre != split(camino, ".")[len(split(camino, ".")) - 1] { camino } sino { camino }
+            }
+            Ex.Campo(base, nombre, _) => {
+                fijo camino = self.camino_de_modulo(c, base)
+                dar si camino != nulo && contains(_MODULOS, "{camino}.{nombre}") { "{camino}.{nombre}" } sino { nulo }
+            }
+            _ => dar nulo
+        }
+    }
+
+    accion nombre_importado(self, c, funcion: Ex) -> text => segun funcion {
+        Ex.Nombre(nombre) => c.importados[nombre] ?? ""
+        Ex.Campo(objeto, nombre, _) => "{self.camino_de_modulo(c, objeto) ?? ""}.{nombre}"
+        _ => ""
+    }
+
+    # Algo de un módulo que no es una llamada: 'math.pi', o una función como valor.
+    accion importado(self, c, camino: text, nombre: text) -> Codigo {
+        fijo constante = _CONSTANTES[camino] ?? nulo
+        si constante != nulo { dar cod(constante[0], constante[1]) }
+        segun camino {
+            "sys.argv" => dar cod("[\"programa\", ...os.args()]", lista_de(TEXTO))
+            "os.environ" => dar cod("os.environ", Tipo { n: "entorno" })
+            _ => {}
+        }
+        si contains(_MODULOS, camino) || !contains(camino, ".") && !contains(_CONOCIDAS, camino) { dar self.biblioteca(c, camino, nombre) }
+        si contains(_CONOCIDAS, camino) {
+            dar c.anonima(Funcion {
+                nombre: "", parametros: [Parametro { nombre: Ex.Nombre("x") }], cuerpo: [], valor: Ex.Llamada(Ex.Nombre(nombre), [Ex.Nombre("x")], [], falso)
+            }, [])
+        }
+        dar self.biblioteca(c, camino, nombre)
+    }
+
+    # Lo que Umbrix no tiene se usa desde el Python instalado.
+    accion biblioteca(self, c, camino: text, nombre: text) -> Codigo {
+        fijo partes = split(camino, ".")
+        # 'from modulo import cosa': la cosa es un campo del módulo.
+        fijo modulo = si len(partes) > 1 { join(cortar(partes, 0, -1), ".") } sino { camino }
+        fijo de_biblioteca = _BIBLIOTECAS[modulo] ?? modulo
+        fijo local = nombre_libre(replace(si contains(c.importados, partes[0]) && c.importados[partes[0]] == partes[0] { partes[0] } sino { partes[len(partes) - 2] ?? partes[0] }, "-", "_")) + "_py"
+        c.bibliotecas[local] = de_biblioteca
+        c.nota("'{camino}' no tiene un equivalente en Umbrix: se usa la biblioteca de Python, que debe estar instalada")
+        dar cod(si len(partes) > 1 { "{local}.{partes[len(partes) - 1]}" } sino { local }, Tipo { n: "ajeno" })
+    }
+
+    accion de_modulo(self, c, camino: text, datos: [Ex], con_nombre: [Par], esperado: Tipo) -> Codigo {
+        fijo n = len(datos)
+        fijo dado = \i => c.expr(datos[i])
+        fijo t = \i => c.expr(datos[i]).t
+        fijo todos = \() => join(map(datos, \d => c.expr(d).t), ", ")
+        fijo opcion = \cual => segun filter(con_nombre, \p => nombre_de_par(p) == cual) { [par] => par.valor, _ => nulo }
+        fijo numero = \i => self.como_numero(c, dado(i)).t
+        segun camino {
+            "math.sqrt" | "math.sin" | "math.cos" | "math.tan" | "math.log10" | "math.exp" => dar cod("math.{cortar(camino, 5)}({t(0)})", DECIMAL)
+            "math.floor" | "math.ceil" | "math.trunc" => dar cod("math.{cortar(camino, 5)}({t(0)})", ENTERO)
+            "math.log" => dar cod("math.log({todos()})", DECIMAL)
+            "math.log2" => dar cod("math.log({t(0)}, 2)", DECIMAL)
+            "math.pow" => dar cod("math.pow({todos()})", DECIMAL)
+            "math.fabs" => dar cod("float(math.abs({t(0)}))", DECIMAL)
+            "math.hypot" si n == 2 => dar c.con_ayuda("math.sqrt(py_potencia(float({t(0)}), 2) + py_potencia(float({t(1)}), 2))", DECIMAL)
+            "math.radians" => dar cod("{con_fuerza(dado(0), 80)} * math.pi / 180.0", DECIMAL, 80)
+            "math.degrees" => dar cod("{con_fuerza(dado(0), 80)} * 180.0 / math.pi", DECIMAL, 80)
+            "math.factorial" => dar c.con_ayuda("py_factorial({t(0)})", ENTERO)
+            "math.gcd" si n == 2 => dar c.con_ayuda("py_mcd({todos()})", ENTERO)
+            "math.isclose" si n == 2 && len(con_nombre) == 0 => dar cod("math.abs({t(0)} - {t(1)}) <= 1e-9 * math.max(math.abs({t(0)}), math.abs({t(1)}))", LOGICO, 50)
+            "math.isnan" => dar cod("{con_fuerza(dado(0), 50)} != {con_fuerza(dado(0), 50)}", LOGICO, 40)
+            "random.randint" => dar cod("math.random_int({todos()})", ENTERO)
+            "random.random" => dar cod("math.random()", DECIMAL)
+            "random.uniform" => dar cod("{con_fuerza(dado(0), 70)} + math.random() * ({t(1)} - {con_fuerza(dado(0), 71)})", DECIMAL, 70)
+            "random.randrange" si n == 1 => dar cod("math.random_int(0, {con_fuerza(dado(0), 70)} - 1)", ENTERO)
+            "random.randrange" si n == 2 => dar cod("math.random_int({t(0)}, {con_fuerza(dado(1), 70)} - 1)", ENTERO)
+            "random.choice" => {
+                fijo lista = self.como_lista(c, datos[0])
+                dar c.con_ayuda("py_muestra({lista.t}, 1)[0]", lista.tipo.dentro())
+            }
+            "random.shuffle" => dar c.con_ayuda("py_mezclar({t(0)})", NULO)
+            "random.sample" => dar c.con_ayuda("py_muestra({todos()})", self.como_lista(c, datos[0]).tipo)
+            "random.seed" => {
+                c.nota("los números al azar no serán los mismos que en Python con esa semilla")
+                dar cod("nulo", Tipo { n: "vacio" })
+            }
+            "time.time" => dar cod("float(time.now()) / 1000.0", DECIMAL, 80)
+            "time.perf_counter" | "time.monotonic" => dar cod("float(time.now()) / 1000.0", DECIMAL, 80)
+            "time.sleep" => dar cod("time.sleep({operar(dado(0), "*", cod("1000", ENTERO), NUMERO).t})", NULO)
+            "asyncio.sleep" => dar cod("time.sleep({operar(dado(0), "*", cod("1000", ENTERO), NUMERO).t})", NULO)
+            "asyncio.run" => dar dado(0)
+            "asyncio.gather" => {
+                c.nota("en Python estas tareas avanzan a la vez; aquí se hacen una después de otra")
+                dar c.lista(datos, NADA_AUN)
+            }
+            "json.dumps" => {
+                fijo ascii = opcion("ensure_ascii")
+                fijo partes = [
+                    ["sangria", opcion("indent")], ["solo_ascii", ascii], ["ordenadas", opcion("sort_keys")]
+                ] |> filter(\p => p[1] != nulo) |> map(\p => ", {p[0]}: {c.expr(p[1]).t}")
+                dar c.con_ayuda("py_json({t(0)}{join(partes, "")})", TEXTO)
+            }
+            "json.loads" => dar cod("json.parse({t(0)})", CUALQUIERA)
+            "json.load" => dar cod("json.parse({con_fuerza(dado(0), 100)}.read())", CUALQUIERA)
+            "json.dump" => {
+                fijo partes = [["sangria", opcion("indent")], ["solo_ascii", opcion("ensure_ascii")], ["ordenadas", opcion("sort_keys")]]
+                    |> filter(\p => p[1] != nulo) |> map(\p => ", {p[0]}: {c.expr(p[1]).t}")
+                dar c.con_ayuda("{con_fuerza(dado(1), 100)}.write(py_json({t(0)}{join(partes, "")}))", NULO)
+            }
+            "copy.copy" => dar c.con_ayuda("py_copiar({t(0)})", dado(0).tipo)
+            "copy.deepcopy" => dar c.con_ayuda("py_copia_completa({t(0)})", dado(0).tipo)
+            "collections.Counter" => {
+                fijo lista = si n == 0 { nulo } sino { self.como_lista(c, datos[0]) }
+                dar c.con_ayuda("py_contador({si lista == nulo { "" } sino { lista.t }})", Tipo {
+                    n: "mapa", nombre: "Counter", d: [si lista == nulo { NADA_AUN } sino { lista.tipo.dentro() }, ENTERO]
+                })
+            }
+            "collections.defaultdict" => {
+                fijo crear = si n == 0 { cod("nulo", Tipo { n: "accion anonima", d: [NADA_AUN] }) } sino { self.creador_de(c, datos[0]) }
+                dar c.con_ayuda("py_con_defecto({crear.t})", Tipo { n: "mapa", nombre: "defaultdict", d: [NADA_AUN, crear.tipo.dentro()] })
+            }
+            "collections.OrderedDict" => dar self.dict(c, datos, con_nombre, esperado)
+            "collections.deque" => {
+                si len(con_nombre) > 0 { c.nota("esta cola tenía un largo máximo (maxlen), que aquí no se respeta") }
+                dar si n == 0 { c.lista([], esperado) } sino { self.copia_en_lista(c, datos[0]) }
+            }
+            "functools.reduce" => {
+                fijo lista = self.como_lista(c, datos[1])
+                fijo inicio = si n == 3 { dado(2) } sino { cod("{con_fuerza(lista, 100)}[0]", lista.tipo.dentro()) }
+                fijo resto = si n == 3 { lista.t } sino { "cortar({lista.t}, 1)" }
+                fijo accion_ = self.accion_para(c, datos[0], [unir_tipos(inicio.tipo, lista.tipo.dentro()), lista.tipo.dentro()])
+                dar cod("reducir({resto}, {inicio.t}, {accion_.t})", unir_tipos(inicio.tipo, accion_.tipo.dentro()))
+            }
+            "itertools.chain" => {
+                fijo listas = map(datos, \d => self.como_lista(c, d))
+                dar cod("[{join(map(listas, \l => "...{con_fuerza(l, 100)}"), ", ")}]", reducir(listas, lista_de(NADA_AUN), \tipo, l => unir_tipos(tipo, l.tipo)))
+            }
+            "itertools.product" si len(con_nombre) == 0 => {
+                fijo listas = map(datos, \d => self.como_lista(c, d))
+                dar c.con_ayuda("py_combinar([{join(map(listas, \l => l.t), ", ")}])", lista_de(tupla_de(map(listas, \l => l.tipo.dentro()))))
+            }
+            "itertools.permutations" si n == 1 => dar c.con_ayuda("py_permutaciones({self.como_lista(c, datos[0]).t})", lista_de(Tipo { n: "tuplas", d: [self.como_lista(c, datos[0]).tipo.dentro()] }))
+            "itertools.combinations" => dar c.con_ayuda("py_combinaciones({self.como_lista(c, datos[0]).t}, {t(1)})", lista_de(Tipo { n: "tuplas", d: [self.como_lista(c, datos[0]).tipo.dentro()] }))
+            "itertools.accumulate" => dar c.con_ayuda("py_acumular({self.como_lista(c, datos[0]).t}{si n > 1 { ", " + self.accion_para(c, datos[1], []).t } sino { "" }})", self.como_lista(c, datos[0]).tipo)
+            "os.getcwd" => dar cod("os.cwd()", TEXTO)
+            "os.listdir" => dar cod("map(fs.list({si n == 0 { "\".\"" } sino { t(0) }}), \\x => x.name)", lista_de(TEXTO))
+            "os.getenv" | "os.environ.get" => dar cod("os.env({t(0)}) ?? {si n > 1 { t(1) } sino { "nulo" }}", si n > 1 { dado(1).tipo } sino { Tipo { n: "text", nulo: verdadero } }, 5)
+            "os.path.exists" => dar cod("fs.exists({t(0)})", LOGICO)
+            "os.path.join" => dar reducir(cortar(datos, 1), dado(0), \a, b => cod("path.join({a.t}, {c.expr(b).t})", TEXTO))
+            "os.path.basename" => dar cod("path.name({t(0)})", TEXTO)
+            "os.path.dirname" => dar cod("path.parent({t(0)})", TEXTO)
+            "os.path.isfile" => dar cod("fs.stat({t(0)}).is_file", LOGICO)
+            "os.path.isdir" => dar cod("fs.stat({t(0)}).is_dir", LOGICO)
+            "os.path.getsize" => dar cod("fs.stat({t(0)}).size", ENTERO)
+            "os.remove" | "os.unlink" => dar cod("fs.remove({t(0)})", NULO)
+            "os.rename" => dar cod("fs.rename({todos()})", NULO)
+            "os.mkdir" | "os.makedirs" => dar cod("fs.mkdir({t(0)})", NULO)
+            "sys.exit" => dar cod("os.exit({si n == 0 { "" } sino { t(0) }})", NULO)
+            "re.sub" si n == 3 => dar c.con_ayuda("py_re_cambiar({self.patron_de(c, datos[0])}, {self.accion_para(c, datos[1], [Tipo { n: "coincidencia" }]).t}, {t(2)})", TEXTO)
+            "re.findall" => dar c.con_ayuda("py_re_textos({self.patron_de(c, datos[0])}, {t(1)})", lista_de(_grupos_de(datos[0])))
+            "re.finditer" => dar c.con_ayuda("py_re_todas({self.patron_de(c, datos[0])}, {t(1)})", lista_de(Tipo { n: "coincidencia" }))
+            "re.split" si n == 2 => dar cod("regex.split({self.patron_de(c, datos[0])}, {t(1)})", lista_de(TEXTO))
+            "re.match" | "re.search" | "re.fullmatch" => {
+                fijo suya = segun camino { "re.match" => "py_re_empieza", "re.search" => "py_re_buscar", _ => "py_re_completo" }
+                si n > 2 || len(con_nombre) > 0 { c.nota("las opciones de la expresión regular (re.I y otras) no se convirtieron: escríbelas en el patrón, como (?i)") }
+                dar c.con_ayuda("{suya}({self.patron_de(c, datos[0])}, {t(1)})", Tipo { n: "coincidencia", nulo: verdadero })
+            }
+            "datetime.date" | "datetime.date.date" => dar c.con_ayuda("py_fecha({self.argumentos_sueltos(c, datos, con_nombre)})", Tipo { n: "fecha" })
+            "datetime.datetime" | "datetime.datetime.datetime" => dar c.con_ayuda("py_fecha_hora({todos()})", Tipo { n: "fecha" })
+            "datetime.datetime.now" | "datetime.datetime.today" si n == 0 => dar c.con_ayuda("py_ahora()", Tipo { n: "fecha" })
+            "datetime.date.today" => dar c.con_ayuda("py_ahora().date()", Tipo { n: "fecha" })
+            "datetime.datetime.strptime" => dar c.con_ayuda("py_leer_fecha({todos()})", Tipo { n: "fecha" })
+            "datetime.timedelta" => {
+                fijo nombres = { days: "dias", hours: "horas", minutes: "minutos", seconds: "segundos", weeks: "semanas" }
+                fijo partes = map(con_nombre, \p => "{nombres[nombre_de_par(p)] ?? c.raro("esta duración").t}: {c.expr(p.valor).t}")
+                dar c.con_ayuda("py_duracion({join([...map(datos, \d => c.expr(d).t), ...partes], ", ")})", Tipo { n: "duracion" })
+            }
+            "statistics.mean" => dar c.con_ayuda("py_media({self.como_lista(c, datos[0]).t})", NUMERO)
+            "string.capwords" => dar c.raro("'capwords()'")
+            _ => {
+                fijo partes = split(camino, ".")
+                fijo codigo = self.biblioteca(c, camino, partes[len(partes) - 1])
+                dar cod("{codigo.t}({self.argumentos_sueltos(c, datos, con_nombre)})", codigo.tipo)
+            }
+        }
+    }
+
+    # 'defaultdict(list)', 'defaultdict(lambda: 0)'
+    accion creador_de(self, c, expr: Ex) -> Codigo {
+        segun expr {
+            Ex.Nombre(nombre) si contains(["list", "int", "float", "str", "dict", "set", "bool"], nombre) && c.clave_de(nombre) == nulo => {
+                fijo vacio = self.del_lenguaje(c, nombre, [], [], NADA_AUN)
+                dar cod("\\() => {vacio.t}", Tipo { n: "accion anonima", d: [vacio.tipo] }, 0)
+            }
+            _ => dar self.accion_para(c, expr, [])
+        }
+    }
+
+    accion patron_de(self, c, expr: Ex) -> text => c.expr(expr).t
+}
+
+# ---------- Preguntas sobre el árbol ----------
+
+fijo _DEL_LENGUAJE = [
+    "print", "input", "len", "str", "repr", "ascii", "int", "float", "bool", "abs", "ord", "chr", "round", "divmod",
+    "pow", "list", "tuple", "set", "frozenset", "dict", "sum", "min", "max", "sorted", "reversed", "enumerate",
+    "zip", "any", "all", "map", "filter", "range", "open", "isinstance", "type", "hex", "bin", "oct", "format",
+    "callable", "exit", "quit", "iter", "next", "hasattr", "getattr", "setattr", "id", "hash", "vars", "dir",
+    "eval", "exec", "bytes", "bytearray", "issubclass", "globals", "locals", "object", "slice", "memoryview"
+]
+
+# Las clases de Python con campos propios, que en Umbrix son acciones: 'object.__new__'.
+fijo _COMO_VALORES = ["object", "type", "int", "float", "str", "bool", "list", "dict", "set", "tuple", "bytes", "bytearray", "frozenset"]
+
+# Los que existen en Python y no se saben convertir cuando se usan como un valor.
+fijo _NOMBRES_DE_PYTHON = [
+    "NotImplemented", "Ellipsis", "compile", "complex", "property", "staticmethod", "classmethod", "breakpoint",
+    "delattr", "__import__", "__builtins__", "__doc__", "__package__", "__spec__", "__path__", "__loader__"
+]
+
+fijo _TIPOS_DE_PYTHON = ["int", "float", "str", "bool", "list", "dict", "set", "tuple"]
+
+# Los métodos que solo tienen los textos.
+fijo _SOLO_DE_TEXTO = [
+    "upper", "lower", "strip", "lstrip", "rstrip", "split", "splitlines", "join", "replace", "startswith", "endswith",
+    "find", "rfind", "capitalize", "title", "swapcase", "isdigit", "isnumeric", "isalpha", "isalnum", "isspace",
+    "isupper", "islower", "ljust", "rjust", "center", "zfill", "partition", "removeprefix", "removesuffix", "casefold"
+]
+
+fijo _MODULOS = [
+    "math", "random", "time", "json", "copy", "collections", "functools", "itertools", "os", "os.path", "sys", "re",
+    "datetime", "datetime.datetime", "datetime.date", "string", "statistics", "operator", "asyncio", "os.environ"
+]
+
+# Las bibliotecas de Python que se importan con otro nombre.
+fijo _BIBLIOTECAS = { "datetime.datetime": "datetime" }
+
+# Las funciones de los módulos que se saben convertir, para usarlas como valores.
+fijo _CONOCIDAS = [
+    "math.sqrt", "math.floor", "math.ceil", "math.sin", "math.cos", "math.tan", "math.log", "math.log10", "math.log2",
+    "math.exp", "math.factorial", "math.fabs", "math.trunc", "json.dumps", "json.loads", "copy.copy", "copy.deepcopy",
+    "os.path.basename", "os.path.exists", "statistics.mean"
+]
+
+fijo _CONSTANTES = {
+    "math.pi": ["math.pi", DECIMAL], "math.e": ["math.e", DECIMAL], "math.tau": ["(math.pi * 2.0)", DECIMAL],
+    "math.inf": ["float(\"inf\")", DECIMAL], "math.nan": ["float(\"nan\")", DECIMAL],
+    "string.ascii_lowercase": ["\"abcdefghijklmnopqrstuvwxyz\"", TEXTO],
+    "string.ascii_uppercase": ["\"ABCDEFGHIJKLMNOPQRSTUVWXYZ\"", TEXTO],
+    "string.ascii_letters": ["\"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\"", TEXTO],
+    "string.digits": ["\"0123456789\"", TEXTO],
+    "string.punctuation": ["\"!\\\"#$%&'()*+,-./:;<=>?@[\\\\]^_`\\\{|\\\}~\"", TEXTO],
+    "sys.maxsize": ["9223372036854775807", ENTERO], "os.sep": ["\"/\"", TEXTO], "os.linesep": ["\"\\n\"", TEXTO]
+}
+
+fijo _PARTES_DE_FECHA = {
+    year: "anio", month: "mes", day: "dia", hour: "hora", minute: "minuto", second: "segundo", days: "days", seconds: "seconds"
+}
+
+fijo _NOMBRES_DE_AYUDA = { archivo: "un archivo", coincidencia: "un resultado de 're'", fecha: "una fecha", duracion: "una duración" }
+
+accion py_octal(cifras: text) -> int => reducir(split(cifras, ""), 0, \total, c => total * 8 + int(c))
+
+# 3 si la expresión es '-3', y 0 si no es un número negativo escrito.
+accion _numero_negativo(expr: Ex) -> int => segun expr {
+    Ex.Unaria("-", Ex.Entero(cifras)) => int(cifras)
+    _ => 0
+}
+
+accion _es_positivo(expr: Ex) -> bool => segun expr {
+    Ex.Entero(cifras) => !regex.is_match("^0+$", cifras)
+    _ => falso
+}
+
+accion _no_es_negativo(codigo: Codigo) -> bool => codigo.tipo.nombre == "positivo" || regex.is_match("^[0-9]+$", codigo.t)
+
+accion _tipo_en_tupla(tipo: Tipo, indice: Ex) -> Tipo => segun indice {
+    Ex.Entero(cifras) => tipo.dentro(int(cifras))
+    Ex.Unaria("-", Ex.Entero(cifras)) => tipo.dentro(len(tipo.d) - int(cifras))
+    _ => elemento_de(tipo)
+}
+
+# sum([]) es 0 aunque los elementos sean decimales.
+accion _suma_con_cero(tipo: Tipo, elemento: Tipo) -> Tipo => si elemento.n == "int" { ENTERO } sino { tipo }
+
+accion _puede_llevar_tuplas(tipo: Tipo) -> bool => tipo.n == "?" || len(filter(tipo.d, _puede_llevar_tuplas)) > 0
+
+# La forma que entiende py_texto(): "[()]" es una lista de tuplas.
+accion _forma(tipo: Tipo) -> text => segun tipo.n {
+    "tupla" => "({join(map(tipo.d, _forma), ",")})"
+    "tuplas" => "()"
+    "lista" => "[{_forma(tipo.dentro())}]"
+    "mapa" => "\{{_forma(tipo.dentro(1))}\}"
+    "conjunto" => "\{{_forma(tipo.dentro())}\}"
+    _ => ""
+}
+
+accion _grupos_de(patron: Ex) -> Tipo {
+    segun patron {
+        Ex.Texto(escrito) => {
+            fijo grupos = len(regex.matches("(?:^|[^\\\\])\\((?:[^?]|\\?P<)", escrito))
+            dar si grupos < 2 { TEXTO } sino { tupla_de(map(0..grupos, \_i => TEXTO)) }
+        }
+        _ => dar CUALQUIERA
+    }
+}
+
+accion origen_en_linea(codigo: Codigo) -> text => con_fuerza(codigo, 11)

@@ -42,6 +42,16 @@ fn symbol(op: BinaryOp) -> &'static str {
     }
 }
 
+/// What a comparison gives. For an object of another language it may be anything, like the
+/// array of `edades > 18`.
+fn compared(a: &Type, b: &Type) -> Type {
+    match (a, b) {
+        (Type::Void, _) | (_, Type::Void) => Type::Bool,
+        (Type::Any, _) | (_, Type::Any) => Type::Any,
+        _ => Type::Bool,
+    }
+}
+
 fn generic_as_value(ty: &Type, generics: &[String]) -> Type {
     if generics.is_empty() {
         return ty.clone();
@@ -777,7 +787,7 @@ impl TypeChecker {
                 )
             });
         match op {
-            BinaryOp::Eq | BinaryOp::Neq => Type::Bool,
+            BinaryOp::Eq | BinaryOp::Neq => compared(&a, &b),
             BinaryOp::And | BinaryOp::Or => {
                 if !self.fits(&a, &Type::Bool) || !self.fits(&b, &Type::Bool) {
                     self.error(
@@ -828,7 +838,7 @@ impl TypeChecker {
                         hint,
                     );
                 }
-                Type::Bool
+                compared(&a, &b)
             }
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
                 match (&a, &b) {

@@ -1,0 +1,148 @@
+###
+  Árbol de un programa en Python o JavaScript, igual para los dos. Lo que uno de ellos no tiene
+  simplemente no aparece.
+###
+
+# Un trozo de una plantilla: f"{x!r:.2f}" o `${x}`.
+opciones Parte {
+    Literal(texto: text),
+    Valor(expr: Ex, conversion: text, formato: [Parte])
+}
+
+opciones Ex {
+    Entero(cifras: text),
+    Decimal(cifras: text),
+    Texto(valor: text),
+    Plantilla(partes: [Parte]),
+    Logico(valor: bool),
+    Nada,
+    Nombre(nombre: text),
+    Lista(elementos: [Ex]),
+    Tupla(elementos: [Ex]),
+    Conjunto(elementos: [Ex]),
+    Mapa(entradas: [Par]),
+    # '*lista', '**mapa' y '...lista'
+    Esparcido(valor: Ex, es_mapa: bool),
+    Campo(objeto: Ex, nombre: text, opcional: bool),
+    Indice(objeto: Ex, indice: Ex, opcional: bool),
+    Corte(objeto: Ex, desde: Ex?, hasta: Ex?, salto: Ex?),
+    Llamada(funcion: Ex, datos: [Ex], con_nombre: [Par], opcional: bool),
+    # 'new Clase(datos)'
+    Nueva(clase: Ex, datos: [Ex]),
+    Unaria(op: text, valor: Ex),
+    Binaria(izq: Ex, op: text, der: Ex),
+    # 'and' y 'or', que pueden no mirar el lado derecho.
+    Logica(izq: Ex, op: text, der: Ex),
+    # 'a < b < c'
+    Compara(primero: Ex, resto: [Comparado]),
+    Eleccion(condicion: Ex, si_es: Ex, si_no: Ex),
+    Anonima(funcion: Funcion),
+    # Listas, mapas y conjuntos escritos con un 'for' adentro. 'que' dice cuál.
+    Comprension(que: text, clave: Ex?, valor: Ex, vueltas: [Vuelta]),
+    # Asignar dentro de una expresión: 'x := 1', 'x = 1', 'x += 1'.
+    AsignaValor(destino: Ex, op: text, valor: Ex),
+    # 'x++' y '--x'
+    Cambia(destino: Ex, op: text, antes: bool),
+    Espera(valor: Ex),
+    Produce(valor: Ex?, de_otro: bool),
+    # Solo al abrir una lista o un mapa: 'a = 1'
+    ConDefecto(destino: Ex, defecto: Ex),
+    # '/patron/marcas'
+    Regular(patron: text, marcas: text),
+    # Algo que no se sabe convertir.
+    Raro(motivo: text)
+}
+
+# Una entrada de un mapa o un argumento con nombre. Sin clave, es '**otro'.
+estructura Par { clave: Ex?, valor: Ex }
+
+estructura Comparado { op: text, valor: Ex }
+
+estructura Vuelta { destino: Ex, origen: Ex, condiciones: [Ex] }
+
+estructura Parametro {
+    nombre: Ex,
+    tipo: TipoEscrito? = nulo,
+    defecto: Ex? = nulo,
+    # "" en uno normal, "*" para los que sobran y "**" para los que sobran con nombre.
+    clase: text = "",
+    # Desde aquí van siempre con nombre.
+    solo_con_nombre: bool = falso
+}
+
+estructura Funcion {
+    nombre: text,
+    parametros: [Parametro],
+    resultado: TipoEscrito? = nulo,
+    cuerpo: [Orden],
+    # 'x => x + 1' y 'lambda x: x + 1' solo tienen un valor.
+    valor: Ex? = nulo,
+    decoradores: [Ex] = [],
+    es_asincrona: bool = falso,
+    # 'static', 'get' y 'set' en una clase de JavaScript.
+    marcas: [text] = []
+}
+
+# Un tipo como lo escribió la persona: 'dict[str, int]' es un "dict" con dos adentro.
+estructura TipoEscrito { nombre: text, datos: [TipoEscrito] = [] }
+
+estructura Clase {
+    nombre: text,
+    padres: [Ex],
+    cuerpo: [Orden],
+    decoradores: [Ex] = []
+}
+
+estructura Atrapa { clases: [Ex], nombre: text?, cuerpo: [Orden] }
+
+estructura Caso { patron: Ex, condicion: Ex?, cuerpo: [Orden], linea: int }
+
+estructura Importado { nombre: text, alias: text? }
+
+opciones Or {
+    # 'a = b = 1' tiene dos destinos. En JavaScript, 'clase' es const, let o var.
+    Asigna(destinos: [Ex], op: text, valor: Ex?, tipo: TipoEscrito?, clase: text),
+    Evalua(valor: Ex),
+    Si(condicion: Ex, entonces: [Orden], si_no: [Orden]),
+    Mientras(condicion: Ex, cuerpo: [Orden], si_no: [Orden]),
+    # 'do { } while (x)'
+    HazMientras(cuerpo: [Orden], condicion: Ex),
+    # 'que' dice si recorre los valores ("of"), las claves ("in") o es de Python ("").
+    Recorre(destino: Ex, origen: Ex, cuerpo: [Orden], si_no: [Orden], que: text),
+    # 'for (let i = 0; i < n; i++)'
+    Cuenta(inicio: [Orden], condicion: Ex?, avance: [Ex], cuerpo: [Orden]),
+    Define(funcion: Funcion),
+    DefineClase(definida: Clase),
+    Devuelve(valor: Ex?),
+    Lanza(valor: Ex?),
+    Intenta(cuerpo: [Orden], atrapados: [Atrapa], si_no: [Orden], al_final: [Orden]),
+    Con(abiertos: [Par], cuerpo: [Orden]),
+    Elige(sujeto: Ex, casos: [Caso]),
+    Importa(modulo: text, nombres: [Importado], alias: text?),
+    # 'global x' y 'nonlocal x'
+    DeAfuera(nombres: [text]),
+    Afirma(condicion: Ex, mensaje: Ex?),
+    Borra(valores: [Ex]),
+    Bloque(cuerpo: [Orden]),
+    Parar,
+    Seguir,
+    Pasa,
+    NoSe(motivo: text)
+}
+
+estructura Orden {
+    clase: Or,
+    linea: int,
+    # Los comentarios que tiene antes, y el que está en su misma línea.
+    antes: [text] = [],
+    al_lado: text? = nulo
+}
+
+# Un error en el código de origen, con su línea.
+accion error_de_origen(mensaje: text, linea: int) => fallar("Línea {linea}: {mensaje}")
+
+# Los elementos de una tupla, o la expresión sola si no lo es.
+accion elementos_de(expr: Ex) -> [Ex] => segun expr {
+    Ex.Tupla(varios) => varios
+    _ => [expr]
+}

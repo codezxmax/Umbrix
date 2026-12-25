@@ -4,6 +4,7 @@
   queda apuntando al que corresponde.
 ###
 
+usar "ajenos"
 usar "arbol"
 
 # Un archivo del programa. Los módulos que importa están agrupados según la orden de arriba
@@ -33,6 +34,7 @@ opciones _Significado {
 # archivos van en el orden en que se revisan; su número es el lugar que ocupan en 'finales'.
 accion enlazar(archivos: [Archivo]) -> [Aviso] {
     fijo finales = _nombres_finales(archivos)
+    fijo ocultos = _apartar_ajenos(archivos, finales)
     fijo rutas = {}
     fijo abiertos = {}
     bucle archivo en archivos {
@@ -44,8 +46,9 @@ accion enlazar(archivos: [Archivo]) -> [Aviso] {
     fijo avisos: [Aviso] = []
     fijo cuenta = _Cuenta {}
     bucle archivo en archivos {
-        fijo nombres = _nombres_visibles(archivo, finales, abiertos, rutas)
-        bucle nombre en claves(finales[text(archivo.numero)]) {
+        fijo nombres = _nombres_visibles(archivo, finales, ocultos, abiertos, rutas)
+        fijo numero = text(archivo.numero)
+        bucle nombre en [...claves(finales[numero]), ...claves(ocultos[numero])] {
             si contains(map(_importa(archivo), \uso => uso.alias), nombre) { push(avisos, _alias_repetido(archivo, nombre)) }
         }
         fijo enlazador = _Enlazador { nombres: nombres, finales: finales, avisos: avisos, cuenta: cuenta }
@@ -81,10 +84,12 @@ accion _nombres_finales(archivos: [Archivo]) -> map {
     bucle archivo en archivos {
         fijo numero = text(archivo.numero)
         fijo propios = {}
+        fijo ajenos = nombres_ajenos(archivo.ordenes)
         bucle nombre en _declarados(archivo.ordenes) {
             # El programa conserva sus nombres si es posible: son los que se ven al depurar.
             fijo choca = veces[nombre] > 1 || contains(nativos, nombre)
-            fijo oculto = archivo.numero != 0 && (_es_privado(nombre) || contains(con_alias, numero))
+            fijo privado = _es_privado(nombre) || contains(ajenos, nombre)
+            fijo oculto = archivo.numero != 0 && (privado || contains(con_alias, numero))
             propios[nombre] = si choca || oculto { nombre + _MARCA + numero } sino { nombre }
         }
         finales[numero] = propios
@@ -92,7 +97,20 @@ accion _nombres_finales(archivos: [Archivo]) -> map {
     dar finales
 }
 
-accion _nombres_visibles(archivo: Archivo, finales: map, abiertos: map, rutas: map) -> map {
+# Saca de 'finales' los nombres de bibliotecas de otros lenguajes: como el alias de un módulo,
+# solo los ve el archivo que los escribe.
+accion _apartar_ajenos(archivos: [Archivo], finales: map) -> map {
+    fijo ocultos = {}
+    bucle archivo en archivos {
+        fijo numero = text(archivo.numero)
+        fijo apartados = {}
+        bucle nombre en nombres_ajenos(archivo.ordenes) { apartados[nombre] = quitar(finales[numero], nombre) }
+        ocultos[numero] = apartados
+    }
+    dar ocultos
+}
+
+accion _nombres_visibles(archivo: Archivo, finales: map, ocultos: map, abiertos: map, rutas: map) -> map {
     # También se ve lo que importan los módulos importados.
     fijo alcanzados = [archivo.numero]
     fijo vistos = _conjunto([text(archivo.numero)])
@@ -123,7 +141,8 @@ accion _nombres_visibles(archivo: Archivo, finales: map, abiertos: map, rutas: m
         fijo alias = uso.alias
         si alias != nulo { nombres[alias] = _Significado.Modulo(uso.destino) }
     }
-    bucle nombre, final en finales[text(archivo.numero)] { nombres[nombre] = _Significado.Global(final) }
+    fijo propios = { ...finales[text(archivo.numero)], ...ocultos[text(archivo.numero)] }
+    bucle nombre, final en propios { nombres[nombre] = _Significado.Global(final) }
     dar nombres
 }
 

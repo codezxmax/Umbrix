@@ -99,6 +99,22 @@ fn mentioned_natives(program: &Program) -> Vec<(String, String)> {
                 ExprKind::Ident(module) => (module.clone(), field.clone()),
                 _ => return,
             },
+            // Without a module: what is taken from other languages.
+            ExprKind::Call { callee, args } => {
+                let text = |i: usize| match args.get(i).map(|a| &a.kind) {
+                    Some(ExprKind::Text(s)) => s.as_str(),
+                    _ => "",
+                };
+                match &callee.kind {
+                    ExprKind::Ident(f) if f == "__externo" => {
+                        (String::new(), format!("usar {} \"{}\"", text(0), text(1)))
+                    }
+                    ExprKind::Ident(f) if f == "__externo_c" => {
+                        (String::new(), format!("externo \"{}\"", text(0)))
+                    }
+                    _ => return,
+                }
+            }
             _ => return,
         };
         if !found.contains(&name) {
@@ -112,7 +128,7 @@ fn mentioned_natives(program: &Program) -> Vec<(String, String)> {
 fn missing_in(host: Host, used: Vec<(String, String)>) -> Vec<String> {
     let missing = |module: &str, name: &str| match (module, name) {
         ("canal", "turno") => false,
-        ("puente" | "sqlite" | "canal" | "tensor", _)
+        ("" | "puente" | "externo" | "sqlite" | "canal" | "tensor", _)
         | ("os", "notify" | "launch_window")
         | ("web" | "http", "serve")
         | ("http", "stream")
@@ -130,6 +146,7 @@ fn missing_in(host: Host, used: Vec<(String, String)>) -> Vec<String> {
         .filter(|(module, name)| missing(module, name))
         .map(|(module, name)| match module.as_str() {
             "puente" => format!("puente {}", name),
+            "" => name,
             _ => format!("{}.{}", module, name),
         })
         .collect()

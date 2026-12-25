@@ -2,6 +2,7 @@ use crate::channel::Channel;
 use crate::free::{freeing, Holder};
 use crate::ir::{Proto, VariantInfo};
 use crate::native::Native;
+use crate::remote::Remote;
 use crate::task::Task;
 use crate::tensor::Tensor;
 use crate::text::Text;
@@ -275,6 +276,8 @@ pub enum Value {
     Task(Arc<Task>),
     /// Carries values between tasks.
     Channel(Arc<Channel>),
+    /// Something of another language: an object of Python, a pointer of C.
+    Remote(Arc<Remote>),
     /// Many numbers in a grid. It never changes, so tasks may share it.
     Tensor(Arc<Tensor>),
     /// `nulo`, also the result of actions that give nothing.
@@ -314,6 +317,7 @@ impl Value {
             Value::Constructor(v) => Value::Constructor(Arc::clone(v)),
             Value::Task(v) => Value::Task(Arc::clone(v)),
             Value::Channel(v) => Value::Channel(Arc::clone(v)),
+            Value::Remote(v) => Value::Remote(Arc::clone(v)),
             Value::Tensor(v) => Value::Tensor(Arc::clone(v)),
             Value::Void => Value::Void,
         }
@@ -387,6 +391,7 @@ impl Value {
             Value::Variant(v) => v.info.set.to_string(),
             Value::Task(_) => "tarea".into(),
             Value::Channel(_) => "canal".into(),
+            Value::Remote(_) => "externo".into(),
             Value::Tensor(_) => "tensor".into(),
             Value::Void => "void".into(),
         }
@@ -486,6 +491,7 @@ impl Value {
             (Value::Action(a), Value::Action(b)) => Rc::ptr_eq(a, b),
             (Value::Task(a), Value::Task(b)) => Arc::ptr_eq(a, b),
             (Value::Channel(a), Value::Channel(b)) => Arc::ptr_eq(a, b),
+            (Value::Remote(a), Value::Remote(b)) => a.same(b),
             (Value::Tensor(a), Value::Tensor(b)) => a.equals(b),
             // Options without data have nothing else to compare.
             (Value::Variant(a), Value::Variant(b)) if a.values.is_empty() => a.is(&b.info),
@@ -597,6 +603,7 @@ impl Value {
             Value::Constructor(v) => write!(out, "<act {}.{}>", v.set, v.name),
             Value::Task(_) => out.write_str("<tarea>"),
             Value::Channel(_) => out.write_str("<canal>"),
+            Value::Remote(r) => write!(out, "{}", r),
             Value::Tensor(t) => write!(out, "{}", t),
             _ => out.write_str("nulo"),
         };

@@ -810,6 +810,22 @@ bucle i en 0..3 {
 
 Para salir antes de una acción se usa `dar`.
 
+## U0220 — Esa declaración de C no es correcta
+
+`externo` dice qué funciones de una biblioteca de C se van a usar, con el tipo de cada dato. Va fuera de cualquier bloque, y los tipos son `int`, `float`, `text`, `bool`, `puntero` y los que miden los bytes, como `int32`. Una función de C no puede dar una lista: da un `puntero`, o llena la lista que recibe.
+
+```mal
+externo "libm" {
+    accion cos(x: double) -> double
+}
+```
+
+```bien revisar
+externo "libm" {
+    accion cos(x: float) -> float
+}
+```
+
 ## U0301 — Un nombre que no existe
 
 Se usa algo que no está declarado. Puede estar mal escrito, faltar un `usar`, o haberse declarado dentro de otro bloque.
@@ -2077,7 +2093,7 @@ decir r.codigo
 
 ## U0814 — Falló el código de otro lenguaje
 
-El programa de `puente` terminó con un error, que está en el mensaje, o ese lenguaje no está instalado.
+El programa de `puente`, o la biblioteca de `usar python "..."` y `usar js "..."`, terminó con un error, que está en el mensaje. También pasa si ese lenguaje o esa biblioteca no están instalados: el mensaje dice cómo instalarlos.
 
 ```mal
 fijo r = puente cobol "DISPLAY 1"
@@ -2292,4 +2308,18 @@ decir imagen.info(recibido).ancho
 fijo recibido = bytes.de_texto("esto no es una foto")
 fijo r = intentar(\() => imagen.info(recibido))
 decir si r.ok { r.valor.ancho } sino { "No se pudo leer la imagen: {r.error}" }
+```
+
+## U0830 — No se pudo usar esa función de C
+
+Falta la biblioteca que dice `externo`, no tiene esa función, o recibió algo que no calza con los tipos declarados. Una biblioteca que no viene con el sistema se busca por la ruta de su archivo, desde la carpeta del programa.
+
+```mal
+externo "no_existe" { accion nada(x: int) -> int }
+decir nada(1)
+```
+
+```bien
+externo "no_existe" { accion nada(x: int) -> int }
+decir nada(1) ?? "falta la biblioteca"
 ```

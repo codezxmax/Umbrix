@@ -4,6 +4,7 @@ use crate::ir::*;
 use crate::link::declared;
 use crate::modules;
 use crate::native::{Hot, Native};
+use crate::remote::object;
 use crate::text::{Text, Writer};
 use crate::value::{
     compare_int_float, CellRef, Closure, ShapeDef, ShapeInstance, Value, VariantValue,
@@ -191,6 +192,11 @@ impl Interpreter {
             Value::Action(c) => self.call_closure(c, count, None, span),
             Value::Builtin(native) => self.call_native(*native, count, span),
             Value::Constructor(info) => self.construct(info, count, None, *span),
+            Value::Remote(_) if is_remote(f) => {
+                let at = self.stack.len() - count;
+                let args: Vec<Value> = self.stack.drain(at..).collect();
+                self.remote_call(f, None, &args, &[], false, *span)
+            }
             other => {
                 self.stack.truncate(self.stack.len() - count);
                 Err(not_callable(other, *span))
@@ -388,10 +394,27 @@ impl Interpreter {
         callee: &Node,
         args: &[Item],
         named: &[(Text, Node)],
+        kept: bool,
         span: Span,
     ) -> Res<Value> {
-        let f = self.eval(callee)?;
+        let f = match &callee.op {
+            // A method of an object of another language.
+            Op::Field { object, name } if self.bridges.used() => {
+                let this = self.eval_kept(object)?;
+                if is_remote(&this) {
+                    let given = self.items(args)?;
+                    let named = self.named_values(named)?;
+                    return self.remote_call(&this, Some(name), &given, &named, kept, span);
+                }
+                self.field(&this, name, callee.span)?
+            }
+            _ => self.eval(callee)?,
+        };
         let given = self.items(args)?;
+        if is_remote(&f) {
+            let named = self.named_values(named)?;
+            return self.remote_call(&f, None, &given, &named, kept, span);
+        }
         if named.is_empty() {
             return self.invoke_value(&f, given, span);
         }
@@ -399,6 +422,35 @@ impl Interpreter {
         for (name, node) in named {
             let i = call.place(name, node.span)?;
             let v = self.eval(node)?;
+            call.set(i, v);
+        }
+        call.run(self, span)
+    }
+
+    fn named_values(&mut self, named: &[(Text, Node)]) -> Res<Vec<(Text, Value, Span)>> {
+        named
+            .iter()
+            .map(|(name, node)| Ok((name.clone(), self.eval(node)?, node.span)))
+            .collect()
+    }
+
+    /// Calls a value giving some of its arguments by name.
+    pub(crate) fn call_named(
+        &mut self,
+        f: &Value,
+        given: Vec<Value>,
+        named: Vec<(Text, Value, Span)>,
+        span: Span,
+    ) -> Res<Value> {
+        if named.is_empty() {
+            return self.invoke_value(f, given, span);
+        }
+        if is_remote(f) {
+            return self.remote_call(f, None, &given, &named, false, span);
+        }
+        let mut call = MixedCall::new(f.clone(), given, span)?;
+        for (name, v, at) in named {
+            let i = call.place(&name, at)?;
             call.set(i, v);
         }
         call.run(self, span)
@@ -425,7 +477,11 @@ impl Interpreter {
         args: &[Node],
         span: &Span,
     ) -> Res<Value> {
-        let this = self.eval(object)?;
+        let this = self.eval_object(object)?;
+        self.call_member(this, name, args, span)
+    }
+
+    fn call_member(&mut self, this: Value, name: &Text, args: &[Node], span: &Span) -> Res<Value> {
         if let Value::Shape(s) = &this {
             if let Some(i) = s.method_place(name) {
                 let s = Rc::clone(s);
@@ -436,6 +492,10 @@ impl Interpreter {
                 }
                 return self.call_proto(&s.def.methods[i].1, args.len() + 1, None, span);
             }
+        }
+        if is_remote(&this) {
+            let args = self.values(args)?;
+            return self.remote_call(&this, Some(name), &args, &[], false, *span);
         }
         // `x.suma()` is `tensor.suma(x)`.
         if let Value::Tensor(_) = &this {
@@ -452,6 +512,78 @@ impl Interpreter {
         let f = self.field(&this, name, *span)?;
         self.push_args(args)?;
         self.invoke(&f, args.len(), span)
+    }
+
+    fn values(&mut self, nodes: &[Node]) -> Res<Vec<Value>> {
+        nodes.iter().map(|n| self.eval(n)).collect()
+    }
+
+    /// What goes before a `.` or a `[`. In a chain like `f.read().decode()` on an object of
+    /// another language, what the steps in the middle give stays there.
+    #[inline(always)]
+    fn eval_object(&mut self, node: &Node) -> Res<Value> {
+        if self.bridges.used() {
+            self.eval_kept(node)
+        } else {
+            self.eval(node)
+        }
+    }
+
+    #[inline(never)]
+    fn eval_kept(&mut self, node: &Node) -> Res<Value> {
+        match &node.op {
+            Op::Field { object, name } => {
+                let this = self.eval_kept(object)?;
+                if is_remote(&this) {
+                    return self.remote_get(&this, name, false, true, node.span);
+                }
+                self.field(&this, name, node.span)
+            }
+            Op::Index { object, index } => {
+                let this = self.eval_kept(object)?;
+                let at = self.index_for(&this, index)?;
+                if is_remote(&this) {
+                    return self.remote_index(&this, &at, true, node.span);
+                }
+                get_index(&this, &at, index.span, node.span)
+            }
+            Op::CallField { object, name, args } => {
+                let this = self.eval_kept(object)?;
+                if !is_remote(&this) {
+                    return self.call_member(this, name, args, &node.span);
+                }
+                let args = self.values(args)?;
+                self.remote_call(&this, Some(name), &args, &[], true, node.span)
+            }
+            Op::Call { callee, args } => {
+                let f = self.eval(callee)?;
+                if !is_remote(&f) {
+                    return self.call_with(&f, args, &node.span);
+                }
+                let args = self.values(args)?;
+                self.remote_call(&f, None, &args, &[], true, node.span)
+            }
+            Op::CallMixed {
+                callee,
+                args,
+                named,
+            } => self.call_mixed(callee, args, named, true, node.span),
+            _ => self.eval(node),
+        }
+    }
+
+    /// An index. For an object of another language, `a..b` is a slice of it.
+    fn index_for(&mut self, this: &Value, index: &Node) -> Res<Value> {
+        match &index.op {
+            Op::Binary {
+                op: BinaryOp::Range,
+                sides,
+            } if is_remote(this) => {
+                let limits = [self.eval(&sides[0])?, self.eval(&sides[1])?];
+                self.call_builtin("externo.corte", &limits, index.span)
+            }
+            _ => self.eval(index),
+        }
     }
 
     // ---------- Statements ----------
@@ -566,9 +698,13 @@ impl Interpreter {
                         return Ok(Flow::Next);
                     }
                 }
-                let target = self.eval(object)?;
-                let at = self.eval(index)?;
-                set_index(&target, &at, v, index.span, step.span)?;
+                let target = self.eval_object(object)?;
+                let at = self.index_for(&target, index)?;
+                if is_remote(&target) {
+                    self.remote_put(&target, &at, &v, step.span)?;
+                } else {
+                    set_index(&target, &at, v, index.span, step.span)?;
+                }
             }
             StepKind::Give(None) => return Ok(Flow::Give(Value::Void)),
             StepKind::Give(Some(node)) => {
@@ -614,8 +750,12 @@ impl Interpreter {
                 value,
             } => {
                 let v = self.eval(value)?;
-                let this = self.eval(object)?;
-                set_field(&this, field, v, object.span)?;
+                let this = self.eval_object(object)?;
+                if is_remote(&this) {
+                    self.remote_set(&this, field, &v, step.span)?;
+                } else {
+                    set_field(&this, field, v, object.span)?;
+                }
             }
             StepKind::OpenMap {
                 names,
@@ -705,6 +845,18 @@ impl Interpreter {
                 body,
             } => {
                 let source = self.eval(iterable)?;
+                if is_remote(&source) {
+                    let pairs = self.remote_iter(&source, true, iterable.span)?;
+                    while let Some(pair) = self.remote_next(&pairs, iterable.span)? {
+                        let Value::List(pair) = &pair else { continue };
+                        let [k, v] = &pair.borrow()[..] else { continue };
+                        self.renew(&body.fresh);
+                        self.set(*key, k.clone(), false);
+                        self.set(*value, v.clone(), false);
+                        after_turn!(self.steps(&body.steps)?);
+                    }
+                    return Ok(Flow::Next);
+                }
                 for (k, v) in pairs(&source, iterable.span)? {
                     self.renew(&body.fresh);
                     self.set(*key, k, false);
@@ -771,6 +923,7 @@ impl Interpreter {
                 Walk::Items(keys.into_iter())
             }
             Value::Channel(c) => Walk::Channel(Arc::clone(c)),
+            this if is_remote(this) => Walk::Remote(self.remote_iter(this, false, span)?),
             Value::Tensor(t) if t.axes() > 0 => Walk::Tensor(Arc::clone(t), 0),
             Value::Shape(s) => match s.def.method_named(["siguiente", "next"]) {
                 Some(next) => Walk::Shape(source.clone(), Arc::clone(next)),
@@ -1196,7 +1349,7 @@ impl Interpreter {
         if let Some(v) = self.quick_field(object, name) {
             return Ok(v);
         }
-        let this = self.eval(object)?;
+        let this = self.eval_object(object)?;
         self.field(&this, name, *span)
     }
 
@@ -1205,8 +1358,11 @@ impl Interpreter {
         if let Some(v) = self.quick_index(object, index) {
             return Ok(v);
         }
-        let this = self.eval(object)?;
-        let at = self.eval(index)?;
+        let this = self.eval_object(object)?;
+        let at = self.index_for(&this, index)?;
+        if is_remote(&this) {
+            return self.remote_index(&this, &at, false, *span);
+        }
         get_index(&this, &at, index.span, *span)
     }
 
@@ -1293,7 +1449,7 @@ impl Interpreter {
                 callee,
                 args,
                 named,
-            } => self.call_mixed(callee, args, named, node.span),
+            } => self.call_mixed(callee, args, named, false, node.span),
             Op::Fail(e) => Err(e.clone()),
             _ => unreachable!("handled by eval"),
         }
@@ -1303,9 +1459,12 @@ impl Interpreter {
     fn eval_or_none(&mut self, node: &Node) -> Option<Value> {
         let v = match &node.op {
             Op::Index { object, index } => {
-                let this = self.eval(object).ok()?;
-                let index = self.eval(index).ok()?;
-                return index_or_none(&this, &index);
+                let this = self.eval_object(object).ok()?;
+                let at = self.index_for(&this, index).ok()?;
+                if !is_remote(&this) {
+                    return index_or_none(&this, &at);
+                }
+                self.remote_index(&this, &at, false, node.span).ok()?
             }
             _ => self.eval(node).ok()?,
         };
@@ -1346,6 +1505,7 @@ impl Interpreter {
         match this {
             Value::Void => Ok(Value::Void),
             Value::Map(m) => Ok(m.borrow().get_name(name).cloned().unwrap_or(Value::Void)),
+            this if is_remote(this) => self.remote_get(this, name, true, false, span),
             this => self.field(this, name, span),
         }
     }
@@ -1380,6 +1540,7 @@ impl Interpreter {
                     span,
                 )
             }),
+            this if is_remote(this) => self.remote_get(this, name, false, false, span),
             Value::Tensor(_) => Err(match Native::of_tensors(name) {
                 Some(_) => fail_with(
                     format!("'{}' es una función de los tensores, no un campo", name),
@@ -1429,6 +1590,9 @@ impl Interpreter {
                 return Ok(text.to_string());
             }
         }
+        if is_remote(v) {
+            return self.remote_text(v, span);
+        }
         if v.address().is_none() || !self.has_own_text(v, 0) {
             return Ok(v.to_string());
         }
@@ -1452,7 +1616,7 @@ impl Interpreter {
             Value::List(l) => l.borrow().iter().any(inside),
             Value::Map(m) => m.borrow().values().any(inside),
             Value::Variant(x) => x.values.iter().any(inside),
-            _ => false,
+            other => is_remote(other),
         }
     }
 
@@ -1465,7 +1629,8 @@ impl Interpreter {
         span: Span,
     ) -> Res<()> {
         let Some(place) = v.address() else {
-            out.push_str(&v.to_string());
+            let text = if is_remote(v) { self.remote_text(v, span)? } else { v.to_string() };
+            out.push_str(&text);
             return Ok(());
         };
         if let Value::Shape(s) = v {
@@ -1521,6 +1686,7 @@ impl Interpreter {
                 .map(Value::Int)
                 .ok_or_else(|| too_big(format!("-({})", v), span)),
             Value::Float(v) => Ok(Value::Float(-v)),
+            this if is_remote(&this) => self.remote_negate(&this, span),
             Value::Tensor(_) => self.binary(BinaryOp::Mul, v, Value::Int(-1), span),
             Value::Shape(s) if s.def.method_named(["negar", "negate"]).is_some() => {
                 let method = s.def.method_named(["negar", "negate"]).cloned();
@@ -1598,6 +1764,9 @@ impl Interpreter {
                     return Ok(v);
                 }
             }
+            // To ask for nothing is not a matter of the other language.
+            (_, Value::Void) | (Value::Void, _) if matches!(op, BinaryOp::Eq | BinaryOp::Neq) => {}
+            _ if is_remote(&a) || is_remote(&b) => return self.remote_binary(op, &a, &b, span),
             _ => {}
         }
         match op {
@@ -1901,6 +2070,8 @@ pub enum Walk {
     Tensor(Arc<tensor::Tensor>, usize),
     /// A shape that knows its next element gives them until it gives nothing.
     Shape(Value, Arc<Proto>),
+    /// An iterator of another language.
+    Remote(Value),
 }
 
 impl Walk {
@@ -1919,6 +2090,7 @@ impl Walk {
                 *i += 1;
                 tensor::at(t, *i - 1).map(Some).map_err(|e| fail(e, span))
             }
+            Walk::Remote(items) => program.remote_next(items, span),
             Walk::Shape(this, next) => match program.call_method(this.clone(), next, 0, span)? {
                 Value::Void => Ok(None),
                 v => Ok(Some(v)),
@@ -2065,6 +2237,11 @@ pub(crate) fn wrong_count(proto: &Proto, given: usize, span: Span) -> Fail {
         ),
         span,
     )
+}
+
+#[inline]
+fn is_remote(v: &Value) -> bool {
+    object(v).is_some()
 }
 
 #[cold]

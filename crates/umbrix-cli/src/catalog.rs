@@ -222,7 +222,8 @@ fn index() -> &'static Index {
         for e in builtins() {
             records.push((e, Record::new(&[(&e.name, 3.0), (&e.about, 1.5)])));
         }
-        for m in modules() {
+        // Only converted programs use the ones that act like another language.
+        for m in modules().iter().filter(|m| !m.path.starts_with("std/como_")) {
             for e in &m.entries {
                 let parts = [(e.name.as_str(), 3.0), (&e.about, 1.5), (&m.path, 1.2), (&m.about, 0.4)];
                 records.push((e, Record::new(&parts)));

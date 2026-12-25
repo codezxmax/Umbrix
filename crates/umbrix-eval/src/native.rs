@@ -107,6 +107,14 @@ impl Native {
         &table()[self.0 as usize].full_name
     }
 
+    /// The most arguments it takes.
+    pub fn accepted(self) -> usize {
+        match NATIVES[self.0 as usize].ty() {
+            umbrix_ast::Type::Act { params, .. } if !NATIVES[self.0 as usize].is_variadic() => params.len(),
+            _ => usize::MAX,
+        }
+    }
+
     pub fn hot(self) -> Hot {
         table()[self.0 as usize].hot
     }

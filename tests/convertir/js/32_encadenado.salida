@@ -1,0 +1,6 @@
+9, 25, 64
+[ 'ene', 'feb' ] 2
+[ { mes: 'ene', total: 150 }, { mes: 'feb', total: 200 } ]
+12
+7
+{ suma: 10, n: 4 }

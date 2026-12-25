@@ -8,6 +8,7 @@
 use crate::channel::Channel;
 use crate::ir::{Proto, VariantInfo};
 use crate::native::Native;
+use crate::remote::Remote;
 use crate::task::Task;
 use crate::tensor::Tensor;
 use crate::text::Text;
@@ -28,6 +29,7 @@ enum Flat {
     Constructor(Arc<VariantInfo>),
     Task(Arc<Task>),
     Channel(Arc<Channel>),
+    Remote(Arc<Remote>),
     Tensor(Arc<Tensor>),
     Void,
     /// Any value that others may share, by node number.
@@ -87,6 +89,7 @@ impl Freezer {
             Value::Constructor(v) => return Flat::Constructor(Arc::clone(v)),
             Value::Task(t) => return Flat::Task(Arc::clone(t)),
             Value::Channel(c) => return Flat::Channel(Arc::clone(c)),
+            Value::Remote(r) => return Flat::Remote(Arc::clone(r)),
             Value::Tensor(t) => return Flat::Tensor(Arc::clone(t)),
             Value::Void => return Flat::Void,
             Value::Bytes(b) => Rc::as_ptr(b).cast(),
@@ -156,6 +159,7 @@ impl Thawer<'_> {
             Flat::Constructor(v) => return Value::Constructor(Arc::clone(v)),
             Flat::Task(t) => return Value::Task(Arc::clone(t)),
             Flat::Channel(c) => return Value::Channel(Arc::clone(c)),
+            Flat::Remote(r) => return Value::Remote(Arc::clone(r)),
             Flat::Tensor(t) => return Value::Tensor(Arc::clone(t)),
             Flat::Void => return Value::Void,
             Flat::Node(i) => *i,

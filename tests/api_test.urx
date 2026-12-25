@@ -1,0 +1,177 @@
+usar "std/api"
+usar "std/crypto"
+usar "std/github"
+usar "std/mensajes"
+usar "std/openapi"
+usar "std/test"
+
+# Un servicio de mentira: 'respuestas' son las que da, en orden, y en 'vistos' queda lo pedido.
+estructura Falso {
+    respuestas: [any]
+    vistos: [any] = []
+    pausas: [int] = []
+
+    accion opciones(self, otras: map = {}) -> map => {
+        ...otras, transporte: \metodo, url, pedido => self.contestar(metodo, url, pedido), dormir: \ms => push(self.pausas, ms)
+    }
+
+    accion contestar(self, metodo: text, url: text, pedido: map) {
+        push(self.vistos, { metodo, url, cuerpo: pedido["body"] ?? nulo, cabeceras: pedido.headers })
+        fijo dada = self.respuestas[int(math.min(len(self.vistos), len(self.respuestas))) - 1]
+        si type_of(dada) == "text" { fallar(dada) }
+        dar { status: dada[0], ok: dada[0] < 300, body: si type_of(dada[1]) == "text" { dada[1] } sino { json.stringify(dada[1]) }, headers: dada[2] ?? {} }
+    }
+}
+
+# El nombre del caso, y cuántas veces se ha preguntado algo en él.
+dato _caso = ""
+dato _vez = 0
+
+accion caso(nombre: text, hacer: accion()) {
+    _caso = nombre
+    _vez = 0
+    hacer()
+}
+
+accion _nombre() -> text {
+    _vez += 1
+    dar "{_caso} ({_vez})"
+}
+
+accion igual(actual: any, esperado: any) { test_igual(_nombre(), actual, esperado) }
+accion contiene(actual: text, parte: text) { test_contiene(_nombre(), actual, parte) }
+
+accion error_de(hacer: accion()) -> text {
+    fijo r = intentar(hacer)
+    dar si r.ok { "no falló" } sino { text(r.error) }
+}
+
+caso("pide, manda y lee JSON", \() {
+    fijo f = Falso { respuestas: [[200, { ok: verdadero }], [201, { id: 7 }], [204, ""], [200, "hola"]] }
+    fijo a = api("https://x.cl/v1/", f.opciones({ cabeceras: { "X-A": "1" } }))
+    igual(a.get("/notas", { pagina: 2, q: "a b&ñ", nada: nulo, tag: ["x", "y"], si_: verdadero }).ok, verdadero)
+    igual(f.vistos[0].url, "https://x.cl/v1/notas?pagina=2&q=a%20b%26%C3%B1&tag=x&tag=y&si_=true")
+    igual(f.vistos[0].cabeceras["X-A"], "1")
+    igual(a.post("notas", { t: "é" }).id, 7)
+    igual([f.vistos[1].metodo, f.vistos[1].url, f.vistos[1].cuerpo], ["POST", "https://x.cl/v1/notas", { t: "é" }])
+    igual(a.borrar("/notas/1"), nulo)
+    igual(a.get("/"), "hola")
+})
+
+caso("la ruta se arma sin que un valor cambie de lugar", \() {
+    igual(api_ruta("/u/\{id\}/n/\{n\}", { id: "a/../b", n: "ñ ?" }), "/u/a%2F..%2Fb/n/%C3%B1%20%3F")
+    contiene(error_de(\() => api_ruta("/u/\{id\}", { id: ".." })), "no sirve")
+    contiene(error_de(\() => api_ruta("/u/\{id\}", { id: "" })), "no sirve")
+    contiene(error_de(\() => api_ruta("/u/\{id\}", {})), "Falta 'id'")
+})
+
+caso("la clave solo viaja a su servicio, por https, y no se muestra", \() {
+    fijo f = Falso { respuestas: [[200, []]] }
+    contiene(error_de(\() => api("https://x.cl", f.opciones({ clave_de: "NO_EXISTE_ESTA_CLAVE" })).get("/")), "Falta la clave")
+    # PATH existe en todos los sistemas: hace de clave.
+    fijo clave = os.env("PATH") ?? ""
+    contiene(error_de(\() => api("http://x.cl", f.opciones({ clave_de: "PATH" })).get("/")), "solo se envía por https")
+    contiene(error_de(\() => api("https://x.cl", f.opciones({ clave_de: "PATH" })).get("https://otro.cl/robo")), "no es de https://x.cl")
+    igual(len(f.vistos), 0)
+    api("https://x.cl", f.opciones({ clave_de: "PATH" })).get("/")
+    igual(f.vistos[0].cabeceras["Authorization"], "Bearer " + trim(clave))
+    api("https://x.cl", f.opciones({ clave_de: "PATH", clave_en: "X-Api-Key" })).get("/")
+    igual(f.vistos[1].cabeceras["X-Api-Key"], trim(clave))
+    api("https://x.cl", f.opciones({ clave_de: "PATH", clave_en: "consulta:key" })).get("/a", { b: 1 })
+    igual(f.vistos[2].url, "https://x.cl/a?b=1&key=" + api_escapar(trim(clave)))
+    fijo malo = Falso { respuestas: [[401, { message: "mala clave " + trim(clave) }]] }
+    fijo e = error_de(\() => api("https://x.cl", malo.opciones({ clave_de: "PATH" })).get("/a"))
+    contiene(e, "no aceptó la clave de PATH (401). mala clave ***")
+})
+
+caso("insiste solo cuando se puede repetir", \() {
+    fijo f = Falso { respuestas: [[503, ""], "se cortó", [429, "", { "retry-after": "2" }], [200, { n: 1 }]] }
+    igual(api("https://x.cl", f.opciones()).get("/a").n, 1)
+    igual(len(f.pausas), 3)
+    igual(f.pausas[2], 2000)
+    # Un POST que falló quizás sí se hizo.
+    fijo p = Falso { respuestas: [[503, { error: { message: "caído" } }], [200, {}]] }
+    contiene(error_de(\() => api("https://x.cl", p.opciones()).post("/a", {})), "(503). caído")
+    igual(len(p.vistos), 1)
+    fijo q = Falso { respuestas: [[429, ""], [200, { n: 2 }]] }
+    igual(api("https://x.cl", q.opciones()).post("/a", {}).n, 2)
+    fijo r = Falso { respuestas: ["sin red"] }
+    contiene(error_de(\() => api("https://x.cl", r.opciones({ reintentos: 1 })).get("/a")), "No se pudo hablar con https://x.cl")
+    igual(len(r.vistos), 2)
+})
+
+caso("junta las páginas", \() {
+    fijo f = Falso { respuestas: [[200, [1, 2], { link: "<https://x.cl/a?p=2>; rel=\"next\", <https://x.cl/a?p=9>; rel=\"last\"" }], [200, [3], {}]] }
+    igual(api("https://x.cl", f.opciones()).todas("/a", { n: 2 }), [1, 2, 3])
+    igual(f.vistos[1].url, "https://x.cl/a?p=2")
+    fijo g = Falso { respuestas: [[200, { items: [1], next: "/a?p=2" }], [200, { items: [2], next: nulo }]] }
+    igual(api("https://x.cl/v1", g.opciones()).todas("/a", {}, lista_en: "items"), [1, 2])
+    igual(g.vistos[1].url, "https://x.cl/a?p=2")
+    fijo h = Falso { respuestas: [[200, [1], { link: "<https://malo.cl/a>; rel=next" }]] }
+    contiene(error_de(\() => api("https://x.cl", h.opciones()).todas("/a")), "no es de https://x.cl")
+    fijo i = Falso { respuestas: [[200, [1, 2, 3], { link: "<https://x.cl/a>; rel=next" }]] }
+    igual(len(api("https://x.cl", i.opciones()).todas("/a", {}, maximo: 7)), 7)
+})
+
+caso("GitHub", \() {
+    fijo f = Falso { respuestas: [[200, [{ number: 1, title: "a" }, { number: 2, title: "b", pull_request: {} }]], [200, { content: "aG9sYSDD\nsQ==\n" }]] }
+    fijo gh = github(opciones: f.opciones())
+    igual(map(gh.issues("yo/cosa"), \i => i.number), [1])
+    igual(gh.archivo("yo/cosa", "a b/c.txt"), "hola ñ")
+    igual(f.vistos[1].url, "https://api.github.com/repos/yo/cosa/contents/a%20b/c.txt")
+    contiene(error_de(\() => gh.repo("yo/../otro")), "no es un repositorio")
+    contiene(error_de(\() => gh.repo("solo")), "no es un repositorio")
+})
+
+caso("los mensajes largos se parten sin cortar palabras", \() {
+    igual(mensaje_en_partes("hola", 10), ["hola"])
+    igual(mensaje_en_partes("uno dos tres cuatro", 9), ["uno dos", "tres", "cuatro"])
+    igual(mensaje_en_partes("aaaaaaaaaaaaa", 5), ["aaaaa", "aaaaa", "aaa"])
+    igual(join(mensaje_en_partes(join(map(0..3000, \i => "p{i}"), " "), 500), " "), join(map(0..3000, \i => "p{i}"), " "))
+    contiene(error_de(\() => mensaje_en_partes(" \n", 5)), "vacío")
+    contiene(error_de(\() => telegram_enviar(1, "hola")), "TELEGRAM_TOKEN")
+    contiene(error_de(\() => discord_enviar("hola")), "DISCORD_WEBHOOK")
+})
+
+caso("las firmas son las de HMAC-SHA256", \() {
+    igual(firma_sha256("key", "The quick brown fox jumps over the lazy dog"), "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")
+    fijo firma = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
+    igual(firma_valida("It's a Secret to Everybody", "Hello, World!", firma), verdadero)
+    igual(firma_valida("It's a Secret to Everybody", "Hello, World?", firma), falso)
+    igual(firma_valida("otro", "Hello, World!", ""), falso)
+    contiene(error_de(\() => firma_valida(nulo, "x", "")), "Falta el secreto")
+})
+
+fijo _DOCUMENTO = {
+    openapi: "3.0.0", info: { title: "Tienda de Mascotas", version: "1.2" }, servers: [{ url: "https://\{r\}.tienda.cl/v2", variables: { r: { "default": "cl" } } }],
+    components: { parameters: { Pagina: { name: "pagina", "in": "query", schema: { type: "integer" } } }, securitySchemes: { k: { type: "apiKey", "in": "header", name: "X-Clave" } } },
+    paths: {
+        "/mascotas/\{idMascota\}": {
+            parameters: [{ name: "idMascota", "in": "path", required: verdadero, schema: { type: "integer" } }],
+            get: { operationId: "verMascota", summary: "Una mascota", parameters: [{ "$ref": "#/components/parameters/Pagina" }] },
+            delete: { operationId: "verMascota" }
+        },
+        "/mascotas": { post: { operationId: "crear", requestBody: { required: verdadero, content: { "application/json": {} } } } }
+    }
+}
+
+caso("el cliente de un documento OpenAPI", \() {
+    fijo escrito = openapi_cliente(_DOCUMENTO, "tienda")
+    contiene(escrito, "accion ver_mascota(self, id_mascota: int, pagina: any = nulo) => self.api.get(api_ruta(")
+    contiene(escrito, "accion ver_mascota_2(self, id_mascota: int) => self.api.borrar(")
+    contiene(escrito, "accion crear(self, datos: any) => self.api.post(\"/mascotas\", datos)")
+    contiene(escrito, "api(\"https://cl.tienda.cl/v2\", \{ clave_en: \"X-Clave\", ...opciones_ \})")
+    contiene(error_de(\() => openapi_cliente({ paths: {} })), "ninguna operación")
+    contiene(error_de(\() => openapi_cliente({ paths: { "/a": { get: { parameters: [{ "$ref": "otro.yaml#/x" }] } } } })), "otro archivo")
+})
+
+caso("nada de lo que dice el documento termina siendo código", \() {
+    fijo malo = "a\"\} decir 1 \{os.env(\"X\")\}\n\} decir 2"
+    fijo escrito = openapi_cliente({ info: { title: malo, description: malo }, servers: [{ url: "https://x.cl/" + malo }], paths: json.parse(json.stringify({ "/x": { get: { operationId: malo, summary: malo, parameters: [{ name: malo, "in": "query" }] } } })) })
+    # Cada línea es de las que escribe Umbrix: un comentario o una forma conocida.
+    bucle linea en split(escrito, "\n") { igual(regex.is_match("^( *#.*|usar \"std/api\"|estructura \\w+ \\\{|    api: Api|    accion \\w+\\(self.*|\\\}|accion \\w+\\(opciones_: .*|    \\w+ \\\{ api: api\\(.*|)$", linea), verdadero) }
+    # Y ninguna, salvo los comentarios, tiene una llave sin escapar.
+    igual(len(filter(split(escrito, "\n"), \l => !starts_with(trim(l), "#") && regex.is_match("[^\\\\]\\\{os|[^\\\\]\"\\\} decir", l))), 0)
+})
+
+test_resumen()

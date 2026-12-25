@@ -1,0 +1,13 @@
+120 undefined true 3
+pan 120
+leche 80
+queso 300
+[ 'pan', 'queso' ] [ 120, 300 ] Map(2) { 'pan' => 120, 'queso' => 300 }
+pan=120
+queso=300
+repetido 2
+repetido 1
+3 [ 1, 2, 3 ] Set(3) { 1, 2, 3 }
+abcdr
+[ 2, 3 ] 4
+Map(2) { 30 => [ 'Ana', 'Eva' ], 25 => [ 'Leo' ] }

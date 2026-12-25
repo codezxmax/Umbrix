@@ -1,3 +1,4 @@
+mod foreign;
 mod pattern;
 
 use umbrix_ast::visit::walk_expr;
@@ -119,9 +120,14 @@ impl Parser {
                 break;
             }
             let start = self.pos;
-            match self.parse_stmt() {
-                Ok(stmt) => {
-                    stmts.push(stmt);
+            let read = if self.at_c_library() {
+                self.parse_c_library()
+            } else {
+                self.parse_stmt().map(|stmt| vec![stmt])
+            };
+            match read {
+                Ok(read) => {
+                    stmts.extend(read);
                     self.check_separator();
                 }
                 Err(diag) => self.skip_mistake(start, diag),
@@ -339,6 +345,11 @@ impl Parser {
                 self.consume_optional_semicolon();
                 Ok(Stmt::new(StmtKind::Skip, span))
             }
+            _ if self.at_c_library() => Err(Diagnostic::new(
+                DiagnosticKind::ParseError,
+                "Las funciones de C se declaran fuera de cualquier bloque",
+                self.peek().span,
+            )),
             _ if self.at_decl(["opciones", "enum"]) => self.parse_enum_decl(),
             _ if self.at_decl(["contrato", "contract"]) => self.parse_contract_decl(),
             _ if self.at_word(["intentar", "try"])
@@ -780,6 +791,9 @@ impl Parser {
 
     fn parse_use_stmt(&mut self) -> Result<Stmt, Diagnostic> {
         let start = self.expect(&TokenKind::Use, "'usar'")?;
+        if self.at_foreign_library() {
+            return self.parse_foreign_library(start);
+        }
         let tok = self.peek().clone();
         let path = match tok.kind {
             TokenKind::Text(p) => {
@@ -794,6 +808,9 @@ impl Parser {
                         tok.kind
                     ),
                     tok.span,
+                )
+                .with_hint(
+                    "Un módulo: usar \"std/csv\". Una biblioteca de otro lenguaje: usar python \"numpy\" como np",
                 ));
             }
         };

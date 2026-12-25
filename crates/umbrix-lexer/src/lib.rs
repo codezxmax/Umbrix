@@ -797,6 +797,11 @@ fn dedent(raw: &str) -> String {
         .join("\n")
 }
 
+/// Whether a text can be the name of a variable.
+pub fn is_name(s: &str) -> bool {
+    s.starts_with(is_ident_start) && s.chars().all(is_ident_continue) && keyword(s).is_none()
+}
+
 fn is_ident_start(c: char) -> bool {
     c.is_alphabetic() || c == '_'
 }

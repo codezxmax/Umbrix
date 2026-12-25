@@ -1,0 +1,13 @@
+const paquete = require('./');
+const { suma: sumar2 } = require('./index');
+console.log(paquete.suma(1, 2), sumar2(3, 4), paquete.Punto.name, paquete.VERSION);
+const p = new paquete.Punto(1);
+console.log(p.y, p.x, String(p), paquete.opciones.patron.test('AB'));
+let anio = parseInt('24', 10);
+if (anio < 54) anio = '20'.concat(anio);
+let menor = new paquete.Punto(5, 6);
+menor = null;
+console.log(anio, menor, paquete.crear().x);
+const viejo = require('./lib/viejo');
+const envuelto = require('./lib/envuelto');
+console.log(viejo.re, viejo.fuentes, viejo.contar('hola a'), viejo.entorno, envuelto('a', 0), envuelto('z', 'nada'));

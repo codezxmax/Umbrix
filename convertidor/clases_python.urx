@@ -1,0 +1,456 @@
+###
+  Las clases de Python vistas por dentro: sus campos, sus métodos, lo que heredan y cómo se crea
+  un objeto. Las estructuras de Umbrix no heredan, así que cada una lleva también los métodos de
+  las clases de las que venía.
+###
+
+usar "arbol"
+usar "plan"
+
+# Un campo de los objetos. 'se_da' si se escribe al crear uno; 'parametro' es su nombre ahí.
+estructura Campo {
+    nombre: text,
+    tipo: TipoEscrito? = nulo,
+    defecto: Ex? = nulo,
+    se_da: bool = falso,
+    parametro: text = ""
+}
+
+estructura Metodo {
+    nombre: text,
+    # Cómo se llama en Umbrix: '__str__' es 'a_texto'.
+    escrito: text,
+    funcion: Funcion,
+    # Lo distingue de los demás: la misma acción heredada por dos clases son dos.
+    id: text,
+    linea: int,
+    antes: [text],
+    # La clase donde está escrito.
+    de: text
+}
+
+estructura InfoClase {
+    nombre: text,
+    definida: Clase,
+    linea: int,
+    # La clase de este archivo de la que hereda, y las que no están en él.
+    padre: text = "",
+    padres_ajenos: [text] = [],
+    campos: [Campo] = [],
+    propios: [text] = [],
+    todos_los_campos: [text] = [],
+    # Lo que es de la clase y no de cada objeto.
+    atributos: map = {},
+    atributos_que_cambian: [text] = [],
+    metodos: [Metodo] = [],
+    sueltos: [Metodo] = [],
+    _todos_los_sueltos: [Metodo] = [],
+    _atributos_de: map = {},
+    todas_las_propiedades: [text] = [],
+    # Los métodos de arriba que se llaman con super(): "Animal.hablar" es el de quien está sobre
+    # Animal.
+    versiones: map = {},
+    inicio: Metodo? = nulo,
+    # "campos" si basta con dar los campos, o "crear" si hace falta una acción.
+    forma: text = "campos",
+    creador: text = "",
+    es_error: bool = falso,
+    es_enum: bool = falso,
+    es_datos: bool = falso,
+    es_tupla: bool = falso
+
+    accion busca(self, nombre: text) -> Metodo? {
+        bucle metodo en self.metodos { si metodo.nombre == nombre { dar metodo } }
+        dar nulo
+    }
+
+    accion tiene(self, nombre: text) -> bool => self.busca(nombre) != nulo
+
+    accion busca_suelto(self, nombre: text) -> Metodo? {
+        bucle metodo en self._todos_los_sueltos { si metodo.nombre == nombre { dar metodo } }
+        dar nulo
+    }
+
+    # La clase, de esta hacia arriba, que tiene ese atributo. Vacío si ninguna.
+    accion con_atributo(self, nombre: text) -> text => self._atributos_de[nombre] ?? ""
+}
+
+fijo _ESCRITOS = {
+    "__init__": "iniciar", "__str__": "a_texto", "__repr__": "a_texto", "__eq__": "igual", "__lt__": "menor_que",
+    "__add__": "mas", "__sub__": "menos", "__mul__": "por", "__truediv__": "entre", "__mod__": "resto",
+    "__neg__": "negar", "__len__": "largo", "__getitem__": "obtener", "__setitem__": "poner",
+    "__contains__": "tiene", "__iter__": "elementos", "__next__": "siguiente", "__call__": "llamar",
+    "__bool__": "es_cierto", "__enter__": "__enter__", "__exit__": "__exit__"
+}
+
+# Los que Umbrix ya resuelve con otro, o que no hacen falta.
+fijo _SOBRAN = ["__hash__", "__ne__", "__le__", "__gt__", "__ge__", "__radd__", "__rmul__", "__del__", "__init_subclass__"]
+
+# Toda clase del programa, por su nombre.
+accion clases_de_python(ordenes: [Orden]) -> map {
+    fijo clases = {}
+    accion mirar(varias: [Orden]) {
+        bucle orden en varias {
+            segun orden.clase {
+                Or.DefineClase(definida) => clases[definida.nombre] = _nueva(definida, orden.linea, clases)
+                Or.Define(funcion) => mirar(funcion.cuerpo)
+                _ => { bucle bloque en bloques_de(orden) { mirar(bloque) } }
+            }
+        }
+    }
+    mirar(ordenes)
+    bucle nombre en claves(clases) { _atributos_cambiados(ordenes, clases, nombre) }
+    dar clases
+}
+
+accion clases_que_heredan(clases: map, de: text) -> [text] => filter(claves(clases), \c => _hereda(clases, c, de))
+
+accion _hereda(clases: map, clase: text, de: text) -> bool {
+    dato actual = clases[clase].padre
+    bucle mientras actual != "" && contains(clases, actual) {
+        si actual == de { dar verdadero }
+        actual = clases[actual].padre
+    }
+    dar falso
+}
+
+accion _nombre(expr: Ex) -> text => segun expr {
+    Ex.Nombre(nombre) => nombre
+    Ex.Campo(_, nombre, _) => nombre
+    Ex.Indice(base, _, _) => _nombre(base)
+    Ex.Llamada(funcion, _, _, _) => _nombre(funcion)
+    _ => ""
+}
+
+accion _nueva(definida: Clase, linea: int, clases: map) -> InfoClase {
+    fijo info = InfoClase { nombre: definida.nombre, definida: definida, linea: linea, creador: "crear_{lower(definida.nombre)}" }
+    fijo decoradores = map(definida.decoradores, _nombre)
+    bucle padre en map(definida.padres, _nombre) {
+        si contains(clases, padre) && info.padre == "" { info.padre = padre } sino si contains(["Enum", "IntEnum", "StrEnum"], padre) {
+            info.es_enum = verdadero
+        } sino si padre == "NamedTuple" {
+            info.es_datos = verdadero
+            info.es_tupla = verdadero
+        } sino si regex.is_match("(Error|Exception|Warning)$", padre) {
+            info.es_error = verdadero
+        } sino si !contains(["object", "ABC", "Generic", "Protocol", ""], padre) { push(info.padres_ajenos, padre) }
+    }
+    info.es_datos = info.es_datos || contains(decoradores, "dataclass")
+    si contains(decoradores, "namedtuple") {
+        info.es_datos = verdadero
+        info.es_tupla = verdadero
+    }
+    fijo arriba = clases[info.padre] ?? nulo
+    si arriba != nulo {
+        info.es_error = info.es_error || arriba.es_error
+        info.es_datos = info.es_datos || arriba.es_datos
+        info._atributos_de = { ...arriba._atributos_de }
+        info._todos_los_sueltos = [...arriba._todos_los_sueltos]
+        info.todas_las_propiedades = [...arriba.todas_las_propiedades]
+    }
+    _leer_cuerpo(info, clases)
+    _reunir_campos(info, arriba)
+    dar info
+}
+
+accion _leer_cuerpo(info: InfoClase, clases: map) {
+    fijo propios: [Metodo] = []
+    fijo tiene_texto = len(filter(info.definida.cuerpo, \o => segun o.clase { Or.Define(f) => f.nombre == "__str__", _ => falso })) > 0
+    bucle orden en info.definida.cuerpo {
+        segun orden.clase {
+            Or.Define(funcion) => {
+                fijo decoradores = map(funcion.decoradores, _nombre)
+                fijo escrito = si funcion.nombre == "__repr__" && tiene_texto { "py_repr" } sino { _ESCRITOS[funcion.nombre] ?? funcion.nombre }
+                fijo metodo = Metodo {
+                    nombre: funcion.nombre, escrito: escrito, funcion: funcion, id: "{funcion.nombre}@{orden.linea}/{info.nombre}",
+                    linea: orden.linea, antes: orden.antes, de: info.nombre
+                }
+                si contains(decoradores, "deleter") || contains(_SOBRAN, funcion.nombre) { seguir }
+                # 'objeto.x = 5' llama al que cambia la propiedad.
+                si contains(decoradores, "setter") {
+                    metodo.nombre = "poner_{funcion.nombre}"
+                    metodo.escrito = metodo.nombre
+                }
+                si contains(decoradores, "staticmethod") || contains(decoradores, "classmethod") {
+                    push(info.sueltos, metodo)
+                    info._todos_los_sueltos = [metodo, ...info._todos_los_sueltos]
+                } sino {
+                    si contains(decoradores, "property") || contains(decoradores, "cached_property") { push(info.todas_las_propiedades, funcion.nombre) }
+                    push(propios, metodo)
+                }
+            }
+            Or.Asigna([Ex.Nombre(nombre)], "=", valor, tipo, _) => {
+                si info.es_datos {
+                    push(info.campos, Campo {
+                        nombre: nombre, tipo: tipo, se_da: verdadero, parametro: nombre,
+                        defecto: si valor == nulo { nulo } sino { _defecto_de_campo(valor) }
+                    })
+                } sino si valor != nulo && !starts_with(nombre, "__") {
+                    info.atributos[nombre] = valor
+                    info._atributos_de[nombre] = info.nombre
+                }
+            }
+            _ => {}
+        }
+    }
+    # Si un método está dos veces, vale el último.
+    bucle i en reverse(0..len(propios)) {
+        si len(filter(cortar(propios, i + 1), \m => m.nombre == propios[i].nombre)) > 0 { quitar(propios, i) }
+    }
+    # Con '__next__', el objeto se recorre a sí mismo.
+    fijo se_recorre = len(filter(propios, \m => m.nombre == "__next__")) > 0
+    info.metodos = filter(propios, \m => !(se_recorre && m.nombre == "__iter__"))
+    fijo arriba = clases[info.padre] ?? nulo
+    si arriba == nulo { dar }
+    fijo nombres = map(propios, \m => m.nombre)
+    bucle heredado en arriba.metodos {
+        si contains(nombres, heredado.nombre) || contains(heredado.escrito, "_de_") { seguir }
+        push(info.metodos, _copia_para(heredado, info.nombre, heredado.escrito))
+    }
+    # Los que se piden con super(), también desde los que se heredan.
+    dato mirados = 0
+    bucle mientras mirados < len(info.metodos) {
+        fijo metodo = info.metodos[mirados]
+        mirados += 1
+        bucle pedido en _pedidos_al_padre(metodo.funcion.cuerpo) {
+            fijo donde = clases[clases[metodo.de]?.padre ?? info.padre] ?? nulo
+            fijo sobre = si metodo.de == info.nombre { arriba } sino { donde }
+            si sobre == nulo { seguir }
+            # El que solo da sus datos no está entre los métodos, porque no hace falta.
+            fijo suyo = sobre.busca(pedido) ?? si pedido == "__init__" { _inicio_de(clases, sobre.nombre) } sino { nulo }
+            si suyo == nulo || contains(info.versiones, "{metodo.de}.{pedido}") { seguir }
+            fijo version = _copia_para(suyo, info.nombre, "{suyo.escrito}_de_{suyo.de}")
+            version.nombre = version.escrito
+            info.versiones["{metodo.de}.{pedido}"] = version
+            push(info.metodos, version)
+        }
+    }
+}
+
+accion _inicio_de(clases: map, clase: text) -> Metodo? {
+    dato actual = clase
+    bucle mientras contains(clases, actual) {
+        si clases[actual].inicio != nulo { dar clases[actual].inicio }
+        actual = clases[actual].padre
+    }
+    dar nulo
+}
+
+accion _copia_para(metodo: Metodo, clase: text, escrito: text) -> Metodo => Metodo {
+    nombre: metodo.nombre, escrito: escrito, funcion: metodo.funcion,
+    id: "{metodo.funcion.nombre}@{metodo.linea}/{clase}{si escrito == metodo.escrito { "" } sino { "/" + escrito }}",
+    linea: metodo.linea, antes: [], de: metodo.de
+}
+
+# Los nombres de 'super().nombre(...)' en estas órdenes.
+accion _pedidos_al_padre(cuerpo: [Orden]) -> [text] {
+    fijo pedidos: [text] = []
+    accion en_expr(expr: Ex) {
+        segun expr {
+            Ex.Campo(Ex.Llamada(Ex.Nombre("super"), _, _, _), nombre, _) => push(pedidos, nombre)
+            _ => {}
+        }
+        bucle hija en hijas_de(expr) { en_expr(hija) }
+    }
+    accion en_ordenes(varias: [Orden]) {
+        bucle orden en varias {
+            segun orden.clase {
+                Or.Evalua(e) => en_expr(e)
+                Or.Devuelve(e) => si e != nulo { en_expr(e) }
+                Or.Asigna(_, _, e, _, _) => si e != nulo { en_expr(e) }
+                Or.Si(e, _, _) => en_expr(e)
+                _ => {}
+            }
+            bucle bloque en bloques_de(orden) { en_ordenes(bloque) }
+        }
+    }
+    en_ordenes(cuerpo)
+    dar pedidos
+}
+
+# 'field(default_factory=list)' es una lista nueva para cada objeto.
+accion _defecto_de_campo(valor: Ex) -> Ex? {
+    segun valor {
+        Ex.Llamada(funcion, _, con_nombre, _) si _nombre(funcion) == "field" => {
+            fijo dados = {}
+            bucle par en con_nombre { segun par.clave { Ex.Texto(nombre) => dados[nombre] = par.valor, _ => {} } }
+            dar si contains(dados, "default") { dados["default"] } sino si contains(dados, "default_factory") {
+                segun dados["default_factory"] {
+                    Ex.Anonima(funcion_) => funcion_.valor
+                    _ => Ex.Llamada(dados["default_factory"], [], [], falso)
+                }
+            } sino {
+                nulo
+            }
+        }
+        _ => dar valor
+    }
+}
+
+# ---------- Campos ----------
+
+accion _reunir_campos(info: InfoClase, arriba: InfoClase?) {
+    fijo asignados: [text] = map(info.campos, \c => c.nombre)
+    bucle metodo en info.metodos {
+        si metodo.de != info.nombre { seguir }
+        bucle nombre en campos_asignados(metodo.funcion) { si !contains(asignados, nombre) { push(asignados, nombre) } }
+    }
+    fijo de_arriba = si arriba == nulo { [] } sino { arriba.todos_los_campos }
+    info.propios = filter(asignados, \n => !contains(de_arriba, n))
+    info.todos_los_campos = [...de_arriba, ...info.propios]
+    si info.es_enum || info.es_error {
+        fijo inicio = filter(info.metodos, \m => m.nombre == "__init__" && m.de == info.nombre)
+        si len(inicio) > 0 && info.es_error { info.inicio = inicio[0] }
+        dar
+    }
+    si info.es_datos {
+        si arriba != nulo { info.campos = [...arriba.campos, ...info.campos] }
+        bucle nombre en info.todos_los_campos { si !_esta(info.campos, nombre) { push(info.campos, Campo { nombre: nombre }) } }
+        si info.busca("__init__") == nulo { dar }
+    }
+    fijo inicio = info.busca("__init__")
+    info.inicio = inicio
+    si inicio == nulo {
+        # Se crea igual que la clase de la que hereda.
+        info.campos = si arriba == nulo { [] } sino { [...arriba.campos] }
+        bucle nombre en info.todos_los_campos { si !_esta(info.campos, nombre) { push(info.campos, Campo { nombre: nombre }) } }
+        dar
+    }
+    fijo campos = _campos_directos(inicio, arriba)
+    si campos != nulo {
+        info.campos = campos
+        bucle nombre en info.todos_los_campos { si !_esta(campos, nombre) { push(campos, Campo { nombre: nombre }) } }
+        info.metodos = filter(info.metodos, \m => !starts_with(m.escrito, "iniciar"))
+        dar
+    }
+    info.forma = "crear"
+    info.campos = map(info.todos_los_campos, \n => Campo { nombre: n })
+}
+
+accion _esta(campos: [Campo], nombre: text) -> bool => len(filter(campos, \c => c.nombre == nombre)) > 0
+
+# Los campos que asigna un método: 'self.x = 1', también dentro de tuplas y bloques.
+accion campos_asignados(funcion: Funcion) -> [text] {
+    si len(funcion.parametros) == 0 { dar [] }
+    fijo yo = funcion.parametros[0].nombre
+    fijo nombres: [text] = []
+    accion anotar(destino: Ex) {
+        segun destino {
+            Ex.Campo(objeto, nombre, _) => si objeto == yo && !contains(nombres, nombre) { push(nombres, nombre) }
+            Ex.Tupla(varios) | Ex.Lista(varios) => { bucle uno en varios { anotar(uno) } }
+            _ => {}
+        }
+    }
+    accion mirar(varias: [Orden]) {
+        bucle orden en varias {
+            segun orden.clase {
+                Or.Asigna(destinos, _, _, _, _) => { bucle destino en destinos { anotar(destino) } }
+                Or.Con(abiertos, _) => { bucle par en abiertos { si par.clave != nulo { anotar(par.clave) } } }
+                _ => {}
+            }
+            bucle bloque en bloques_de(orden) { mirar(bloque) }
+        }
+    }
+    mirar(funcion.cuerpo)
+    dar nombres
+}
+
+# Si __init__ solo pone en cada campo un parámetro o un valor que no depende de nada, los campos
+# que hay que dar al crear el objeto. Nulo si hace algo más.
+accion _campos_directos(inicio: Metodo, arriba: InfoClase?) -> [Campo]? {
+    fijo parametros = cortar(inicio.funcion.parametros, 1)
+    si len(filter(parametros, \p => p.clase != "")) > 0 { dar nulo }
+    fijo por_nombre = {}
+    bucle p en parametros { segun p.nombre { Ex.Nombre(nombre) => por_nombre[nombre] = p, _ => {} } }
+    fijo campos: [Campo] = []
+    fijo usados: [text] = []
+    accion poner(nombre: text, valor: Ex) -> bool {
+        si _esta(campos, nombre) { dar falso }
+        segun valor {
+            Ex.Nombre(p) si contains(por_nombre, p) => {
+                si contains(usados, p) { dar falso }
+                fijo defecto = por_nombre[p].defecto
+                si defecto != nulo && !_es_fijo(defecto) { dar falso }
+                push(usados, p)
+                push(campos, Campo { nombre: nombre, tipo: por_nombre[p].tipo, defecto: defecto, se_da: verdadero, parametro: p })
+            }
+            _ => {
+                si !_es_fijo(valor) { dar falso }
+                push(campos, Campo { nombre: nombre, defecto: valor })
+            }
+        }
+        dar verdadero
+    }
+    fijo yo = inicio.funcion.parametros[0].nombre
+    bucle orden en inicio.funcion.cuerpo {
+        fijo bien = segun orden.clase {
+            Or.Pasa | Or.Evalua(Ex.Texto(_)) => verdadero
+            Or.Asigna([Ex.Campo(objeto, nombre, _)], "=", valor, _, _) si objeto == yo && valor != nulo => poner(nombre, valor)
+            # super().__init__(nombre): pone los campos de la clase de arriba.
+            Or.Evalua(Ex.Llamada(Ex.Campo(Ex.Llamada(Ex.Nombre("super"), _, _, _), "__init__", _), datos, con_nombre, _)) =>
+                si arriba == nulo { len(datos) == 0 } sino { arriba.forma == "campos" && _poner_los_de_arriba(arriba, datos, con_nombre, poner) }
+            _ => falso
+        }
+        si !bien { dar nulo }
+    }
+    si len(usados) != len(parametros) || len(orden_con_comentarios(inicio.funcion.cuerpo)) > 0 { dar nulo }
+    # Primero los que se dan, en el orden de los parámetros.
+    fijo dados = map(claves(por_nombre), \p => filter(campos, \c => c.parametro == p)[0])
+    dar [...dados, ...filter(campos, \c => !c.se_da)]
+}
+
+# Las órdenes con comentarios: en ese caso se conserva el método entero.
+accion orden_con_comentarios(cuerpo: [Orden]) -> [Orden] => filter(cuerpo, \o => len(o.antes) > 0)
+
+accion _poner_los_de_arriba(arriba: InfoClase, datos: [Ex], con_nombre: [Par], poner: accion(text, Ex) -> bool) -> bool {
+    fijo dados = {}
+    fijo suyos = filter(arriba.campos, \c => c.se_da)
+    si len(datos) > len(suyos) { dar falso }
+    bucle i, valor en datos { dados[suyos[i].nombre] = valor }
+    bucle par en con_nombre {
+        fijo campo = filter(suyos, \c => par.clave == Ex.Texto(c.parametro))
+        si len(campo) == 0 { dar falso }
+        dados[campo[0].nombre] = par.valor
+    }
+    bucle campo en arriba.campos {
+        fijo valor = dados[campo.nombre] ?? campo.defecto ?? nulo
+        si valor == nulo {
+            si campo.se_da { dar falso }
+            seguir
+        }
+        si !poner(campo.nombre, valor) { dar falso }
+    }
+    dar verdadero
+}
+
+# Un valor que es el mismo se calcule donde se calcule: no usa variables.
+accion _es_fijo(expr: Ex) -> bool => segun expr {
+    Ex.Nombre(_) | Ex.Llamada(_, _, _, _) | Ex.Anonima(_) | Ex.Comprension(_, _, _, _) | Ex.Espera(_) => segun expr {
+        Ex.Llamada(Ex.Nombre(nombre), [], [], _) => contains(["list", "dict", "set"], nombre)
+        _ => falso
+    }
+    _ => len(filter(hijas_de(expr), \h => !_es_fijo(h))) == 0
+}
+
+# Los atributos que alguien cambia: 'Clase.total += 1'.
+accion _atributos_cambiados(ordenes: [Orden], clases: map, nombre: text) {
+    fijo info = clases[nombre]
+    accion en_destino(destino: Ex) {
+        segun destino {
+            Ex.Campo(Ex.Nombre(suyo), atributo, _) => si contains([nombre, "cls"], suyo) && contains(info.atributos, atributo) { push(info.atributos_que_cambian, atributo) }
+            _ => {}
+        }
+    }
+    accion mirar(varias: [Orden]) {
+        bucle orden en varias {
+            segun orden.clase {
+                Or.Asigna(destinos, _, _, _, _) => { bucle destino en destinos { en_destino(destino) } }
+                Or.Define(funcion) => mirar(funcion.cuerpo)
+                Or.DefineClase(definida) => mirar(definida.cuerpo)
+                _ => {}
+            }
+            bucle bloque en bloques_de(orden) { mirar(bloque) }
+        }
+    }
+    mirar(ordenes)
+}

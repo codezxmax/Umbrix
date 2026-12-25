@@ -52,6 +52,8 @@ fn data_of_a_visitor_is_followed_to_where_it_does_harm() {
         ("accion a(req) => os.run(\"sh\", [\"-c\", \"ls {req.query.x}\"])", "grave 2 SEG-ORDEN"),
         ("accion a(req) => os.run(req.query.x, [])", "grave 2 SEG-PROGRAMA"),
         ("accion a(req) => puente js \"f({req.query.x})\"", "grave 2 SEG-CODIGO"),
+        ("accion a(req) => externo.codigo(\"js\", \"f({req.query.x})\")", "grave 2 SEG-CODIGO"),
+        ("accion a(req) => externo.modulo(\"python\", req.query.x)", "grave 2 SEG-CODIGO"),
         ("accion a(req) => py_run(req.body)", "grave 2 SEG-CODIGO"),
         ("accion a(req) => web.file(\"publico/\" + req.params[\"*\"])", "grave 2 SEG-RUTA"),
         ("accion a(req) => fs.write(path.join(\"datos\", req.query.x), \"\")", "grave 2 SEG-RUTA"),

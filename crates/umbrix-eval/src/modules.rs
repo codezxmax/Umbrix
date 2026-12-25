@@ -14,6 +14,9 @@ use umbrix_parser::Parser;
 /// Set while a bundled app runs: folder where its embedded files were unpacked.
 pub const BUNDLE_DIR_VAR: &str = "UMBRIX_BUNDLE_DIR";
 pub const PACKAGES_DIR: &str = ".umbrix_modules";
+/// Inside the previous one, the libraries of other languages. No package can be called so.
+pub const PYTHON_DIR: &str = ".python";
+pub const NODE_DIR: &str = ".node/node_modules";
 /// Folder of the modules that travel inside the program.
 const EMBEDDED: &str = "<umbrix>";
 
@@ -22,6 +25,29 @@ include!(concat!(env!("OUT_DIR"), "/embedded_std.rs"));
 /// The modules that travel inside this program: name and text.
 pub fn embedded_modules() -> &'static [(&'static str, &'static str)] {
     STD
+}
+
+/// A program that travels inside this one, like `convertidor/main.urx`, ready to run.
+pub fn load_tool(name: &str) -> Result<Project, LoadError> {
+    let (name, text) = TOOLS.iter().find(|(n, _)| *n == name).copied().unwrap_or((name, ""));
+    let path = Path::new(EMBEDDED).join(name);
+    let folder = path.parent().unwrap_or(&path);
+    Project::load(&path.to_string_lossy(), text, folder)
+}
+
+/// A path without `.` nor `..`, which stays inside of where it starts.
+fn plain_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => out.push(name),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Files of `umbrix` itself that a program can read with `umbrix.recurso`: the standard
@@ -97,6 +123,16 @@ fn search_roots(base_dir: &Path) -> Vec<PathBuf> {
     full.ancestors().map(Path::to_path_buf).collect()
 }
 
+/// Where the libraries of another language may be installed for a file of `base_dir`, the
+/// closest first.
+pub(crate) fn foreign_folders(base_dir: &Path, name: &str) -> Vec<PathBuf> {
+    search_roots(base_dir)
+        .into_iter()
+        .map(|root| root.join(PACKAGES_DIR).join(name))
+        .filter(|folder| folder.is_dir())
+        .collect()
+}
+
 /// The folder whose `std/` goes before the one inside the program: the project of the file,
 /// or Umbrix itself for the ones that work on it.
 fn library_root(base_dir: &Path) -> Option<PathBuf> {
@@ -157,6 +193,13 @@ pub fn resolve_module(rel: &str, base_dir: &Path) -> Option<ModuleFile> {
                     .map(|(name, text)| ModuleFile::Embedded(name, text))
             })
             .or_else(|| on_disk(home_dir()?.join(".umbrix")));
+    }
+    if let Ok(inside) = base_dir.strip_prefix(EMBEDDED) {
+        let wanted = plain_path(&inside.join(&file));
+        return TOOLS
+            .iter()
+            .find(|(name, _)| Path::new(name) == wanted)
+            .map(|(name, text)| ModuleFile::Embedded(name, text));
     }
     let local = base_dir.join(&file);
     if local.is_file() {

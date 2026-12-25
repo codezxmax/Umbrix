@@ -1,0 +1,278 @@
+###
+  Fichas de Python: separa el código en palabras, números, textos y signos, y convierte la
+  sangría en fichas que abren y cierran bloques. Los comentarios quedan aparte, por su línea.
+###
+
+usar "arbol"
+
+estructura Ficha {
+    # "nombre", "numero", "texto", "signo", "linea", "entra", "sale" o "fin"
+    clase: text,
+    texto: text,
+    linea: int,
+    # Dónde está en el código.
+    desde: int = 0,
+    hasta: int = 0,
+    # De un texto: las letras que lleva delante, como la f de f"...".
+    prefijo: text = ""
+}
+
+estructura Fichas {
+    fichas: [Ficha],
+    # Los comentarios que ocupan su propia línea, y los que van después de una orden.
+    solos: map,
+    al_lado: map,
+    letras: [text]
+}
+
+fijo _SIGNOS = [
+    "**=", "//=", ">>=", "<<=", "...", "!=", "->", ":=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "@=",
+    "==", "<=", ">=", "**", "//", "<<", ">>", "+", "-", "*", "/", "%", "@", "&", "|", "^", "~", "<", ">", "(", ")",
+    "[", "]", "\{", "\}", ",", ":", ".", ";", "="
+]
+
+accion es_letra_de_nombre(letra: text) -> bool => regex.is_match("^\\w$", letra) || letra > "~"
+
+accion es_cifra(letra: text) -> bool => letra != "" && contains("0123456789", letra)
+
+accion leer_python(codigo: text) -> Fichas {
+    fijo lector = _Lector { letras: split(replace(codigo, "\r\n", "\n"), "") }
+    lector.todo()
+    dar Fichas { fichas: lector.fichas, solos: lector.solos, al_lado: lector.al_lado, letras: lector.letras }
+}
+
+estructura _Lector {
+    letras: [text],
+    pos: int = 0,
+    linea: int = 1,
+    fichas: [Ficha] = [],
+    sangrias: [int] = [0],
+    # Paréntesis, corchetes y llaves abiertos: adentro, los saltos de línea no cuentan.
+    abiertos: int = 0,
+    solos: map = {},
+    al_lado: map = {}
+
+    accion letra(self, lejos: int = 0) -> text {
+        fijo i = self.pos + lejos
+        dar si i < len(self.letras) { self.letras[i] } sino { "" }
+    }
+
+    accion trozo(self, desde: int, hasta: int) -> text => join(cortar(self.letras, desde, hasta), "")
+
+    accion agregar(self, clase: text, texto: text, desde: int) {
+        push(self.fichas, Ficha { clase: clase, texto: texto, linea: self.linea, desde: desde, hasta: self.pos })
+    }
+
+    accion todo(self) {
+        self.sangria()
+        bucle mientras self.pos < len(self.letras) { self.ficha() }
+        fijo ultima = self.fichas[len(self.fichas) - 1] ?? nulo
+        si ultima != nulo && ultima.clase != "linea" { self.agregar("linea", "", self.pos) }
+        bucle mientras len(self.sangrias) > 1 {
+            pop(self.sangrias)
+            self.agregar("sale", "", self.pos)
+        }
+        self.agregar("fin", "el final del archivo", self.pos)
+    }
+
+    # Lo que hay al comienzo de una línea. Las vacías y las de comentarios no cambian el bloque.
+    accion sangria(self) {
+        dato ancho = 0
+        bucle mientras verdadero {
+            segun self.letra() {
+                " " => ancho += 1
+                "\t" => ancho = (ancho / 8 + 1) * 8
+                "\n" => {
+                    ancho = 0
+                    self.linea += 1
+                    self.pos += 1
+                    seguir
+                }
+                "#" => {
+                    self.comentario(verdadero)
+                    seguir
+                }
+                _ => parar
+            }
+            self.pos += 1
+        }
+        si self.pos >= len(self.letras) { dar }
+        fijo actual = self.sangrias[len(self.sangrias) - 1]
+        si ancho > actual {
+            push(self.sangrias, ancho)
+            self.agregar("entra", "", self.pos)
+        }
+        bucle mientras ancho < self.sangrias[len(self.sangrias) - 1] {
+            pop(self.sangrias)
+            self.agregar("sale", "", self.pos)
+        }
+        si ancho != self.sangrias[len(self.sangrias) - 1] {
+            error_de_origen("la sangría no coincide con ninguna anterior", self.linea)
+        }
+    }
+
+    accion comentario(self, solo: bool) {
+        fijo desde = self.pos + 1
+        bucle mientras self.pos < len(self.letras) && self.letra() != "\n" { self.pos += 1 }
+        fijo escrito = self.trozo(desde, self.pos)
+        # '#!/usr/bin/env python' y '# -*- coding' no dicen nada en Umbrix.
+        si self.linea <= 2 && regex.is_match("^!|coding[:=]", escrito) { dar }
+        fijo lugar = si solo { self.solos } sino { self.al_lado }
+        lugar[text(self.linea)] = trim(escrito)
+    }
+
+    accion ficha(self) {
+        fijo letra = self.letra()
+        fijo desde = self.pos
+        si letra == "\n" {
+            self.pos += 1
+            si self.abiertos > 0 {
+                self.linea += 1
+                dar
+            }
+            self.agregar("linea", "", desde)
+            self.linea += 1
+            self.sangria()
+            dar
+        }
+        si contains([" ", "\t", caracter(12)], letra) {
+            self.pos += 1
+            dar
+        }
+        si letra == "#" {
+            self.comentario(falso)
+            dar
+        }
+        si letra == "\\" && self.letra(1) == "\n" {
+            self.pos += 2
+            self.linea += 1
+            dar
+        }
+        si es_cifra(letra) || (letra == "." && es_cifra(self.letra(1))) {
+            self.numero()
+            dar
+        }
+        si letra == "\"" || letra == "'" {
+            self.texto("")
+            dar
+        }
+        si es_letra_de_nombre(letra) {
+            bucle mientras self.letra() != "" && es_letra_de_nombre(self.letra()) { self.pos += 1 }
+            fijo nombre = self.trozo(desde, self.pos)
+            si contains(["\"", "'"], self.letra()) && regex.is_match("(?i)^(r|b|u|f|br|rb|fr|rf)$", nombre) {
+                self.texto(lower(nombre))
+                dar
+            }
+            self.agregar("nombre", nombre, desde)
+            dar
+        }
+        bucle signo en _SIGNOS {
+            si self.trozo(desde, desde + len(signo)) == signo {
+                self.pos += len(signo)
+                si contains("([\{", signo) { self.abiertos += 1 }
+                si contains(")]\}", signo) { self.abiertos = math.max(self.abiertos - 1, 0) }
+                self.agregar("signo", signo, desde)
+                dar
+            }
+        }
+        error_de_origen("no se entiende '{letra}'", self.linea)
+    }
+
+    accion numero(self) {
+        fijo desde = self.pos
+        si self.letra() == "0" && contains("xXbBoO", self.letra(1)) && self.letra(1) != "" {
+            self.pos += 2
+            bucle mientras regex.is_match("^[0-9a-fA-F_]$", self.letra()) { self.pos += 1 }
+        } sino {
+            bucle mientras regex.is_match("^[0-9_.]$", self.letra()) { self.pos += 1 }
+            si contains(["e", "E"], self.letra()) && regex.is_match("^[-+0-9]$", self.letra(1)) {
+                self.pos += 2
+                bucle mientras es_cifra(self.letra()) { self.pos += 1 }
+            }
+        }
+        si contains(["j", "J"], self.letra()) { self.pos += 1 }
+        self.agregar("numero", replace(self.trozo(desde, self.pos), "_", ""), desde)
+    }
+
+    # Un texto queda como se escribió, con sus escapes: los de una plantilla se leen después.
+    accion texto(self, prefijo: text) {
+        fijo desde = self.pos
+        fijo linea = self.linea
+        fijo comilla = self.letra()
+        fijo triple = self.letra(1) == comilla && self.letra(2) == comilla
+        fijo cierre = si triple { comilla + comilla + comilla } sino { comilla }
+        self.pos += len(cierre)
+        fijo inicio = self.pos
+        bucle mientras self.trozo(self.pos, self.pos + len(cierre)) != cierre {
+            fijo letra = self.letra()
+            si letra == "" || (letra == "\n" && !triple) { error_de_origen("falta cerrar un texto", linea) }
+            si letra == "\n" { self.linea += 1 }
+            si letra == "\\" {
+                si self.letra(1) == "\n" { self.linea += 1 }
+                self.pos += 1
+            }
+            self.pos += 1
+        }
+        fijo escrito = self.trozo(inicio, self.pos)
+        self.pos += len(cierre)
+        push(self.fichas, Ficha {
+            clase: "texto", texto: escrito, linea: linea, desde: desde, hasta: self.pos, prefijo: prefijo
+        })
+    }
+}
+
+fijo _ESCAPES = {
+    "n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", "\"": "\"", "a": caracter(7), "b": caracter(8),
+    "f": caracter(12), "v": caracter(11), "\n": ""
+}
+
+# El texto que valen unas letras escritas entre comillas.
+accion sin_escapes(escrito: text, linea: int) -> text {
+    si !contains(escrito, "\\") { dar escrito }
+    fijo letras = split(escrito, "")
+    fijo salida: [text] = []
+    dato i = 0
+    bucle mientras i < len(letras) {
+        si letras[i] != "\\" || i + 1 >= len(letras) {
+            push(salida, letras[i])
+            i += 1
+            seguir
+        }
+        fijo que = letras[i + 1]
+        i += 2
+        si contains(_ESCAPES, que) {
+            push(salida, _ESCAPES[que])
+            seguir
+        }
+        fijo largo = segun que { "x" => 2, "u" => 4, "U" => 8, _ => 0 }
+        si largo > 0 {
+            push(salida, _caracter_escrito(join(cortar(letras, i, i + largo), ""), 16, linea))
+            i += largo
+            seguir
+        }
+        # Octal: '\0', '\033'
+        si contains("01234567", que) {
+            dato cifras = que
+            bucle mientras len(cifras) < 3 && i < len(letras) && contains("01234567", letras[i]) {
+                cifras += letras[i]
+                i += 1
+            }
+            push(salida, _caracter_escrito(cifras, 8, linea))
+            seguir
+        }
+        si que == "N" { error_de_origen("los caracteres con nombre (\\N) no se convierten: escribe el carácter", linea) }
+        # Python deja la barra si no sabe qué es.
+        push(salida, "\\" + que)
+    }
+    dar join(salida, "")
+}
+
+accion _caracter_escrito(cifras: text, base: int, linea: int) -> text {
+    dato total = 0
+    bucle cifra en split(lower(cifras), "") {
+        fijo valor = posicion("0123456789abcdef", cifra)
+        si valor < 0 || valor >= base { error_de_origen("un escape no está bien escrito", linea) }
+        total = total * base + valor
+    }
+    dar caracter(total) ?? error_de_origen("un escape no es una letra que exista", linea)
+}

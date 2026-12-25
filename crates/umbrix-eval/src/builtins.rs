@@ -2,6 +2,7 @@
 
 use crate::channel::{Channel, Received, Turn};
 use crate::exec::{fail, too_big, Fail, Res};
+use crate::remote::object;
 use crate::snapshot::Snapshot;
 use crate::text::Text;
 use crate::value::Value;
@@ -139,6 +140,10 @@ impl Interpreter {
         if let Some(result) = self.call_own(name, args, span) {
             return result;
         }
+        // Before the usual ones, which do not know what to do with objects of others.
+        if let Some(result) = self.call_remote(name, args, span) {
+            return result;
+        }
         if let Some(result) = basics::call(name, args) {
             return result.map_err(|e| fail(e, span));
         }
@@ -153,7 +158,11 @@ impl Interpreter {
         }
         let message = basics::misfit(name, args)
             .unwrap_or_else(|| format!("Argumentos inválidos para {}()", name));
-        Err(fail(message, span))
+        let mut e = fail(message, span);
+        if args.iter().any(|v| object(v).is_some()) {
+            e.hint = Some("Hay un objeto de otro lenguaje: cópialo a Umbrix con externo.valor(x)".into());
+        }
+        Err(e)
     }
 
     fn call_own(&mut self, name: &str, args: &[Value], span: Span) -> Option<Res<Value>> {

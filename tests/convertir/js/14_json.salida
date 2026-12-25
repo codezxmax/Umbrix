@@ -1,0 +1,19 @@
+{"nombre":"Ana","notas":[5,6.5,7],"activo":true,"nada":null,"dir":{"calle":"Uno"}}
+{
+  "nombre": "Ana",
+  "notas": [
+    5,
+    6.5,
+    7
+  ],
+  "activo": true,
+  "nada": null,
+  "dir": {
+    "calle": "Uno"
+  }
+}
+6.5 Uno true
+4 3
+Uno Dos
+json malo SyntaxError
+[1,"a",[],{}] "con \"comillas\""

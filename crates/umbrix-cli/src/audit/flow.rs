@@ -1020,6 +1020,11 @@ impl<'a> Flow<'a> {
                 self.sink(Danger::Path, &arg(1), at, &shown);
                 Value::default()
             }
+            // Code, or the name of a library, which also runs.
+            "externo.codigo" | "externo.modulo" => {
+                self.sink(Danger::Code, &arg(1), at, &shown);
+                Value::default()
+            }
             "os.run" => {
                 self.run(args, &values, at);
                 Value::default()

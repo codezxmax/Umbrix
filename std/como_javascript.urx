@@ -1,0 +1,1289 @@
+###
+  Lo que JavaScript hace de otra manera que Umbrix, para los programas que vienen de él: cómo
+  muestra los valores, qué es verdadero, los índices que se salen de una lista, Map, Set y Date.
+  'umbrix convertir' lo usa cuando no puede saber el tipo de algo; también sirve escrito a mano.
+
+  Ejemplo:
+    usar "std/como_javascript"
+    decir js_mostrar([1, "dos", { tres: nulo }])   # [ 1, 'dos', { tres: null } ]
+    decir js_dividir(7, 2)                         # 3.5
+    decir js_ordenar([10, 9, 1])                   # [1, 10, 9], porque compara textos
+
+  JavaScript tiene dos nadas, 'null' y 'undefined', y Umbrix una: nulo. Donde importa cuál es, se
+  dice en 'vacio'.
+###
+
+# ---------- Mostrar ----------
+
+fijo JS_INFINITO = 1e308 * 10.0
+fijo JS_NAN = JS_INFINITO - JS_INFINITO
+
+accion js_es_nan(valor: any) -> bool => type_of(valor) == "float" && text(valor) == "NaN"
+
+accion js_es_finito(valor: any) -> bool => type_of(valor) == "int"
+    || type_of(valor) == "float" && !js_es_nan(valor) && valor != JS_INFINITO && valor != -JS_INFINITO
+
+# Un número como lo escribe JavaScript.
+accion _numero_escrito(valor: any) -> text {
+    si type_of(valor) == "int" { dar text(valor) }
+    si js_es_nan(valor) { dar "NaN" }
+    si valor == JS_INFINITO { dar "Infinity" }
+    si valor == -JS_INFINITO { dar "-Infinity" }
+    si valor == 0.0 { dar "0" }
+    fijo escrito = text(valor)
+    fijo tamano = math.abs(valor)
+    si tamano < 1e21 && tamano >= 1e-6 { dar escrito }
+    # 1.5e+300 y 2e-7
+    fijo sin_signo = replace(escrito, "-", "")
+    fijo cifras = replace(sin_signo, ".", "")
+    fijo punto = posicion(sin_signo, ".")
+    fijo ceros = len(regex.search("^0*", cifras)?.texto ?? "")
+    fijo exponente = (si punto < 0 { len(cifras) } sino { punto }) - ceros - 1
+    fijo utiles = regex.replace("0+$", "", cortar(cifras, ceros))
+    fijo mantisa = si len(utiles) > 1 { cortar(utiles, 0, 1) + "." + cortar(utiles, 1) } sino { utiles }
+    dar "{si valor < 0.0 { "-" } sino { "" }}{mantisa}e{si exponente < 0 { "-" } sino { "+" }}{int(math.abs(exponente))}"
+}
+
+# Lo que da String(valor) o `${valor}`.
+accion js_texto(valor: any, vacio: text = "undefined") -> text => segun type_of(valor) {
+    "text" => valor
+    "int" | "float" => _numero_escrito(valor)
+    "bool" => si valor { "true" } sino { "false" }
+    "void" => vacio
+    "list" => js_juntar(valor, ",")
+    "map" => "[object Object]"
+    "JsMapa" => "[object Map]"
+    "JsConjunto" => "[object Set]"
+    "JsFecha" => valor.completa()
+    "JsRegular" => "/{valor.patron}/{valor.marcas}"
+    "act" => fallar("mostrar una acción como texto da su código en JavaScript, y en Umbrix no se puede")
+    _ => valor.a_texto() ?? "[object Object]"
+}
+
+fijo _ANCHO = 80
+
+estructura _Vista {
+    sangria: int = 0,
+    # Hasta dónde bajó lo último que se mostró: con eso se decide si cabe en una línea.
+    fondo: int = 0
+
+    accion valor(self, valor: any, hondo: int, vacio: text = "null") -> text {
+        fijo clase = type_of(valor)
+        segun clase {
+            "text" => dar _entre_comillas(valor)
+            "void" => dar vacio
+            "act" => dar "[Function (anonymous)]"
+            "float" si valor == 0.0 && starts_with(text(valor), "-") => dar "-0"
+            "int" | "float" | "bool" | "JsRegular" => dar js_texto(valor)
+            "JsFecha" => dar valor.toISOString()
+            "list" => {
+                si len(valor) == 0 { dar "[]" }
+                si hondo > 2 { dar "[Array]" }
+                dar self.partes(hondo, "", "[", "]", valor, \mas { dar self.lista(valor, mas) })
+            }
+            "JsMapa" => {
+                si valor.size == 0 { dar "Map(0) \{\}" }
+                si hondo > 2 { dar "[Map]" }
+                dar self.partes(hondo, "Map({valor.size})", "\{", "\}", nulo, \mas => map(valor.entradas(), \par => "{self.adentro(par[0], mas)} => {self.adentro(par[1], mas)}"))
+            }
+            "JsConjunto" => {
+                si valor.size == 0 { dar "Set(0) \{\}" }
+                si hondo > 2 { dar "[Set]" }
+                dar self.partes(hondo, "Set({valor.size})", "\{", "\}", nulo, \mas => map(valor.elementos(), \x => self.adentro(x, mas)))
+            }
+            _ => {}
+        }
+        fijo nombres = js_claves(valor)
+        fijo base = si clase == "map" { "" } sino { clase }
+        si len(nombres) == 0 { dar trim("{base} \{\}") }
+        si hondo > 2 { dar "[{si base == "" { "Object" } sino { base }}]" }
+        dar self.partes(hondo, base, "\{", "\}", nulo, \mas => map(nombres, \n => self.campo(n, valor[n], mas)))
+    }
+
+    accion lista(self, valor: [any], hondo: int) -> [text] {
+        fijo salida = map(cortar(valor, 0, 100), \x => self.adentro(x, hondo))
+        fijo faltan = len(valor) - 100
+        si faltan > 0 { push(salida, "... {faltan} more item{si faltan > 1 { "s" } sino { "" }}") }
+        dar salida
+    }
+
+    accion campo(self, nombre: text, valor: any, hondo: int) -> text =>
+        "{_clave_escrita(nombre)}: {si type_of(valor) == "act" { "[Function: {nombre}]" } sino { self.adentro(valor, hondo) }}"
+
+    accion adentro(self, valor: any, hondo: int) -> text {
+        self.sangria += 2
+        fijo escrito = self.valor(valor, hondo)
+        self.sangria -= 2
+        dar escrito
+    }
+
+    accion partes(self, hondo: int, base: text, abre: text, cierra: text, lista: any, adentro: any) -> text {
+        self.fondo = hondo + 1
+        dato salida: [text] = adentro(hondo + 1)
+        fijo cuantas = len(salida)
+        si lista != nulo && cuantas > 6 { salida = _en_columnas(salida, lista, self.sangria) }
+        fijo inicio = si base == "" { abre } sino { "{base} {abre}" }
+        si self.fondo - (hondo + 1) < 3 && cuantas == len(salida) {
+            # Todo en una línea, si cabe.
+            fijo junto = join(salida, ", ")
+            fijo largo = reducir(salida, len(salida) * 2 + self.sangria + len(abre) + len(base) + 10, \total, parte => total + len(parte))
+            si largo <= _ANCHO && !contains(junto, "\n") { dar "{inicio} {junto} {cierra}" }
+        }
+        fijo margen = "\n" + js_repetir(" ", self.sangria)
+        dar "{inicio}{margen}  {join(salida, ",{margen}  ")}{margen}{cierra}"
+    }
+}
+
+accion _clave_escrita(nombre: text) -> text => si regex.is_match("^[a-zA-Z_][a-zA-Z_0-9]*$", nombre) { nombre } sino { _entre_comillas(nombre) }
+
+accion _entre_comillas(texto: text) -> text {
+    dato escrito = replace(texto, "\\", "\\\\") |> replace("\n", "\\n") |> replace("\t", "\\t") |> replace("\r", "\\r")
+    fijo comilla = si !contains(texto, "'") { "'" } sino si !contains(texto, "\"") { "\"" } sino si !contains(texto, "`") { "`" } sino { "'" }
+    si comilla == "'" { escrito = replace(escrito, "'", "\\'") }
+    dar comilla + escrito + comilla
+}
+
+# Una lista larga va en columnas parejas.
+accion _en_columnas(salida: [text], lista: any, sangria: int) -> [text] {
+    fijo cuantas = si len(lista) > 100 { 100 } sino { len(salida) }
+    fijo largos = map(cortar(salida, 0, cuantas), \x => len(x))
+    fijo mayor = \a, b => si b > a { b } sino { a }
+    fijo maximo = reducir(largos, 0, mayor)
+    fijo total = reducir(largos, 0, \a, b => a + b + 2)
+    fijo ancho = maximo + 2
+    si ancho * 3 + sangria >= _ANCHO || !(float(total) / float(ancho) > 5.0 || maximo <= 6) { dar salida }
+    fijo desvio = math.sqrt(float(ancho) - float(total) / float(len(salida)))
+    fijo parejo = math.max(float(ancho) - 3.0 - desvio, 1.0)
+    fijo caben = js_redondear(math.sqrt(2.5 * parejo * float(cuantas)) / parejo)
+    fijo columnas = int(math.min(math.min(caben, (_ANCHO - sangria) / ancho), 12))
+    si columnas <= 1 { dar salida }
+    fijo anchos = map(0..columnas, \c => reducir(filter(0..cuantas, \j => j % columnas == c), 0, \a, j => mayor(a, largos[j])) + 2)
+    fijo son_numeros = len(filter(lista, \x => !contains(["int", "float"], type_of(x)))) == 0
+    fijo filas: [text] = []
+    dato i = 0
+    bucle mientras i < cuantas {
+        fijo hasta = int(math.min(i + columnas, cuantas))
+        dato fila = ""
+        bucle j en i..hasta {
+            fijo es_ultimo = j == hasta - 1
+            fijo escrito = salida[j] + (si es_ultimo { "" } sino { ", " })
+            fijo suyo = anchos[j - i] - (si es_ultimo { 2 } sino { 0 })
+            fila += si son_numeros { js_rellenar_inicio(escrito, suyo) } sino si es_ultimo { escrito } sino { js_rellenar_final(escrito, suyo) }
+        }
+        push(filas, fila)
+        i += columnas
+    }
+    si len(salida) > cuantas { push(filas, salida[cuantas]) }
+    dar filas
+}
+
+# Un valor como se ve dentro de otro: los textos llevan comillas.
+accion js_mostrar_adentro(valor: any) -> text => _Vista {}.valor(valor, 0)
+
+# Lo que muestra console.log(valor).
+accion js_mostrar(valor: any, vacio: text = "undefined") -> text => si type_of(valor) == "text" { valor } sino { _Vista {}.valor(valor, 0, vacio) }
+
+# ---------- Números ----------
+
+accion js_dividir(a: any, b: any) {
+    fijo x = js_numero(a)
+    fijo y = js_numero(b)
+    si y == 0 { dar si x == 0 || js_es_nan(x) { JS_NAN } sino si x > 0 { JS_INFINITO } sino { -JS_INFINITO } }
+    dar si type_of(x) == "int" && type_of(y) == "int" && x % y == 0 { x / y } sino { float(x) / float(y) }
+}
+
+accion js_resto(a: any, b: any) {
+    fijo x = js_numero(a)
+    fijo y = js_numero(b)
+    dar si y == 0 { JS_NAN } sino { x % y }
+}
+
+accion js_potencia(a: any, b: any) {
+    fijo x = js_numero(a)
+    fijo y = js_numero(b)
+    si type_of(x) != "int" || type_of(y) != "int" || y < 0 { dar math.pow(float(x), float(y)) }
+    dato total = 1
+    bucle _i en 0..y {
+        fijo hasta_aqui = total
+        fijo intento = intentar(\() => hasta_aqui * x)
+        # No cabe en un entero de Umbrix.
+        si !intento.ok { dar math.pow(float(x), float(y)) }
+        total = intento.valor
+    }
+    dar total
+}
+
+# 'a + b' cuando no se sabe si suma o junta textos.
+accion js_sumar(a: any, b: any) {
+    fijo es_numero = \x => contains(["int", "float", "bool", "void"], type_of(x))
+    dar si es_numero(a) && es_numero(b) { js_numero(a) + js_numero(b) } sino { js_texto(a) + js_texto(b) }
+}
+
+# Number(valor). 'nulo' es 0, como null.
+accion js_numero(valor: any) => segun type_of(valor) {
+    "int" | "float" => valor
+    "bool" => si valor { 1 } sino { 0 }
+    "void" => 0
+    "text" => _leer_numero(trim(valor))
+    "JsFecha" => valor.getTime()
+    "list" => _leer_numero(js_texto(valor))
+    _ => JS_NAN
+}
+
+accion _leer_numero(escrito: text) {
+    si escrito == "" { dar 0 }
+    si regex.is_match("^[-+]?[0-9]+$", escrito) { dar int(escrito) ?? float(escrito) }
+    si regex.is_match("^[-+]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([eE][-+]?[0-9]+)?$", escrito) { dar js_entero_si_cabe(float(escrito)) }
+    fijo en_base = regex.search("^0([xXbBoO])([0-9a-fA-F]+)$", escrito)
+    si en_base != nulo { dar js_entero(en_base.grupos[1], segun lower(en_base.grupos[0]) { "x" => 16, "b" => 2, _ => 8 }) }
+    dar segun escrito { "Infinity" | "+Infinity" => JS_INFINITO, "-Infinity" => -JS_INFINITO, _ => JS_NAN }
+}
+
+# 5.0 es 5: en JavaScript son el mismo número.
+accion js_entero_si_cabe(valor: float) => si math.abs(valor) < 9e15 && valor % 1.0 == 0.0 { int(valor) } sino { valor }
+
+fijo _CIFRAS = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+# parseInt(texto, base): lee mientras haya cifras.
+accion js_entero(valor: any, base: any = nulo) {
+    dato escrito = lower(trim(js_texto(valor)))
+    dato con = si base == nulo || base == 0 { 10 } sino { base }
+    fijo signo = si starts_with(escrito, "-") { -1 } sino { 1 }
+    si starts_with(escrito, "-") || starts_with(escrito, "+") { escrito = cortar(escrito, 1) }
+    si starts_with(escrito, "0x") && (con == 16 || base == nulo) {
+        escrito = cortar(escrito, 2)
+        con = 16
+    }
+    dato total = 0
+    dato leidas = 0
+    bucle cifra en split(escrito, "") {
+        fijo suyo = posicion(_CIFRAS, cifra)
+        si suyo < 0 || suyo >= con { parar }
+        total = total * con + suyo
+        leidas += 1
+    }
+    dar si leidas == 0 { JS_NAN } sino { total * signo }
+}
+
+# parseFloat(texto)
+accion js_decimal(valor: any) {
+    fijo encontrado = regex.search("^[-+]?(Infinity|([0-9]+\\.?[0-9]*|\\.[0-9]+)([eE][-+]?[0-9]+)?)", trim(js_texto(valor)))
+    dar si encontrado == nulo { JS_NAN } sino { _leer_numero(encontrado.texto) }
+}
+
+accion js_es_entero(valor: any) -> bool => js_es_finito(valor) && (type_of(valor) == "int" || valor % 1.0 == 0.0)
+
+# Math.round: el medio va hacia arriba, también en los negativos.
+accion js_redondear(valor: any) {
+    si type_of(valor) == "int" || !js_es_finito(valor) { dar valor }
+    fijo abajo = math.floor(valor)
+    dar si valor - float(abajo) >= 0.5 { abajo + 1 } sino { abajo }
+}
+
+# Math.floor, Math.ceil y Math.trunc de algo que puede ser infinito o no ser un número.
+accion js_piso(valor: any) => si type_of(js_numero(valor)) == "int" || !js_es_finito(js_numero(valor)) { js_numero(valor) } sino { math.floor(js_numero(valor)) }
+accion js_techo(valor: any) => si type_of(js_numero(valor)) == "int" || !js_es_finito(js_numero(valor)) { js_numero(valor) } sino { math.ceil(js_numero(valor)) }
+accion js_sin_decimales(valor: any) => si type_of(js_numero(valor)) == "int" || !js_es_finito(js_numero(valor)) { js_numero(valor) } sino { int(js_numero(valor)) }
+
+accion js_raiz(valor: any) => si js_numero(valor) < 0 { JS_NAN } sino { js_entero_si_cabe(math.sqrt(js_numero(valor))) }
+accion js_raiz_cubica(valor: any) {
+    fijo x = js_numero(valor)
+    fijo raiz = js_signo(x) * math.pow(math.abs(float(x)), 1.0 / 3.0)
+    # La de 27 es 3 justo.
+    fijo entera = js_redondear(raiz)
+    dar si entera * entera * entera == x { entera } sino { raiz }
+}
+accion js_logaritmo(valor: any, base: int = 0) {
+    fijo x = js_numero(valor)
+    si x < 0 { dar JS_NAN }
+    si x == 0 { dar -JS_INFINITO }
+    si base == 10 { dar math.log10(x) }
+    si base != 2 { dar math.log(x) }
+    fijo cercano = js_redondear(math.log(x) / math.log(2))
+    dar si math.pow(2.0, float(cercano)) == float(x) { cercano } sino { math.log(x) / math.log(2) }
+}
+
+accion js_minimo(varios: [any]) => reducir(map(varios, js_numero), JS_INFINITO, \a, b => si js_es_nan(a) || js_es_nan(b) { JS_NAN } sino si b < a { b } sino { a })
+accion js_maximo(varios: [any]) => reducir(map(varios, js_numero), -JS_INFINITO, \a, b => si js_es_nan(a) || js_es_nan(b) { JS_NAN } sino si b > a { b } sino { a })
+accion js_signo(valor: any) => si valor > 0 { 1 } sino si valor < 0 { -1 } sino { valor }
+
+# valor.toFixed(cifras), a partir del valor exacto que guarda el decimal.
+accion js_fijo(valor: any, cifras: int = 0) -> text {
+    si !js_es_finito(valor) { dar js_texto(valor) }
+    si cifras < 0 || cifras > 100 { fallar("RangeError: toFixed() digits argument must be between 0 and 100") }
+    si type_of(valor) == "int" { dar text(valor) + (si cifras > 0 { "." + js_repetir("0", cifras) } sino { "" }) }
+    fijo entera = math.floor(math.abs(valor))
+    dato resto = math.abs(valor) - float(entera)
+    fijo decimales: [int] = []
+    bucle _i en 0..cifras {
+        fijo [cifra, queda] = _por_diez(resto)
+        push(decimales, cifra)
+        resto = queda
+    }
+    dato sube = resto >= 0.5
+    bucle i en reverse(0..len(decimales)) {
+        si !sube { parar }
+        sube = decimales[i] == 9
+        decimales[i] = si sube { 0 } sino { decimales[i] + 1 }
+    }
+    fijo escrito = text(si sube { entera + 1 } sino { entera }) + (si cifras > 0 { "." + join(map(decimales, \d => text(d)), "") } sino { "" })
+    dar si valor < 0.0 { "-" + escrito } sino { escrito }
+}
+
+# La primera cifra de resto * 10 y lo que queda. 8 * resto y 2 * resto son exactos, así que nada
+# se redondea.
+accion _por_diez(resto: float) -> [any] {
+    fijo a = resto * 8.0
+    fijo b = resto * 2.0
+    fijo cifra = math.floor(a) + math.floor(b)
+    fijo x = a - float(math.floor(a))
+    fijo y = b - float(math.floor(b))
+    dar si x >= 0.5 && y >= 0.5 { [cifra + 1, (x - 0.5) + (y - 0.5)] } sino si x + y >= 1.0 { [cifra + 1, x - (1.0 - y)] } sino { [cifra, x + y] }
+}
+
+# valor.toString(base)
+accion js_en_base(valor: any, base: int) -> text {
+    si base == 10 { dar js_texto(valor) }
+    si !js_es_entero(valor) { fallar("mostrar un decimal en base {base} no está hecho") }
+    dato resto = int(math.abs(valor))
+    si resto == 0 { dar "0" }
+    fijo cifras: [text] = []
+    bucle mientras resto > 0 {
+        push(cifras, _CIFRAS[resto % base])
+        resto = resto / base
+    }
+    dar (si valor < 0 { "-" } sino { "" }) + join(reverse(cifras), "")
+}
+
+# valor.toLocaleString() con comas, como en inglés de Estados Unidos.
+accion js_con_comas(valor: any, minimo: int = 0, maximo: int = 3) -> text {
+    fijo partes = split(js_fijo(math.abs(valor), int(math.max(minimo, maximo))), ".")
+    dato decimales = partes[1] ?? ""
+    bucle mientras len(decimales) > minimo && ends_with(decimales, "0") { decimales = cortar(decimales, 0, len(decimales) - 1) }
+    dato grupos: [text] = []
+    dato resto = partes[0]
+    bucle mientras len(resto) > 3 {
+        grupos = [cortar(resto, len(resto) - 3), ...grupos]
+        resto = cortar(resto, 0, len(resto) - 3)
+    }
+    dar (si valor < 0 { "-" } sino { "" }) + join([resto, ...grupos], ",") + (si decimales == "" { "" } sino { "." + decimales })
+}
+
+# Los operadores de bits de JavaScript trabajan con 32 bits.
+accion js_a_32(valor: any) -> int {
+    fijo x = js_numero(valor)
+    si !js_es_finito(x) { dar 0 }
+    fijo entero = bits.y(int(x), 0xFFFFFFFF)
+    dar si entero >= 0x80000000 { entero - 0x100000000 } sino { entero }
+}
+
+accion js_bits(op: text, a: any, b: any) -> int {
+    fijo x = js_a_32(a)
+    fijo y = js_a_32(b)
+    fijo cuantos = bits.y(y, 31)
+    dar segun op {
+        "&" => bits.y(x, y)
+        "|" => bits.o(x, y)
+        "^" => bits.xor(x, y)
+        "<<" => js_a_32(bits.izquierda(x, cuantos))
+        ">>" => bits.derecha(x, cuantos)
+        _ => bits.derecha(bits.y(x, 0xFFFFFFFF), cuantos)
+    }
+}
+
+# ---------- Verdadero, igual y orden ----------
+
+accion js_cierto(valor: any) -> bool => segun type_of(valor) {
+    "bool" => valor
+    "void" => falso
+    "int" => valor != 0
+    "float" => valor != 0.0 && !js_es_nan(valor)
+    "text" => valor != ""
+    _ => verdadero
+}
+
+# 'a || b' y 'a && b' dan uno de los dos.
+accion js_o(a: any, b: any) => si js_cierto(a) { a } sino { b }
+accion js_y(a: any, b: any) => si js_cierto(a) { b } sino { a }
+
+# 'a == b', que convierte lo que haga falta.
+accion js_parecido(a: any, b: any) -> bool {
+    fijo clase_a = type_of(a)
+    fijo clase_b = type_of(b)
+    si clase_a == clase_b { dar a == b }
+    si clase_a == "void" || clase_b == "void" { dar falso }
+    fijo es_simple = \c => contains(["int", "float", "bool", "text"], c)
+    dar si es_simple(clase_a) && es_simple(clase_b) { js_numero(a) == js_numero(b) } sino { js_texto(a) == js_texto(b) }
+}
+
+# -1, 0 o 1, y 2 si no se pueden comparar. Los textos van por el código de cada letra.
+accion js_comparar(a: any, b: any) -> int {
+    si type_of(a) == "text" && type_of(b) == "text" { dar si a == b { 0 } sino si a < b { -1 } sino { 1 } }
+    fijo x = js_numero(a)
+    fijo y = js_numero(b)
+    si js_es_nan(x) || js_es_nan(y) { dar 2 }
+    dar si x == y { 0 } sino si x < y { -1 } sino { 1 }
+}
+
+# typeof valor
+accion js_tipo(valor: any) -> text => segun type_of(valor) {
+    "int" | "float" => "number"
+    "text" => "string"
+    "bool" => "boolean"
+    "void" => "undefined"
+    "act" => "function"
+    _ => "object"
+}
+
+# ---------- Listas ----------
+
+# lista.join(separador): nulo no deja nada.
+accion js_juntar(lista: any, separador: text = ",") -> text => join(map(js_lista(lista), \x => js_texto(x, "")), separador)
+
+# Los elementos de algo que se puede recorrer.
+accion js_lista(valor: any) -> [any] => segun type_of(valor) {
+    "list" => valor
+    "text" => split(valor, "")
+    "JsMapa" => valor.entradas()
+    "map" | "void" | "int" | "float" | "bool" | "act" => fallar("TypeError: {js_tipo(valor)} is not iterable")
+    _ => valor.elementos()
+}
+
+# Las acciones que también reciben la posición.
+accion js_mapear(lista: any, hacer: any) -> [any] {
+    fijo todas = js_lista(lista)
+    dar map(0..len(todas), \i => hacer(todas[i], i))
+}
+
+accion js_filtrar(lista: any, cumple: any) -> [any] {
+    fijo todas = js_lista(lista)
+    dar map(filter(0..len(todas), \i => js_cierto(cumple(todas[i], i))), \i => todas[i])
+}
+
+accion js_buscar(lista: any, cumple: any) {
+    bucle x en lista { si js_cierto(cumple(x)) { dar x } }
+    dar nulo
+}
+
+accion js_buscar_posicion(lista: any, cumple: any) -> int {
+    bucle i, x en lista { si js_cierto(cumple(x)) { dar i } }
+    dar -1
+}
+
+accion js_buscar_ultimo(lista: any, cumple: any) => js_buscar(reverse(lista), cumple)
+
+accion js_alguno(lista: any, cumple: any) -> bool => js_buscar_posicion(lista, cumple) >= 0
+accion js_todos(lista: any, cumple: any) -> bool => js_buscar_posicion(lista, \x => !js_cierto(cumple(x))) < 0
+
+# reduce sin valor inicial empieza con el primero.
+accion js_reducir(lista: [any], hacer: any) {
+    si len(lista) == 0 { fallar("TypeError: Reduce of empty array with no initial value") }
+    dar reducir(cortar(lista, 1), lista[0], hacer)
+}
+
+accion js_reducir_con_posicion(lista: [any], inicial: any, hacer: any) => reducir(0..len(lista), inicial, \total, i => hacer(total, lista[i], i))
+
+# Un tramo de una lista o un texto; los negativos cuentan desde el final.
+accion js_tramo(valor: any, desde: any = 0, hasta: any = nulo) {
+    fijo [a, b] = _limites(len(valor), desde, hasta)
+    dar cortar(valor, a, int(math.max(a, b)))
+}
+
+accion _limites(largo: int, desde: any, hasta: any) -> [int] {
+    fijo dentro = \x => int(math.max(0, math.min(largo, si x < 0 { largo + x } sino { x })))
+    dar [dentro(js_numero(desde)), si hasta == nulo { largo } sino { dentro(js_numero(hasta)) }]
+}
+
+# valor[i]: nulo si no está.
+accion js_en(valor: any, i: any) {
+    fijo clase = type_of(valor)
+    si clase == "void" { fallar("TypeError: Cannot read properties of undefined (reading '{js_texto(i)}')") }
+    si clase != "list" && clase != "text" { dar valor[js_texto(i)] ?? nulo }
+    fijo lugar = si type_of(i) == "text" { js_numero(i) } sino { i }
+    si !js_es_entero(lugar) || lugar < 0 || lugar >= len(valor) { dar nulo }
+    dar valor[int(lugar)]
+}
+
+# lista.at(i)
+accion js_at(valor: any, i: int) => js_en(valor, si i < 0 { len(valor) + i } sino { i })
+
+# valor[i] = nuevo, que puede agrandar la lista.
+accion js_poner(donde: any, i: any, valor: any) {
+    si type_of(donde) != "list" {
+        donde[js_texto(i)] = valor
+        dar
+    }
+    si !js_es_entero(i) || i < 0 { fallar("la posición {js_texto(i)} no es de una lista") }
+    bucle mientras len(donde) < i { push(donde, nulo) }
+    si i == len(donde) { push(donde, valor) } sino { donde[int(i)] = valor }
+}
+
+accion js_sacar(lista: [any]) => si len(lista) == 0 { nulo } sino { pop(lista) }
+
+accion js_vaciar(lista: [any]) { bucle mientras len(lista) > 0 { pop(lista) } }
+
+accion js_reemplazar(lista: [any], nuevos: [any]) {
+    fijo copia = [...nuevos]
+    js_vaciar(lista)
+    bucle x en copia { push(lista, x) }
+}
+
+# lista.push(...otros)
+accion js_extender(lista: [any], otros: [any]) -> int {
+    bucle x en [...otros] { push(lista, x) }
+    dar len(lista)
+}
+
+# lista.forEach(hacer), y lo mismo de Map y Set.
+accion js_por_cada(valor: any, hacer: any) {
+    fijo pares = segun type_of(valor) {
+        "JsMapa" => map(valor.entradas(), \p => [p[1], p[0]])
+        "JsConjunto" => map(valor.elementos(), \x => [x, x])
+        _ => map(js_enumerar(valor), \p => [p[1], p[0]])
+    }
+    bucle par en pares { hacer(par[0], par[1]) }
+}
+
+# Llama a una acción con los datos que recibe: si sobran no van, y si faltan son nulos, salvo los
+# que tienen un valor por defecto.
+accion js_llamar(hacer: any, datos: [any]) {
+    fijo suyos = umbrix.firma(hacer).parametros
+    fijo pide = len(filter(suyos, \p => !p.opcional))
+    dar hacer(...[...cortar(datos, 0, len(suyos)), ...map(len(datos)..math.max(pide, len(datos)), \_i => nulo)])
+}
+
+# delete objeto[clave]
+accion js_borrar(objeto: any, clave: any) {
+    fijo suya = js_texto(clave)
+    si js_tiene(objeto, suya) { quitar(objeto, suya) }
+}
+
+# lista.length = n
+accion js_largo(lista: [any], cuantos: int) {
+    bucle mientras len(lista) > cuantos { pop(lista) }
+    bucle mientras len(lista) < cuantos { push(lista, nulo) }
+}
+
+accion js_sacar_primero(lista: [any]) {
+    si len(lista) == 0 { dar nulo }
+    fijo primero = lista[0]
+    js_reemplazar(lista, cortar(lista, 1))
+    dar primero
+}
+
+accion js_poner_primero(lista: [any], nuevos: [any]) -> int {
+    js_reemplazar(lista, [...nuevos, ...lista])
+    dar len(lista)
+}
+
+# lista.splice(desde, cuantos, ...nuevos): da los que quitó.
+accion js_empalmar(lista: [any], desde: int, cuantos: any = nulo, nuevos: [any] = []) -> [any] {
+    fijo a = _limites(len(lista), desde, nulo)[0]
+    fijo b = si cuantos == nulo { len(lista) } sino { int(math.min(len(lista), a + math.max(cuantos, 0))) }
+    fijo quitados = cortar(lista, a, b)
+    js_reemplazar(lista, [...cortar(lista, 0, a), ...nuevos, ...cortar(lista, b)])
+    dar quitados
+}
+
+accion js_invertir(lista: [any]) -> [any] {
+    js_reemplazar(lista, reverse(lista))
+    dar lista
+}
+
+accion js_llenar(lista: [any], valor: any, desde: any = 0, hasta: any = nulo) -> [any] {
+    fijo [a, b] = _limites(len(lista), desde, hasta)
+    bucle i en a..b { lista[i] = valor }
+    dar lista
+}
+
+# new Array(n): Umbrix no tiene huecos, así que son nulos.
+accion js_nueva_lista(cuantos: int) -> [any] => map(0..cuantos, \_i => nulo)
+
+accion js_aplanar(lista: [any], hondo: any = 1) -> [any] {
+    fijo salida: [any] = []
+    bucle x en lista {
+        si type_of(x) == "list" && hondo > 0 { js_extender(salida, js_aplanar(x, hondo - 1)) } sino { push(salida, x) }
+    }
+    dar salida
+}
+
+# lista.sort(comparar): ordena la misma lista y la da. Sin 'comparar', los compara como textos.
+accion js_ordenar(lista: [any], comparar: any = nulo) -> [any] {
+    fijo va_despues = \a, b => si comparar == nulo { js_comparar(js_texto(a), js_texto(b)) > 0 } sino { js_numero(comparar(a, b)) > 0 }
+    dato actual = [...lista]
+    dato ancho = 1
+    bucle mientras ancho < len(actual) {
+        fijo juntos: [any] = []
+        dato inicio = 0
+        bucle mientras inicio < len(actual) {
+            fijo medio = int(math.min(inicio + ancho, len(actual)))
+            fijo fin = int(math.min(inicio + 2 * ancho, len(actual)))
+            dato i = inicio
+            dato j = medio
+            bucle mientras i < medio && j < fin {
+                si va_despues(actual[i], actual[j]) {
+                    push(juntos, actual[j])
+                    j += 1
+                } sino {
+                    push(juntos, actual[i])
+                    i += 1
+                }
+            }
+            bucle k en i..medio { push(juntos, actual[k]) }
+            bucle k en j..fin { push(juntos, actual[k]) }
+            inicio = fin
+        }
+        actual = juntos
+        ancho = ancho * 2
+    }
+    bucle i, x en actual { lista[i] = x }
+    dar lista
+}
+
+accion js_enumerar(lista: any) -> [[any]] {
+    fijo todas = js_lista(lista)
+    dar map(0..len(todas), \i => [i, todas[i]])
+}
+
+accion js_concatenar(lista: [any], otras: [any]) -> [any] =>
+    reducir(otras, lista, \todas, x => si type_of(x) == "list" { [...todas, ...x] } sino { [...todas, x] })
+
+# ---------- Textos ----------
+
+accion js_repetir(texto: text, veces: any) -> text {
+    si veces < 0 { fallar("RangeError: Invalid count value: {js_texto(veces)}") }
+    dar join(map(0..int(veces), \_i => texto), "")
+}
+
+# texto.split(separador): un texto vacío da [""].
+accion js_partir(texto: text, separador: text) -> [text] => si texto == "" && separador != "" { [""] } sino { split(texto, separador) }
+
+accion js_rellenar_inicio(texto: text, largo: int, con: text = " ") -> text => _relleno(largo - len(texto), con) + texto
+accion js_rellenar_final(texto: text, largo: int, con: text = " ") -> text => texto + _relleno(largo - len(texto), con)
+
+accion _relleno(falta: int, con: text) -> text => si falta <= 0 || con == "" { "" } sino { cortar(js_repetir(con, falta / len(con) + 1), 0, falta) }
+
+accion js_sin_inicio(texto: text) -> text => regex.replace("^\\s+", "", texto)
+accion js_sin_final(texto: text) -> text => regex.replace("\\s+$", "", texto)
+
+# texto.replace(a, b) cambia solo la primera vez. 'b' puede ser una acción.
+accion js_cambiar_uno(texto: text, que: text, por: any) -> text {
+    fijo lugar = posicion(texto, que)
+    si lugar < 0 { dar texto }
+    dar cortar(texto, 0, lugar) + (si type_of(por) == "act" { js_texto(por(que)) } sino { por }) + cortar(texto, lugar + len(que))
+}
+
+accion js_posicion_ultima(valor: any, que: any) -> int {
+    fijo es_lista = type_of(valor) == "list"
+    fijo ancho = si es_lista { 1 } sino { len(que) }
+    bucle i en reverse(0..len(valor) - ancho + 1) {
+        si es_lista && valor[i] == que || !es_lista && cortar(valor, i, i + ancho) == que { dar i }
+    }
+    dar -1
+}
+
+accion js_posicion_desde(valor: any, que: any, desde: int) -> int {
+    fijo suya = posicion(cortar(valor, desde), que)
+    dar si suya < 0 { -1 } sino { suya + desde }
+}
+
+# texto.substring(a, b): los negativos son 0 y se ordenan solos.
+accion js_subtexto(texto: text, desde: any, hasta: any = nulo) -> text {
+    fijo dentro = \x => int(math.max(0, math.min(len(texto), x)))
+    fijo a = dentro(desde)
+    fijo b = si hasta == nulo { len(texto) } sino { dentro(hasta) }
+    dar cortar(texto, int(math.min(a, b)), int(math.max(a, b)))
+}
+
+# a.localeCompare(b): primero por letra, después por acento y al final la minúscula.
+accion js_comparar_textos(a: text, b: text) -> int {
+    fijo x = map(split(a, ""), _letra_suelta)
+    fijo y = map(split(b, ""), _letra_suelta)
+    bucle nivel en 0..3 {
+        bucle i en 0..int(math.min(len(x), len(y))) {
+            si x[i][nivel] != y[i][nivel] { dar si x[i][nivel] < y[i][nivel] { -1 } sino { 1 } }
+        }
+        si len(x) != len(y) { dar si len(x) < len(y) { -1 } sino { 1 } }
+    }
+    dar 0
+}
+
+fijo _CON_ACENTO = "áàâäãåéèêëíìîïóòôöõúùûüñç"
+fijo _SIN_ACENTO = "aaaaaaeeeeiiiiooooouuuunc"
+
+accion _letra_suelta(letra: text) -> [any] {
+    fijo chica = lower(letra)
+    fijo lugar = posicion(_CON_ACENTO, chica)
+    fijo base = si lugar < 0 { chica } sino { _SIN_ACENTO[lugar] }
+    # Los signos van antes que las cifras, y las cifras antes que las letras.
+    fijo grupo = si regex.is_match("^[a-z]$", base) || base > "~" { "2" } sino si regex.is_match("^[0-9]$", base) { "1" } sino { "0" }
+    dar [grupo + base, lugar, si letra == chica { 0 } sino { 1 }]
+}
+
+# texto.charCodeAt(i)
+accion js_codigo(texto: text, i: int = 0) -> any => si i < 0 || i >= len(texto) { JS_NAN } sino { codigo(texto[i]) }
+
+# encodeURIComponent(texto), y encodeURI con lo que esa deja pasar.
+accion js_codificar(texto: text, dejar: text = "") -> text {
+    fijo salida: [text] = []
+    bucle letra en split(texto, "") {
+        si regex.is_match("^[A-Za-z0-9]$", letra) || contains("-_.!~*'()" + dejar, letra) { push(salida, letra) } sino {
+            bucle byte en _en_utf8(codigo(letra)) { push(salida, "%" + upper(js_rellenar_inicio(js_en_base(byte, 16), 2, "0"))) }
+        }
+    }
+    dar join(salida, "")
+}
+
+accion _en_utf8(valor: int) -> [int] {
+    si valor < 128 { dar [valor] }
+    si valor < 2048 { dar [192 + valor / 64, 128 + valor % 64] }
+    fijo dos = [128 + valor / 64 % 64, 128 + valor % 64]
+    dar si valor < 65536 { [224 + valor / 4096, ...dos] } sino { [240 + valor / 262144, 128 + valor / 4096 % 64, ...dos] }
+}
+
+# ---------- Objetos ----------
+
+# Object.keys: las claves que son enteros van primero, en orden.
+accion js_claves(objeto: any) -> [text] {
+    si type_of(objeto) == "list" || type_of(objeto) == "text" { dar map(0..len(objeto), \i => text(i)) }
+    fijo todas: [text] = claves(objeto)
+    fijo es_indice = \c => regex.is_match("^(0|[1-9][0-9]\{0,8\})$", c)
+    fijo enteras = filter(todas, es_indice)
+    si len(enteras) == 0 { dar todas }
+    dar [...map(ordenar(map(enteras, \c => int(c))), \n => text(n)), ...filter(todas, \c => !es_indice(c))]
+}
+
+accion js_valores(objeto: any) -> [any] => map(js_claves(objeto), \c => js_en(objeto, c))
+accion js_entradas(objeto: any) -> [[any]] => map(js_claves(objeto), \c => [c, js_en(objeto, c)])
+
+# Object.fromEntries(pares), y '\{ [clave]: valor \}' con claves que se calculan.
+accion js_objeto(pares: any) -> map {
+    fijo salida = {}
+    bucle par en js_lista(pares) { salida[js_texto(par[0])] = par[1] }
+    dar salida
+}
+
+# El objeto con sus claves en el orden de JavaScript.
+accion js_en_orden(objeto: map) -> map => si js_claves(objeto) == claves(objeto) { objeto } sino { js_objeto(js_entradas(objeto)) }
+
+# Object.assign(destino, ...otros): cambia el destino y lo da.
+accion js_asignar(destino: any, otros: [any]) {
+    bucle otro en otros { si otro != nulo { bucle clave en js_claves(otro) { destino[clave] = otro[clave] } } }
+    dar destino
+}
+
+# 'const \{ a, ...resto \} = objeto'
+accion js_sin(objeto: any, nombres: [any]) -> map {
+    fijo fuera = map(nombres, \n => js_texto(n))
+    dar js_objeto(filter(js_entradas(objeto), \par => !contains(fuera, par[0])))
+}
+
+accion js_tiene(objeto: any, clave: any) -> bool => segun type_of(objeto) {
+    "list" => contains(js_claves(objeto), js_texto(clave))
+    "void" => falso
+    _ => contains(claves(objeto), js_texto(clave))
+}
+
+accion js_copia_completa(valor: any) => segun type_of(valor) {
+    "list" => map(valor, js_copia_completa)
+    "map" => js_objeto(map(js_entradas(valor), \par => [par[0], js_copia_completa(par[1])]))
+    "JsMapa" => js_mapa(map(valor.entradas(), js_copia_completa))
+    "JsConjunto" => js_conjunto(map(valor.elementos(), js_copia_completa))
+    "JsFecha" => js_fecha([valor.getTime()])
+    _ => valor
+}
+
+# JSON.stringify(valor, null, espacios)
+accion js_json(valor: any, espacios: any = 0) -> text => _json(valor, si type_of(espacios) == "text" { espacios } sino { js_repetir(" ", espacios) }, "")
+
+accion _json(valor: any, margen: text, antes: text) -> text {
+    fijo adentro = antes + margen
+    segun type_of(valor) {
+        "text" | "bool" | "void" => dar json.stringify(valor)
+        "int" | "float" => dar si js_es_finito(valor) { js_texto(valor) } sino { "null" }
+        "act" => dar "null"
+        "JsFecha" => dar json.stringify(valor.toISOString())
+        "JsMapa" | "JsConjunto" | "JsRegular" => dar "\{\}"
+        "list" => dar _json_junto("[", map(valor, \x => _json(x, margen, adentro)), "]", margen, antes)
+        "map" => {}
+        _ => {
+            fijo propio = intentar(\() => valor.toJSON())
+            si propio.ok { dar _json(propio.valor, margen, antes) }
+        }
+    }
+    # Lo que es una acción no se escribe.
+    fijo utiles = filter(js_claves(valor), \c => type_of(valor[c]) != "act")
+    fijo separa = si margen == "" { ":" } sino { ": " }
+    dar _json_junto("\{", map(utiles, \c => json.stringify(c) + separa + _json(valor[c], margen, adentro)), "\}", margen, antes)
+}
+
+accion _json_junto(abre: text, partes: [text], cierra: text, margen: text, antes: text) -> text {
+    si len(partes) == 0 { dar abre + cierra }
+    si margen == "" { dar abre + join(partes, ",") + cierra }
+    fijo salto = "\n" + antes
+    dar abre + salto + margen + join(partes, "," + salto + margen) + salto + cierra
+}
+
+# ---------- Map y Set ----------
+
+# Map: las claves pueden ser textos, números o lógicos, y guarda el orden en que llegaron.
+estructura JsMapa {
+    size: int = 0,
+    # Cada una: llave -> [clave, valor]
+    _pares: map = {}
+
+    accion get(self, clave: any) => (self._pares[_llave(clave)] ?? [nulo, nulo])[1]
+
+    accion has(self, clave: any) -> bool => contains(self._pares, _llave(clave))
+
+    accion set(self, clave: any, valor: any) {
+        fijo llave = _llave(clave)
+        si contains(self._pares, llave) { self._pares[llave][1] = valor } sino {
+            self._pares[llave] = [clave, valor]
+            self.size += 1
+        }
+        dar self
+    }
+
+    accion borrar(self, clave: any) -> bool {
+        fijo llave = _llave(clave)
+        si !contains(self._pares, llave) { dar falso }
+        quitar(self._pares, llave)
+        self.size -= 1
+        dar verdadero
+    }
+
+    accion clear(self) {
+        self._pares = {}
+        self.size = 0
+    }
+
+    accion claves(self) -> [any] => map(valores(self._pares), \p => p[0])
+    accion valores(self) -> [any] => map(valores(self._pares), \p => p[1])
+    accion entradas(self) -> [[any]] => map(valores(self._pares), \p => [...p])
+    accion elementos(self) -> [any] => self.entradas()
+}
+
+# Lo que distingue a una clave de las demás: 1 y "1" son distintas.
+accion _llave(clave: any) -> text => segun type_of(clave) {
+    "text" => "t" + clave
+    "int" | "float" => "n" + _numero_escrito(clave)
+    "bool" | "void" => js_texto(clave)
+    _ => fallar("un Map o un Set con objetos adentro los distingue por ser el mismo objeto, y Umbrix no puede saberlo: usa un texto o un número")
+}
+
+accion js_mapa(pares: any = nulo) -> JsMapa {
+    fijo nuevo = JsMapa { _pares: {} }
+    si pares != nulo { bucle par en js_lista(pares) { nuevo.set(par[0], par[1]) } }
+    dar nuevo
+}
+
+estructura JsConjunto {
+    size: int = 0,
+    _mapa: JsMapa
+
+    accion has(self, valor: any) -> bool => self._mapa.has(valor)
+
+    accion add(self, valor: any) {
+        self._mapa.set(valor, valor)
+        self.size = self._mapa.size
+        dar self
+    }
+
+    accion borrar(self, valor: any) -> bool {
+        fijo estaba = self._mapa.borrar(valor)
+        self.size = self._mapa.size
+        dar estaba
+    }
+
+    accion clear(self) {
+        self._mapa.clear()
+        self.size = 0
+    }
+
+    accion elementos(self) -> [any] => self._mapa.claves()
+}
+
+accion js_conjunto(varios: any = nulo) -> JsConjunto {
+    fijo nuevo = JsConjunto { _mapa: js_mapa() }
+    si varios != nulo { bucle x en js_lista(varios) { nuevo.add(x) } }
+    dar nuevo
+}
+
+# ---------- Errores ----------
+
+# Los datos de los errores que llevan algo más que su mensaje. Un error de Umbrix es un texto, así
+# que se guardan aparte, por ese texto. Solo los últimos.
+fijo _datos_de_errores = {}
+
+accion js_error_con_datos(motivo: text, datos: map) -> text {
+    si len(_datos_de_errores) > 1000 { quitar(_datos_de_errores, claves(_datos_de_errores)[0]) }
+    _datos_de_errores[motivo] = datos
+    dar motivo
+}
+
+accion js_dato_de_error(motivo: text, nombre: text) => (_datos_de_errores[motivo] ?? {})[nombre] ?? nulo
+
+fijo _CON_CLASE = "^([A-Za-z_][A-Za-z0-9_]*)(?:: |$)"
+
+accion _clase_escrita(motivo: text) -> text? {
+    fijo escrita = regex.search(_CON_CLASE, motivo)
+    dar si escrita != nulo && regex.is_match("(Error|Exception|Fallo)", escrita.texto) { escrita.grupos[0] } sino { nulo }
+}
+
+# e.message. Un error de Umbrix es un texto: "TypeError: el mensaje".
+accion js_mensaje(motivo: text) -> text {
+    fijo clase = _clase_escrita(motivo)
+    dar si clase == nulo { motivo } sino { cortar(motivo, len(clase) + 2) }
+}
+
+# e.name. Los errores del propio Umbrix no traen una.
+accion js_clase_de_error(motivo: text) -> text {
+    fijo clase = _clase_escrita(motivo)
+    dar si clase != nulo { clase } sino si contains(motivo, "JSON") { "SyntaxError" } sino { "TypeError" }
+}
+
+# String(error)
+accion js_error_escrito(motivo: any) -> text => si type_of(motivo) != "text" { js_texto(motivo) } sino {
+    _con_dos_puntos(js_clase_de_error(motivo), js_mensaje(motivo))
+}
+
+accion _con_dos_puntos(clase: text, mensaje: text) -> text => si mensaje == "" { clase } sino { "{clase}: {mensaje}" }
+
+# 'motivo instanceof clase'. 'propias' dice de quién hereda cada clase del programa.
+accion js_es_error(motivo: any, clase: text, propias: map = {}) -> bool {
+    si type_of(motivo) != "text" { dar falso }
+    si clase == "Error" { dar verdadero }
+    dato actual = js_clase_de_error(motivo)
+    bucle mientras actual != "" {
+        si actual == clase { dar verdadero }
+        actual = propias[actual] ?? ""
+    }
+    dar falso
+}
+
+# ---------- Expresiones regulares ----------
+
+# '/patron/marcas'
+estructura JsRegular {
+    patron: text,
+    marcas: text = "",
+    lastIndex: int = 0
+
+    accion en_umbrix(self) -> text {
+        fijo marcas = join(filter(split(self.marcas, ""), \m => contains("ims", m)), "")
+        dar (si marcas == "" { "" } sino { "(?{marcas})" }) + self.patron
+    }
+
+    accion es_global(self) -> bool => contains(self.marcas, "g") || contains(self.marcas, "y")
+
+    accion exec(self, texto: text) {
+        fijo desde = si self.es_global() { self.lastIndex } sino { 0 }
+        fijo m = si desde > len(texto) { nulo } sino { regex.search(self.en_umbrix(), texto, desde) }
+        self.lastIndex = si m == nulo || !self.es_global() { 0 } sino { m.fin + (si m.fin == m.inicio { 1 } sino { 0 }) }
+        dar si m == nulo { nulo } sino { _coincidencia(m, texto) }
+    }
+
+    accion test(self, texto: any) -> bool => self.exec(js_texto(texto)) != nulo
+}
+
+accion js_regular(patron: text, marcas: any = nulo) -> JsRegular => JsRegular { patron: patron, marcas: marcas ?? "" }
+
+# Lo que da exec: 'partes[0]' es todo y 'partes[1]' el primer grupo.
+estructura JsCoincidencia {
+    index: int,
+    input: text,
+    groups: map,
+    partes: [any]
+
+    accion elementos(self) -> [any] => self.partes
+}
+
+accion _coincidencia(m: any, texto: text) -> JsCoincidencia => JsCoincidencia { index: m.inicio, input: texto, groups: m.nombres, partes: [m.texto, ...m.grupos] }
+
+# texto.match(regular) sin 'g', y con 'g', que da la lista de textos.
+accion js_coincidir(texto: text, regular: JsRegular) => js_regular(regular.patron, regular.marcas).exec(texto)
+
+accion js_textos_que_coinciden(texto: text, regular: JsRegular) -> [text]? {
+    fijo todos = map(regex.matches(regular.en_umbrix(), texto), \m => m.texto)
+    dar si len(todos) == 0 { nulo } sino { todos }
+}
+
+# texto.matchAll(regular)
+accion js_coincidencias(texto: text, regular: JsRegular) -> [JsCoincidencia] => map(regex.matches(regular.en_umbrix(), texto), \m => _coincidencia(m, texto))
+
+# texto.replace(regular, por). 'por' es un texto con $1, o una acción que recibe la lista
+# [todo, ...grupos].
+accion js_cambiar(texto: text, regular: JsRegular, por: any) -> text {
+    fijo todas = regex.matches(regular.en_umbrix(), texto)
+    fijo salida: [text] = []
+    dato lugar = 0
+    bucle m en si contains(regular.marcas, "g") { todas } sino { cortar(todas, 0, 1) } {
+        push(salida, cortar(texto, lugar, m.inicio))
+        push(salida, si type_of(por) == "act" { js_texto(por([m.texto, ...m.grupos])) } sino { _con_grupos(por, m) })
+        lugar = m.fin
+    }
+    push(salida, cortar(texto, lugar))
+    dar join(salida, "")
+}
+
+accion _con_grupos(por: text, m: any) -> text {
+    si !contains(por, "$") { dar por }
+    fijo salida: [text] = []
+    dato lugar = 0
+    bucle pedido en regex.matches("\\$(\\$|&|[0-9]\{1,2\}|<\\w+>)", por) {
+        push(salida, cortar(por, lugar, pedido.inicio))
+        fijo cual = pedido.grupos[0]
+        push(salida, si cual == "$" { "$" } sino si cual == "&" { m.texto } sino si starts_with(cual, "<") {
+            m.nombres[cortar(cual, 1, len(cual) - 1)] ?? ""
+        } sino {
+            m.grupos[int(cual) - 1] ?? pedido.texto
+        })
+        lugar = pedido.fin
+    }
+    push(salida, cortar(por, lugar))
+    dar join(salida, "")
+}
+
+# ---------- Fechas ----------
+
+fijo _DIAS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+fijo _MESES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+accion _dos(n: int) -> text => js_rellenar_inicio(text(n), 2, "0")
+
+# Date, en milisegundos desde 1970 y siempre en hora universal (UTC).
+estructura JsFecha {
+    _ms: any
+
+    accion getTime(self) => self._ms
+    accion valueOf(self) => self._ms
+    accion partes(self) -> map => _partes_de_fecha(self._ms)
+    accion getFullYear(self) -> int => self.partes().anio
+    accion getMonth(self) -> int => self.partes().mes - 1
+    accion getDate(self) -> int => self.partes().dia
+    accion getDay(self) -> int => _modulo(_dias_de(self._ms) + 4, 7)
+    accion getHours(self) -> int => self.partes().hora
+    accion getMinutes(self) -> int => self.partes().minuto
+    accion getSeconds(self) -> int => self.partes().segundo
+    accion getMilliseconds(self) -> int => self.partes().ms
+
+    accion cambiar(self, cambios: map) {
+        fijo p = { ...self.partes(), ...cambios }
+        self._ms = js_ms([p.anio, p.mes - 1, p.dia, p.hora, p.minuto, p.segundo, p.ms])
+        dar self._ms
+    }
+
+    accion setFullYear(self, anio: int) => self.cambiar({ anio })
+    accion setMonth(self, mes: int) => self.cambiar({ mes: mes + 1 })
+    accion setDate(self, dia: int) => self.cambiar({ dia })
+    accion setMinutes(self, minuto: int) => self.cambiar({ minuto })
+    accion setSeconds(self, segundo: int) => self.cambiar({ segundo })
+    accion setHours(self, hora: int, minuto: any = nulo, segundo: any = nulo, ms: any = nulo) {
+        fijo dados = { hora: hora, minuto: minuto, segundo: segundo, ms: ms }
+        dar self.cambiar(js_sin(dados, filter(claves(dados), \c => dados[c] == nulo)))
+    }
+
+    accion toISOString(self) -> text {
+        fijo p = self.partes()
+        dar "{js_rellenar_inicio(text(p.anio), 4, "0")}-{_dos(p.mes)}-{_dos(p.dia)}T{_dos(p.hora)}:{_dos(p.minuto)}:{_dos(p.segundo)}.{js_rellenar_inicio(text(p.ms), 3, "0")}Z"
+    }
+
+    accion toJSON(self) -> text => self.toISOString()
+
+    accion toDateString(self) -> text {
+        fijo p = self.partes()
+        dar "{_DIAS[self.getDay()]} {_MESES[p.mes - 1]} {_dos(p.dia)} {js_rellenar_inicio(text(p.anio), 4, "0")}"
+    }
+
+    accion completa(self) -> text {
+        si js_es_nan(self._ms) { dar "Invalid Date" }
+        fijo p = self.partes()
+        dar "{self.toDateString()} {_dos(p.hora)}:{_dos(p.minuto)}:{_dos(p.segundo)} GMT+0000 (Coordinated Universal Time)"
+    }
+}
+
+# El resto que siempre es positivo, y la división que va con él.
+accion _modulo(a: int, b: int) -> int => (a % b + b) % b
+accion _entre(a: int, b: int) -> int => (a - _modulo(a, b)) / b
+
+accion _dias_de(ms: int) -> int => _entre(ms, 86400000)
+
+accion _partes_de_fecha(ms: any) -> map {
+    si type_of(ms) != "int" { fallar("RangeError: Invalid time value") }
+    fijo en_el_dia = _modulo(ms, 86400000)
+    # El calendario se repite cada 400 años, que son 146097 días. Los años empiezan en marzo.
+    fijo z = _dias_de(ms) + 719468
+    fijo dia_de_era = _modulo(z, 146097)
+    fijo anio_de_era = (dia_de_era - dia_de_era / 1460 + dia_de_era / 36524 - dia_de_era / 146096) / 365
+    fijo dia_del_anio = dia_de_era - (365 * anio_de_era + anio_de_era / 4 - anio_de_era / 100)
+    fijo m = (5 * dia_del_anio + 2) / 153
+    fijo mes = si m < 10 { m + 3 } sino { m - 9 }
+    dar {
+        anio: anio_de_era + _entre(z, 146097) * 400 + (si mes <= 2 { 1 } sino { 0 }), mes: mes, dia: dia_del_anio - (153 * m + 2) / 5 + 1,
+        hora: en_el_dia / 3600000, minuto: en_el_dia / 60000 % 60, segundo: en_el_dia / 1000 % 60, ms: en_el_dia % 1000
+    }
+}
+
+# Date.UTC(anio, mes, dia, hora, minuto, segundo, ms): el mes empieza en 0, y lo que sobra pasa
+# al siguiente.
+accion js_ms(datos: [any]) -> int {
+    fijo dado = \i, defecto => datos[i] ?? defecto
+    fijo mes = _modulo(dado(1, 0), 12)
+    fijo y = dado(0, 1970) + _entre(dado(1, 0), 12) - (si mes < 2 { 1 } sino { 0 })
+    fijo anio_de_era = _modulo(y, 400)
+    fijo m = si mes > 1 { mes - 2 } sino { mes + 10 }
+    fijo dia_de_era = anio_de_era * 365 + anio_de_era / 4 - anio_de_era / 100 + (153 * m + 2) / 5
+    fijo dias = _entre(y, 400) * 146097 + dia_de_era - 719468 + dado(2, 1) - 1
+    dar dias * 86400000 + dado(3, 0) * 3600000 + dado(4, 0) * 60000 + dado(5, 0) * 1000 + dado(6, 0)
+}
+
+# new Date(...): sin datos es ahora.
+accion js_fecha(datos: [any] = []) -> JsFecha {
+    si len(datos) == 0 { dar JsFecha { _ms: time.now() } }
+    si len(datos) > 1 { dar JsFecha { _ms: js_ms(datos) } }
+    fijo unico = datos[0]
+    dar JsFecha { _ms: segun type_of(unico) {
+        "text" => js_leer_fecha(unico)
+        "JsFecha" => unico.getTime()
+        "float" => si js_es_finito(unico) { int(unico) } sino { unico }
+        _ => js_numero(unico)
+    } }
+}
+
+fijo _FECHA_ISO = "^(\\d\{4\})-(\\d\\d)(?:-(\\d\\d))?(?:[T ](\\d\\d):(\\d\\d)(?::(\\d\\d)(?:\\.(\\d\{1,3\})\\d*)?)?)?(Z|[-+]\\d\\d:?\\d\\d)?$"
+
+# Date.parse(texto), para fechas como "2024-05-17" y "2024-05-17T10:30:00.000Z".
+accion js_leer_fecha(escrito: text) {
+    fijo m = regex.search(_FECHA_ISO, trim(escrito))
+    si m == nulo { dar JS_NAN }
+    fijo escrita = \i => _sin_nulo(m.grupos[i] ?? nulo)
+    fijo parte = \i, defecto => si escrita(i) == "" { defecto } sino { int(escrita(i)) }
+    si parte(1, 1) < 1 || parte(1, 1) > 12 || parte(2, 1) < 1 || parte(2, 1) > 31 || parte(3, 0) > 24 || parte(4, 0) > 59 { dar JS_NAN }
+    fijo milis = si escrita(6) == "" { 0 } sino { int(js_rellenar_final(escrita(6), 3, "0")) }
+    fijo ms = js_ms([parte(0, 0), parte(1, 1) - 1, parte(2, 1), parte(3, 0), parte(4, 0), parte(5, 0), milis])
+    fijo zona = escrita(7)
+    si zona == "" || zona == "Z" { dar ms }
+    fijo cifras = replace(cortar(zona, 1), ":", "")
+    fijo corrida = (int(cortar(cifras, 0, 2)) * 60 + int(cortar(cifras, 2))) * 60000
+    dar si starts_with(zona, "-") { ms + corrida } sino { ms - corrida }
+}
+
+accion _sin_nulo(texto: any) -> text => si texto == nulo { "" } sino { texto }
+
+# ---------- Lo que se hace después ----------
+
+# Lo pendiente de setTimeout y de las promesas. Umbrix lo hace al final, en su orden.
+estructura _Cola { pendientes: [any] = [], siguiente: int = 1, ahora: int = 0 }
+
+fijo _cola = _Cola {}
+
+accion _agregar(hacer: any, espera: int, cada: bool) -> int {
+    fijo id = _cola.siguiente
+    _cola.siguiente += 1
+    push(_cola.pendientes, { id: id, hacer: hacer, cuando: _cola.ahora + espera, espera: espera, cada: cada })
+    dar id
+}
+
+# setTimeout(hacer, ms) y setInterval(hacer, ms)
+accion js_despues(hacer: any, ms: any = 1) -> int => _agregar(hacer, int(math.max(js_numero(ms), 1)), falso)
+accion js_cada(hacer: any, ms: any = 1) -> int => _agregar(hacer, int(math.max(js_numero(ms), 1)), verdadero)
+
+# clearTimeout y clearInterval
+accion js_cancelar(id: any) { _cola.pendientes = filter(_cola.pendientes, \p => p.id != id) }
+
+# Lo que va con promesa.then(...): antes que cualquier setTimeout.
+accion js_enseguida(hacer: any) -> int => _agregar(hacer, 0, falso)
+
+accion _hacer_uno() -> bool {
+    si len(_cola.pendientes) == 0 { dar falso }
+    dato proximo = _cola.pendientes[0]
+    bucle p en _cola.pendientes { si p.cuando < proximo.cuando { proximo = p } }
+    fijo falta = proximo.cuando - _cola.ahora
+    si falta > 0 {
+        time.sleep(float(falta) / 1000.0)
+        _cola.ahora = proximo.cuando
+    }
+    js_cancelar(proximo.id)
+    si proximo.cada { push(_cola.pendientes, { ...proximo, cuando: proximo.cuando + proximo.espera }) }
+    fijo hacer = proximo.hacer
+    hacer()
+    dar verdadero
+}
+
+# Hace todo lo pendiente. Va al final del programa.
+accion js_terminar() { bucle mientras _hacer_uno() {} }
+
+# 'await new Promise((resolver, rechazar) => ...)': hace lo pendiente hasta que alguien resuelve.
+accion js_promesa(preparar: any) {
+    fijo estado = { listo: falso, valor: nulo, motivo: nulo }
+    accion resolver(valor: any = nulo) {
+        si !estado.listo { estado.valor = valor }
+        estado.listo = verdadero
+    }
+    accion rechazar(motivo: any = nulo) {
+        si !estado.listo { estado.motivo = js_texto(motivo) }
+        estado.listo = verdadero
+    }
+    preparar(resolver, rechazar)
+    bucle mientras !estado.listo { si !_hacer_uno() { fallar("la promesa nunca se resuelve") } }
+    si estado.motivo != nulo { fallar(estado.motivo) }
+    dar estado.valor
+}
+
+# promesa.then(a).catch(b).finally(c): lo primero se hace ya, y cada paso enseguida.
+# Ejemplo: js_encadenar(leer, [["then", \x => decir x], ["catch", \e => decir e]])
+accion js_encadenar(inicio: any, pasos: [[any]]) {
+    fijo estado = { ultimo: intentar(inicio) }
+    accion paso(i: int) {
+        fijo anterior = estado.ultimo
+        si i >= len(pasos) {
+            si !anterior.ok { fallar(anterior.error) }
+            dar
+        }
+        fijo [clase, hacer] = pasos[i]
+        si clase == "then" && anterior.ok { estado.ultimo = intentar(\() => hacer(anterior.valor)) }
+        si clase == "catch" && !anterior.ok { estado.ultimo = intentar(\() => hacer(anterior.error)) }
+        si clase == "finally" {
+            fijo final = intentar(\() => hacer())
+            si !final.ok { estado.ultimo = final }
+        }
+        js_enseguida(\() => paso(i + 1))
+    }
+    js_enseguida(\() => paso(0))
+}
+
+# El valor de 'await promesa.then(a).catch(b)'.
+accion js_esperar(inicio: any, pasos: [[any]]) {
+    dato ultimo = intentar(inicio)
+    bucle par en pasos {
+        fijo [clase, hacer] = par
+        fijo anterior = ultimo
+        si clase == "then" && anterior.ok { ultimo = intentar(\() => hacer(anterior.valor)) }
+        si clase == "catch" && !anterior.ok { ultimo = intentar(\() => hacer(anterior.error)) }
+        si clase == "finally" { hacer() }
+    }
+    si !ultimo.ok { fallar(ultimo.error) }
+    dar ultimo.valor
+}
+
+# La extensión con su punto, como path.extname.
+accion js_extension(ruta: text) -> text {
+    fijo sola = path.ext(ruta)
+    dar si sola == "" { "" } sino { "." + sola }
+}
+
+# Un valor distinto a todos los demás: Symbol("nombre").
+dato _simbolos = 0
+
+estructura JsSimbolo {
+    _numero: int,
+    description: any
+
+    accion a_texto(self) -> text => "Symbol({self.description ?? ""})"
+}
+
+accion js_simbolo(nombre: any = nulo) -> JsSimbolo {
+    _simbolos += 1
+    dar JsSimbolo { _numero: _simbolos, description: nombre }
+}

@@ -131,7 +131,7 @@ fn build_runtime(folder: &Path) -> Result<(), String> {
     };
     let list = |files: Vec<&(&str, &str)>| format!("&{files:?}");
     let std_and_js = format!(
-        "pub const STD: &[(&str, &str)] = {};\nconst JS: &[(&str, &str)] = {};\n",
+        "pub const STD: &[(&str, &str)] = {};\nconst JS: &[(&str, &str)] = {};\nconst TOOLS: &[(&str, &str)] = &[];\n",
         list(embedded(true)),
         list(embedded(false))
     );

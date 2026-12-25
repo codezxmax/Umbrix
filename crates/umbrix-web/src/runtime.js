@@ -1371,6 +1371,8 @@ function __cutXml(text, from, count) {
 }
 
 const __natives = {
+  __externo: (lang, name) => __missing(`'usar ${lang} "${name}"'`),
+  __externo_c: (library) => __missing(`'externo "${library}"'`),
   say: (...args) => __write(args.map((v) => __text(v)).join(" ") + "\n"),
   print: (...args) => __write(args.map((v) => __text(v)).join(" ")),
   input: (msg = "") => { __flush(); return __host.input(__text(msg)); },
@@ -1636,7 +1638,7 @@ for (const [name, members] of Object.entries(__modules)) {
   module.native = name;
   __n[name] = module;
 }
-for (const name of ["fs", "sqlite", "canal", "http", "umbrix", "lienzo", "tensor", "imagen"]) {
+for (const name of ["fs", "sqlite", "canal", "http", "umbrix", "lienzo", "externo", "tensor", "imagen"]) {
   if (!__modules[name]) __n[name] = new __Missing(name);
 }
 const __nativeNames = Object.keys(__n);

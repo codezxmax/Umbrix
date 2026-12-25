@@ -1,0 +1,1222 @@
+###
+  Sintaxis de JavaScript y TypeScript: convierte las fichas en el árbol del programa. Los tipos
+  de TypeScript se guardan donde sirven, y lo demás de él se deja pasar.
+###
+
+usar "arbol"
+usar "javascript_fichas"
+
+estructura ProgramaJs {
+    ordenes: [Orden],
+    # Los tipos con nombre: 'interface Punto { x: number }' y 'type Id = string'.
+    tipos: map,
+    # Lo que exporta con otro nombre: 'export \{ a as b \}' es b: \{ nombre: "a", de: "" \}. 'de' es
+    # el archivo del que lo trae, y todo lo de esos archivos está en 'reexporta'.
+    exportados: map = {},
+    reexporta: [text] = []
+}
+
+accion analizar_javascript(codigo: text, es_ts: bool = falso) -> ProgramaJs {
+    fijo leido = leer_javascript(codigo)
+    fijo analizador = _AnalizadorJs { fichas: leido.fichas, leido: leido, es_ts: es_ts }
+    fijo ordenes = analizador.ordenes("")
+    fijo sueltos = analizador.comentarios_hasta(1000000000)
+    si len(sueltos) > 0 { push(ordenes, Orden { clase: Or.Bloque([]), linea: 0, antes: sueltos }) }
+    dar ProgramaJs { ordenes: ordenes, tipos: analizador.tipos, exportados: analizador.exportados, reexporta: analizador.reexporta }
+}
+
+# Las palabras que no pueden ser el nombre de una variable.
+fijo _PALABRAS = [
+    "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "export",
+    "extends", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "return", "super", "switch",
+    "this", "throw", "try", "typeof", "var", "void", "while", "with", "null", "true", "false", "enum"
+]
+
+fijo _FUERZAS = {
+    "??": 1, "||": 2, "&&": 3, "|": 4, "^": 5, "&": 6, "==": 7, "!=": 7, "===": 7, "!==": 7, "<": 8, ">": 8, "<=": 8,
+    ">=": 8, "in": 8, "instanceof": 8, "<<": 9, ">>": 9, ">>>": 9, "+": 10, "-": 10, "*": 11, "/": 11, "%": 11, "**": 12
+}
+
+fijo _ASIGNAN = ["=", "+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", ">>=", "<<=", ">>>=", "&&=", "||=", "??="]
+
+fijo _MODIFICADORES = ["public", "private", "protected", "readonly", "abstract", "override", "declare", "static", "async", "accessor"]
+
+estructura _AnalizadorJs {
+    fichas: [FichaJs],
+    leido: FichasJs,
+    es_ts: bool,
+    pos: int = 0,
+    tipos: map = {},
+    exportados: map = {},
+    reexporta: [text] = [],
+    # Dentro de 'for (', donde 'in' no es una pregunta.
+    sin_en: bool = falso,
+    hondo: int = 0
+
+    accion actual(self) -> FichaJs => self.fichas[self.pos]
+
+    accion linea(self) -> int => self.fichas[self.pos].linea
+
+    accion es(self, escrito: text) -> bool => self.es_tras(0, escrito)
+
+    accion es_tras(self, lejos: int, escrito: text) -> bool {
+        si self.pos + lejos >= len(self.fichas) { dar falso }
+        fijo ficha = self.fichas[self.pos + lejos]
+        dar ficha.texto == escrito && (ficha.clase == "signo" || ficha.clase == "nombre")
+    }
+
+    accion clase_tras(self, lejos: int) -> text => self.fichas[self.pos + lejos]?.clase ?? "fin"
+
+    accion toma(self, escrito: text) -> bool {
+        fijo esta = self.es(escrito)
+        si esta { self.pos += 1 }
+        dar esta
+    }
+
+    accion exige(self, escrito: text) {
+        si !self.toma(escrito) { self.inesperado("se esperaba '{escrito}'") }
+    }
+
+    accion inesperado(self, mensaje: text) {
+        fijo ficha = self.actual()
+        si ficha.texto == "<" && !self.es_ts { error_de_origen("esto parece JSX, que no se convierte", ficha.linea) }
+        fijo visto = si ficha.clase == "fin" { ficha.texto } sino { "'{ficha.texto}'" }
+        error_de_origen("{mensaje}, pero se encontró {visto}", ficha.linea)
+    }
+
+    accion nombre(self) -> text {
+        fijo ficha = self.actual()
+        si ficha.clase != "nombre" || contains(_PALABRAS, ficha.texto) { self.inesperado("se esperaba un nombre") }
+        self.pos += 1
+        dar ficha.texto
+    }
+
+    accion comentarios_hasta(self, linea: int) -> [text] {
+        fijo encontrados: [text] = []
+        bucle clave en claves(self.leido.solos) {
+            si int(clave) < linea {
+                bucle uno en self.leido.solos[clave] { push(encontrados, uno) }
+                quitar(self.leido.solos, clave)
+            }
+        }
+        dar encontrados
+    }
+
+    # ---------- Órdenes ----------
+
+    accion ordenes(self, final: text) -> [Orden] {
+        fijo todas: [Orden] = []
+        bucle mientras !(final != "" && self.es(final)) {
+            si self.actual().clase == "fin" {
+                si final == "" { parar }
+                self.inesperado("falta cerrar un bloque")
+            }
+            si self.toma(";") { seguir }
+            bucle orden en self.orden() { push(todas, orden) }
+        }
+        # Los comentarios que quedan antes de cerrar.
+        si final != "" {
+            fijo sueltos = self.comentarios_hasta(self.linea())
+            si len(sueltos) > 0 { push(todas, Orden { clase: Or.Bloque([]), linea: self.linea(), antes: sueltos }) }
+            self.pos += 1
+        }
+        dar todas
+    }
+
+    accion bloque(self) -> [Orden] {
+        self.exige("\{")
+        dar self.ordenes("\}")
+    }
+
+    # El cuerpo de un 'if' o un bucle, con llaves o sin ellas.
+    accion cuerpo(self) -> [Orden] => si self.es("\{") { self.bloque() } sino si self.toma(";") { [] } sino { self.orden() }
+
+    # 'let a = 1, b = 2' son dos órdenes.
+    accion orden(self) -> [Orden] {
+        self.hondo += 1
+        si self.hondo > 100 { error_de_origen("hay demasiados bloques uno dentro de otro", self.linea()) }
+        fijo linea = self.linea()
+        fijo antes = self.comentarios_hasta(linea)
+        fijo clases = self.clases_de_orden()
+        fijo ultima = self.fichas[math.max(self.pos - 1, 0)].linea
+        fijo clave = si contains(self.leido.al_lado, text(linea)) { text(linea) } sino { text(ultima) }
+        fijo al_lado = self.leido.al_lado[clave] ?? nulo
+        si al_lado != nulo { quitar(self.leido.al_lado, clave) }
+        self.hondo -= 1
+        si len(clases) == 0 && (len(antes) > 0 || al_lado != nulo) { dar [Orden { clase: Or.Bloque([]), linea: linea, antes: antes, al_lado: al_lado }] }
+        dar map(0..len(clases), \i => Orden {
+            clase: clases[i], linea: linea, antes: si i == 0 { antes } sino { [] }, al_lado: si i == len(clases) - 1 { al_lado } sino { nulo }
+        })
+    }
+
+    accion termina(self) {
+        si self.toma(";") || self.es("\}") || self.actual().clase == "fin" || self.actual().tras_salto { dar }
+        self.inesperado("se esperaba el final de la orden")
+    }
+
+    accion con_final(self, orden: Or) -> [Or] {
+        self.termina()
+        dar [orden]
+    }
+
+    accion clases_de_orden(self) -> [Or] {
+        fijo ficha = self.actual()
+        si ficha.clase == "signo" {
+            si ficha.texto == "\{" { dar [Or.Bloque(self.bloque())] }
+            si ficha.texto == "@" { dar self.con_decoradores() }
+        }
+        si ficha.clase != "nombre" || self.es_tras(1, "=>") { dar self.expresion_sola() }
+        si self.es_tras(1, ":") && !contains(_PALABRAS, ficha.texto) {
+            self.pos += 2
+            dar [Or.Evalua(Ex.Raro("la etiqueta '{ficha.texto}:' de un bucle")), ...self.clases_de_orden()]
+        }
+        segun ficha.texto {
+            "const" si self.es_tras(1, "enum") => {
+                self.pos += 1
+                dar self.enumeracion()
+            }
+            "const" | "var" => dar self.declaracion()
+            "let" si self.clase_tras(1) == "nombre" || self.es_tras(1, "[") || self.es_tras(1, "\{") => dar self.declaracion()
+            "function" => dar [Or.Define(self.funcion())]
+            "async" si self.es_tras(1, "function") => dar [Or.Define(self.funcion())]
+            "class" => dar [Or.DefineClase(self.clase())]
+            "if" => dar [self.orden_si()]
+            "for" => dar [self.orden_para()]
+            "while" => {
+                self.pos += 1
+                fijo condicion = self.entre_parentesis()
+                dar [Or.Mientras(condicion, self.cuerpo(), [])]
+            }
+            "do" => {
+                self.pos += 1
+                fijo cuerpo = self.cuerpo()
+                self.exige("while")
+                fijo condicion = self.entre_parentesis()
+                self.toma(";")
+                dar [Or.HazMientras(cuerpo, condicion)]
+            }
+            "switch" => dar [self.orden_switch()]
+            "break" | "continue" => {
+                self.pos += 1
+                si self.clase_tras(0) == "nombre" && !self.actual().tras_salto && !self.es("\}") {
+                    fijo etiqueta = self.nombre()
+                    dar self.con_final(Or.Evalua(Ex.Raro("'{ficha.texto} {etiqueta}', que sale de un bucle de afuera")))
+                }
+                dar self.con_final(si ficha.texto == "break" { Or.Parar } sino { Or.Seguir })
+            }
+            "return" => {
+                self.pos += 1
+                fijo vacio = self.es(";") || self.es("\}") || self.actual().tras_salto || self.actual().clase == "fin"
+                dar self.con_final(Or.Devuelve(si vacio { nulo } sino { self.varias() }))
+            }
+            "throw" => {
+                self.pos += 1
+                dar self.con_final(Or.Lanza(self.varias()))
+            }
+            "try" => dar [self.orden_try()]
+            "import" si !self.es_tras(1, "(") && !self.es_tras(1, ".") => dar self.importa()
+            "export" => dar self.exporta()
+            "debugger" => {
+                self.pos += 1
+                dar self.con_final(Or.Pasa)
+            }
+            "interface" | "type" si self.clase_tras(1) == "nombre" => dar self.tipo_con_nombre()
+            "enum" => dar self.enumeracion()
+            "abstract" si self.es_tras(1, "class") => {
+                self.pos += 1
+                dar [Or.DefineClase(self.clase())]
+            }
+            "declare" si self.clase_tras(1) == "nombre" => {
+                self.pos += 1
+                self.clases_de_orden()
+                dar []
+            }
+            "namespace" | "module" si self.clase_tras(1) == "nombre" => dar error_de_origen("'{ficha.texto}' de TypeScript no se convierte", ficha.linea)
+            "with" => dar error_de_origen("'with' no se convierte", ficha.linea)
+            _ => dar self.expresion_sola()
+        }
+    }
+
+    accion expresion_sola(self) -> [Or] {
+        fijo expr = self.varias()
+        self.termina()
+        dar orden_de_expresion(expr)
+    }
+
+    accion declaracion(self) -> [Or] {
+        fijo clase = self.actual().texto
+        self.pos += 1
+        fijo todas: [Or] = []
+        bucle mientras verdadero {
+            fijo destino = self.destino()
+            si self.es_ts { self.toma("!") }
+            fijo tipo = si self.toma(":") { self.tipo() } sino { nulo }
+            fijo valor = si self.toma("=") { self.expresion() } sino { nulo }
+            push(todas, Or.Asigna([destino], "=", valor, tipo, clase))
+            si !self.toma(",") { parar }
+        }
+        self.termina()
+        dar todas
+    }
+
+    # Lo que recibe un valor: un nombre, '[a, b]' o '{ a, b }'.
+    accion destino(self) -> Ex => si self.es("[") || self.es("\{") { self.en_destino(self.primaria()) } sino { Ex.Nombre(self.nombre()) }
+
+    # Una lista o un mapa escritos como valor, vistos como destino.
+    accion en_destino(self, expr: Ex) -> Ex => segun expr {
+        Ex.Lista(varios) => Ex.Lista(map(varios, \x => self.en_destino(x)))
+        Ex.Mapa(entradas) => Ex.Mapa(map(entradas, \e => Par { clave: e.clave, valor: self.en_destino(e.valor) }))
+        Ex.AsignaValor(destino, "=", defecto) => Ex.ConDefecto(self.en_destino(destino), defecto)
+        Ex.ConDefecto(destino, defecto) => Ex.ConDefecto(self.en_destino(destino), defecto)
+        Ex.Esparcido(valor, es_mapa) => Ex.Esparcido(self.en_destino(valor), es_mapa)
+        _ => expr
+    }
+
+    accion entre_parentesis(self) -> Ex {
+        self.exige("(")
+        fijo expr = self.varias()
+        self.exige(")")
+        dar expr
+    }
+
+    accion orden_si(self) -> Or {
+        self.pos += 1
+        fijo condicion = self.entre_parentesis()
+        fijo entonces = self.cuerpo()
+        dar Or.Si(condicion, entonces, si self.toma("else") { self.cuerpo() } sino { [] })
+    }
+
+    accion orden_para(self) -> Or {
+        self.pos += 1
+        self.toma("await")
+        self.exige("(")
+        self.sin_en = verdadero
+        dato inicio: [Or] = []
+        si contains(["const", "let", "var"], self.actual().texto) {
+            fijo clase = self.actual().texto
+            self.pos += 1
+            fijo destino = self.destino()
+            si self.toma(":") { self.tipo() }
+            si self.es("of") || self.es("in") { dar self.recorrido(destino) }
+            push(inicio, Or.Asigna([destino], "=", si self.toma("=") { self.expresion() } sino { nulo }, nulo, clase))
+            bucle mientras self.toma(",") {
+                fijo otro = self.destino()
+                push(inicio, Or.Asigna([otro], "=", si self.toma("=") { self.expresion() } sino { nulo }, nulo, clase))
+            }
+        } sino si !self.es(";") {
+            fijo expr = self.varias()
+            si self.es("of") || self.es("in") { dar self.recorrido(self.en_destino(expr)) }
+            inicio = orden_de_expresion(expr)
+        }
+        self.sin_en = falso
+        self.exige(";")
+        fijo condicion = si self.es(";") { nulo } sino { self.varias() }
+        self.exige(";")
+        fijo avance = si self.es(")") { [] } sino { elementos_de(self.varias()) }
+        self.exige(")")
+        fijo linea = self.linea()
+        dar Or.Cuenta(map(inicio, \o => Orden { clase: o, linea: linea }), condicion, avance, self.cuerpo())
+    }
+
+    accion recorrido(self, destino: Ex) -> Or {
+        self.sin_en = falso
+        fijo que = self.actual().texto
+        self.pos += 1
+        fijo origen = self.varias()
+        self.exige(")")
+        dar Or.Recorre(destino, origen, self.cuerpo(), [], que)
+    }
+
+    accion orden_switch(self) -> Or {
+        self.pos += 1
+        fijo sujeto = self.entre_parentesis()
+        self.exige("\{")
+        fijo casos: [Caso] = []
+        bucle mientras !self.toma("\}") {
+            fijo linea = self.linea()
+            fijo antes = self.comentarios_hasta(linea)
+            dato patron = Ex.Nombre("_")
+            si !self.toma("default") {
+                self.exige("case")
+                patron = self.varias()
+            }
+            self.exige(":")
+            fijo cuerpo: [Orden] = []
+            si len(antes) > 0 { push(cuerpo, Orden { clase: Or.Bloque([]), linea: linea, antes: antes }) }
+            bucle mientras !self.es("case") && !self.es("default") && !self.es("\}") {
+                si self.toma(";") { seguir }
+                bucle orden en self.orden() { push(cuerpo, orden) }
+            }
+            push(casos, Caso { patron: patron, condicion: nulo, cuerpo: cuerpo, linea: linea })
+        }
+        dar Or.Elige(sujeto, casos)
+    }
+
+    accion orden_try(self) -> Or {
+        self.pos += 1
+        fijo cuerpo = self.bloque()
+        fijo atrapados: [Atrapa] = []
+        si self.toma("catch") {
+            dato nombre: text? = nulo
+            dato desarma: [Orden] = []
+            si self.toma("(") {
+                fijo linea = self.linea()
+                fijo destino = self.destino()
+                si self.toma(":") { self.tipo() }
+                segun destino {
+                    Ex.Nombre(suyo) => nombre = suyo
+                    _ => {
+                        nombre = "error"
+                        desarma = [Orden { clase: Or.Asigna([destino], "=", Ex.Nombre("error"), nulo, "const"), linea: linea }]
+                    }
+                }
+                self.exige(")")
+            }
+            push(atrapados, Atrapa { clases: [], nombre: nombre, cuerpo: [...desarma, ...self.bloque()] })
+        }
+        fijo al_final = si self.toma("finally") { self.bloque() } sino { [] }
+        si len(atrapados) == 0 && len(al_final) == 0 { self.inesperado("se esperaba 'catch' o 'finally'") }
+        dar Or.Intenta(cuerpo, atrapados, [], al_final)
+    }
+
+    accion importa(self) -> [Or] {
+        self.pos += 1
+        si self.actual().clase == "texto" {
+            self.pos += 1
+            dar self.con_final(Or.Importa(self.fichas[self.pos - 1].texto, [], ""))
+        }
+        # 'import type' solo trae tipos.
+        fijo solo_tipos = self.es("type") && !self.es_tras(1, "from") && !self.es_tras(1, ",")
+        si solo_tipos { self.pos += 1 }
+        fijo nombres: [Importado] = []
+        dato alias: text? = nulo
+        dato de_defecto = ""
+        si self.actual().clase == "nombre" {
+            de_defecto = self.nombre()
+            self.toma(",")
+        }
+        si self.toma("*") {
+            self.exige("as")
+            alias = self.nombre()
+        }
+        si self.toma("\{") {
+            bucle mientras !self.toma("\}") {
+                fijo es_tipo = self.es("type") && self.clase_tras(1) == "nombre" && !self.es_tras(1, "as")
+                si es_tipo { self.pos += 1 }
+                fijo nombre = self.palabra()
+                fijo local = si self.toma("as") { self.nombre() } sino { nombre }
+                si !es_tipo { push(nombres, Importado { nombre: nombre, alias: local }) }
+                si !self.es("\}") { self.exige(",") }
+            }
+        }
+        self.exige("from")
+        si self.actual().clase != "texto" { self.inesperado("se esperaba el nombre del módulo entre comillas") }
+        fijo modulo = self.actual().texto
+        self.pos += 1
+        # De un archivo del proyecto, 'import X' trae lo que exporta como 'default'.
+        si de_defecto != "" {
+            si starts_with(modulo, ".") { push(nombres, Importado { nombre: "default", alias: de_defecto }) } sino { alias = alias ?? de_defecto }
+        }
+        dar self.con_final(si solo_tipos && !starts_with(modulo, ".") { Or.Pasa } sino { Or.Importa(modulo, nombres, alias) })
+    }
+
+    # En Umbrix todo lo que no empieza con '_' se puede usar desde otro archivo.
+    accion exporta(self) -> [Or] {
+        self.pos += 1
+        si self.toma("default") {
+            si self.es("class") || self.es("function") || self.es("async") && self.es_tras(1, "function") || self.es("abstract") {
+                fijo ordenes = self.clases_de_orden()
+                segun ordenes[0] {
+                    Or.Define(funcion) => {
+                        si funcion.nombre == "" { funcion.nombre = "principal" }
+                        self.exportados["default"] = { nombre: funcion.nombre, de: "" }
+                    }
+                    Or.DefineClase(definida) => {
+                        si definida.nombre == "" { definida.nombre = "Principal" }
+                        self.exportados["default"] = { nombre: definida.nombre, de: "" }
+                    }
+                    _ => {}
+                }
+                dar ordenes
+            }
+            fijo expr = self.expresion()
+            self.exportados["default"] = { nombre: segun expr { Ex.Nombre(suyo) => suyo, _ => "principal" }, de: "" }
+            dar self.con_final(segun expr {
+                Ex.Nombre(_) => Or.Pasa
+                _ => Or.Asigna([Ex.Nombre("principal")], "=", expr, nulo, "const")
+            })
+        }
+        si self.toma("\{") {
+            fijo nombres: [Importado] = []
+            bucle mientras !self.toma("\}") {
+                si self.es("type") && self.clase_tras(1) == "nombre" && !self.es_tras(1, "as") { self.pos += 1 }
+                fijo nombre = self.palabra()
+                push(nombres, Importado { nombre: nombre, alias: si self.toma("as") { self.palabra() } sino { nombre } })
+                si !self.es("\}") { self.exige(",") }
+            }
+            fijo de = si self.toma("from") { self.palabra() } sino { "" }
+            bucle uno en nombres { self.exportados[uno.alias ?? uno.nombre] = { nombre: uno.nombre, de: de } }
+            dar self.con_final(Or.Pasa)
+        }
+        si self.toma("*") {
+            si self.es("as") { error_de_origen("'export * as' no se convierte: importa el otro archivo donde lo uses", self.linea()) }
+            self.exige("from")
+            push(self.reexporta, self.palabra())
+            dar self.con_final(Or.Pasa)
+        }
+        dar self.clases_de_orden()
+    }
+
+    accion con_decoradores(self) -> [Or] {
+        fijo decoradores: [text] = []
+        bucle mientras self.toma("@") {
+            push(decoradores, self.nombre())
+            bucle mientras self.toma(".") { self.nombre() }
+            si self.es("(") { self.datos() }
+        }
+        dar [Or.Evalua(Ex.Raro("el decorador '@{join(decoradores, ", @")}'")), ...self.clases_de_orden()]
+    }
+
+    # ---------- Acciones y clases ----------
+
+    # Un nombre que también puede ser una palabra del lenguaje: 'obj.default', '{ class: 1 }'.
+    accion palabra(self) -> text {
+        fijo ficha = self.actual()
+        si ficha.clase != "nombre" && ficha.clase != "texto" && ficha.clase != "numero" { self.inesperado("se esperaba un nombre") }
+        self.pos += 1
+        dar ficha.texto
+    }
+
+    accion funcion(self) -> Funcion {
+        fijo es_asincrona = self.toma("async")
+        self.exige("function")
+        fijo genera = self.toma("*")
+        fijo nombre = si self.es("(") { "" } sino { self.nombre() }
+        dar self.resto_de_funcion(nombre, es_asincrona, si genera { ["genera"] } sino { [] })
+    }
+
+    accion resto_de_funcion(self, nombre: text, es_asincrona: bool, marcas: [text]) -> Funcion {
+        si self.es("<") { self.nombres_de_tipos() }
+        fijo parametros = self.parametros()
+        fijo resultado = si self.toma(":") { self.tipo() } sino { nulo }
+        # Una declaración sin cuerpo solo dice los tipos.
+        fijo tiene_cuerpo = self.es("\{") || !self.es_ts
+        fijo cuerpo = si tiene_cuerpo { self.bloque() } sino { [] }
+        si !tiene_cuerpo { self.termina() }
+        dar Funcion {
+            nombre: nombre, parametros: parametros, resultado: resultado, cuerpo: cuerpo, es_asincrona: es_asincrona,
+            marcas: si tiene_cuerpo { marcas } sino { [...marcas, "sin cuerpo"] }
+        }
+    }
+
+    accion parametros(self) -> [Parametro] {
+        self.exige("(")
+        fijo todos: [Parametro] = []
+        bucle mientras !self.toma(")") {
+            fijo es_resto = self.toma("...")
+            # 'constructor(private nombre: string)' también crea el campo.
+            dato es_campo = falso
+            bucle mientras self.es_ts && contains(_MODIFICADORES, self.actual().texto) && self.clase_tras(1) == "nombre" {
+                self.pos += 1
+                es_campo = verdadero
+            }
+            si self.es("this") && self.es_ts {
+                self.pos += 2
+                self.tipo()
+                self.toma(",")
+                seguir
+            }
+            fijo destino = self.destino()
+            fijo opcional = self.toma("?")
+            fijo tipo = si self.toma(":") { self.tipo() } sino { nulo }
+            fijo defecto = si self.toma("=") { self.expresion() } sino si opcional { Ex.Nombre("undefined") } sino { nulo }
+            push(todos, Parametro {
+                nombre: destino, tipo: tipo, defecto: defecto, clase: si es_resto { "*" } sino { "" }, solo_con_nombre: es_campo
+            })
+            si !self.es(")") { self.exige(",") }
+        }
+        dar todos
+    }
+
+    accion clase(self) -> Clase {
+        self.exige("class")
+        fijo nombre = si self.es("\{") || self.es("extends") { "" } sino { self.nombre() }
+        si self.es("<") { self.nombres_de_tipos() }
+        fijo padres = si self.toma("extends") { [self.posterior(self.primaria(), verdadero)] } sino { [] }
+        si self.es("<") && self.es_ts { self.datos_de_tipo() }
+        si self.toma("implements") {
+            self.tipo()
+            bucle mientras self.toma(",") { self.tipo() }
+        }
+        self.exige("\{")
+        fijo cuerpo: [Orden] = []
+        bucle mientras !self.toma("\}") {
+            si self.toma(";") { seguir }
+            fijo linea = self.linea()
+            fijo antes = self.comentarios_hasta(linea)
+            fijo miembro = self.miembro()
+            fijo al_lado = self.leido.al_lado[text(linea)] ?? nulo
+            si miembro != nulo { push(cuerpo, Orden { clase: miembro, linea: linea, antes: antes, al_lado: al_lado }) }
+        }
+        dar Clase { nombre: nombre, padres: padres, cuerpo: cuerpo }
+    }
+
+    # Un campo o un método. Nulo si solo declara un tipo.
+    accion miembro(self) -> Or? {
+        fijo marcas: [text] = []
+        si self.es("@") { error_de_origen("los decoradores dentro de una clase no se convierten", self.linea()) }
+        bucle mientras (contains(_MODIFICADORES, self.actual().texto) || self.es("get") || self.es("set")) && !self.es_tras(1, "(")
+            && !self.es_tras(1, "=") && !self.es_tras(1, ";") && !self.es_tras(1, ":") && !self.es_tras(1, "?") && !self.es_tras(1, "\}") {
+                push(marcas, self.actual().texto)
+                self.pos += 1
+            }
+        si contains(marcas, "static") && self.es("\{") { dar Or.Evalua(Ex.Raro("un bloque 'static' ({len(self.bloque())} órdenes)")) }
+        si self.toma("*") { push(marcas, "genera") }
+        si self.es("[") {
+            self.pos += 1
+            fijo calculado = self.expresion()
+            self.exige("]")
+            fijo es_iterador = calculado == Ex.Campo(Ex.Nombre("Symbol"), "iterator", falso)
+            si !es_iterador && self.es(":") {
+                # '[clave: string]: number'
+                self.toma(":")
+                self.tipo()
+                self.termina()
+                dar nulo
+            }
+            si !es_iterador { error_de_origen("un miembro de clase con nombre calculado no se convierte", self.linea()) }
+            dar Or.Define(self.resto_de_funcion("__iter__", falso, marcas))
+        }
+        fijo nombre = self.palabra()
+        self.toma("?")
+        si self.es_ts { self.toma("!") }
+        si self.es("(") || self.es("<") {
+            fijo funcion = self.resto_de_funcion(nombre, contains(marcas, "async"), marcas)
+            dar si contains(funcion.marcas, "sin cuerpo") { nulo } sino { Or.Define(funcion) }
+        }
+        fijo tipo = si self.toma(":") { self.tipo() } sino { nulo }
+        fijo valor = si self.toma("=") { self.expresion() } sino { nulo }
+        self.termina()
+        dar Or.Asigna([Ex.Nombre(nombre)], "=", valor, tipo, si contains(marcas, "static") { "static" } sino { "campo" })
+    }
+
+    # ---------- Expresiones ----------
+
+    # 'a, b' se calcula todo y vale lo último.
+    accion varias(self) -> Ex {
+        fijo primera = self.expresion()
+        si !self.es(",") { dar primera }
+        fijo todas = [primera]
+        bucle mientras self.toma(",") { push(todas, self.expresion()) }
+        dar Ex.Tupla(todas)
+    }
+
+    accion expresion(self) -> Ex {
+        self.hondo += 1
+        si self.hondo > 100 { error_de_origen("hay demasiadas expresiones una dentro de otra", self.linea()) }
+        fijo expr = self.asignacion()
+        self.hondo -= 1
+        dar expr
+    }
+
+    accion asignacion(self) -> Ex {
+        fijo flecha = self.flecha()
+        si flecha != nulo { dar flecha }
+        si self.es("yield") {
+            self.pos += 1
+            fijo de_otro = self.toma("*")
+            fijo vacio = self.actual().tras_salto || self.actual().clase == "fin" || contains([";", ")", "]", "\}", ","], self.actual().texto)
+            dar Ex.Produce(si vacio { nulo } sino { self.expresion() }, de_otro)
+        }
+        fijo izq = self.condicional()
+        fijo ficha = self.actual()
+        si ficha.clase == "signo" && contains(_ASIGNAN, ficha.texto) {
+            self.pos += 1
+            fijo destino = si ficha.texto == "=" { self.en_destino(izq) } sino { izq }
+            dar Ex.AsignaValor(destino, ficha.texto, self.expresion())
+        }
+        dar izq
+    }
+
+    # 'x => ...', '(a, b) => ...' y 'async ...'. Nulo si aquí no empieza una.
+    accion flecha(self) -> Ex? {
+        fijo es_asincrona = self.es("async") && !self.fichas[self.pos + 1].tras_salto
+            && (self.clase_tras(1) == "nombre" && self.es_tras(2, "=>") || self.es_tras(1, "(") && self.abre_flecha(1))
+        fijo lejos = si es_asincrona { 1 } sino { 0 }
+        si self.clase_tras(lejos) == "nombre" && self.es_tras(lejos + 1, "=>") {
+            self.pos += lejos
+            fijo parametro = Parametro { nombre: Ex.Nombre(self.nombre()) }
+            self.pos += 1
+            dar self.cuerpo_de_flecha([parametro], nulo, es_asincrona)
+        }
+        si self.es_ts && self.es("<") && self.clase_tras(1) == "nombre" {
+            # '<T>(x: T) => x'
+            self.nombres_de_tipos()
+        }
+        si !self.es_tras(lejos, "(") || !self.abre_flecha(lejos) { dar nulo }
+        self.pos += lejos
+        fijo parametros = self.parametros()
+        fijo resultado = si self.toma(":") { self.tipo() } sino { nulo }
+        self.exige("=>")
+        dar self.cuerpo_de_flecha(parametros, resultado, es_asincrona)
+    }
+
+    accion abre_flecha(self, lejos: int) -> bool {
+        dato abiertos = 0
+        dato i = self.pos + lejos
+        bucle mientras i < len(self.fichas) {
+            fijo ficha = self.fichas[i]
+            si ficha.clase == "signo" {
+                si contains("([\{", ficha.texto) { abiertos += 1 }
+                si contains(")]\}", ficha.texto) { abiertos -= 1 }
+            }
+            i += 1
+            si abiertos == 0 { parar }
+        }
+        si i >= len(self.fichas) { dar falso }
+        fijo sigue = self.fichas[i]
+        si sigue.clase != "signo" { dar falso }
+        si sigue.texto == "=>" { dar verdadero }
+        si sigue.texto != ":" || !self.es_ts { dar falso }
+        # '(a: number): number => a': solo se sabe leyendo el tipo.
+        fijo aqui = self.pos
+        self.pos = i + 1
+        fijo intento = intentar(\() => self.tipo())
+        fijo es_flecha = intento.ok && self.es("=>")
+        self.pos = aqui
+        dar es_flecha
+    }
+
+    accion cuerpo_de_flecha(self, parametros: [Parametro], resultado: TipoEscrito?, es_asincrona: bool) -> Ex {
+        fijo sin_en = self.sin_en
+        self.sin_en = falso
+        fijo con_bloque = self.es("\{")
+        fijo cuerpo = si con_bloque { self.bloque() } sino { [] }
+        fijo valor = si con_bloque { nulo } sino { self.expresion() }
+        self.sin_en = sin_en
+        dar Ex.Anonima(Funcion { nombre: "", parametros: parametros, resultado: resultado, cuerpo: cuerpo, valor: valor, es_asincrona: es_asincrona })
+    }
+
+    accion condicional(self) -> Ex {
+        fijo condicion = self.binaria(0)
+        si !self.toma("?") { dar condicion }
+        fijo sin_en = self.sin_en
+        self.sin_en = falso
+        fijo si_es = self.expresion()
+        self.sin_en = sin_en
+        self.exige(":")
+        dar Ex.Eleccion(condicion, si_es, self.expresion())
+    }
+
+    accion binaria(self, minima: int) -> Ex {
+        dato izq = self.unaria()
+        bucle mientras verdadero {
+            fijo ficha = self.actual()
+            # 'x as Tipo' y 'x satisfies Tipo'
+            si self.es_ts && (self.es("as") || self.es("satisfies")) && !ficha.tras_salto {
+                self.pos += 1
+                si !self.toma("const") { self.tipo() }
+                seguir
+            }
+            si ficha.clase != "signo" && !self.es("in") && !self.es("instanceof") { parar }
+            fijo op = ficha.texto
+            fijo fuerza = _FUERZAS[op] ?? 0
+            si fuerza <= minima || (op == "in" && self.sin_en) { parar }
+            self.pos += 1
+            # '**' se agrupa hacia la derecha.
+            fijo der = self.binaria(si op == "**" { fuerza - 1 } sino { fuerza })
+            izq = si contains(["&&", "||", "??"], op) { con_logica(izq, op, der) } sino si fuerza == 7 || fuerza == 8 {
+                Ex.Compara(izq, [Comparado { op: op, valor: der }])
+            } sino {
+                Ex.Binaria(izq, op, der)
+            }
+        }
+        dar izq
+    }
+
+    accion unaria(self) -> Ex {
+        fijo ficha = self.actual()
+        si ficha.clase == "signo" {
+            si contains(["!", "-", "+", "~"], ficha.texto) {
+                self.pos += 1
+                dar Ex.Unaria(ficha.texto, self.mas_hondo(\() => self.unaria()))
+            }
+            si ficha.texto == "++" || ficha.texto == "--" {
+                self.pos += 1
+                dar Ex.Cambia(self.unaria(), ficha.texto, verdadero)
+            }
+        } sino si ficha.clase == "nombre" {
+            si contains(["typeof", "void", "delete"], ficha.texto) {
+                self.pos += 1
+                dar Ex.Unaria(ficha.texto, self.mas_hondo(\() => self.unaria()))
+            }
+            si ficha.texto == "await" && !self.es_tras(1, ")") && !self.es_tras(1, "=") {
+                self.pos += 1
+                dar Ex.Espera(self.mas_hondo(\() => self.unaria()))
+            }
+        }
+        fijo valor = self.posterior(self.primaria())
+        si (self.es("++") || self.es("--")) && !self.actual().tras_salto {
+            fijo op = self.actual().texto
+            self.pos += 1
+            dar Ex.Cambia(valor, op, falso)
+        }
+        dar valor
+    }
+
+    accion mas_hondo(self, leer: accion() -> Ex) -> Ex {
+        self.hondo += 1
+        si self.hondo > 100 { error_de_origen("hay demasiadas expresiones una dentro de otra", self.linea()) }
+        fijo expr = leer()
+        self.hondo -= 1
+        dar expr
+    }
+
+    # Lo que sigue a un valor: '.campo', '[i]', '(datos)', '?.'.
+    accion posterior(self, inicio: Ex, solo_campos: bool = falso) -> Ex {
+        dato expr = inicio
+        bucle mientras verdadero {
+            fijo ficha = self.actual()
+            si ficha.clase == "plantilla" && !solo_campos {
+                self.pos += 1
+                expr = Ex.Raro("una plantilla con etiqueta")
+                seguir
+            }
+            si ficha.clase != "signo" { parar }
+            si self.toma(".") {
+                expr = Ex.Campo(expr, self.palabra(), falso)
+            } sino si solo_campos {
+                parar
+            } sino si self.toma("?.") {
+                si self.es("(") {
+                    expr = Ex.Llamada(expr, self.datos(), [], verdadero)
+                } sino si self.toma("[") {
+                    expr = Ex.Indice(expr, self.varias(), verdadero)
+                    self.exige("]")
+                } sino {
+                    expr = Ex.Campo(expr, self.palabra(), verdadero)
+                }
+            } sino si self.toma("[") {
+                fijo sin_en = self.sin_en
+                self.sin_en = falso
+                fijo indice = self.varias()
+                self.sin_en = sin_en
+                self.exige("]")
+                expr = Ex.Indice(expr, indice, falso)
+            } sino si self.es("(") {
+                expr = Ex.Llamada(expr, self.datos(), [], falso)
+            } sino si self.es_ts && self.es("!") && !ficha.tras_salto {
+                self.pos += 1
+            } sino si self.es_ts && self.es("<") && self.llama_con_tipos() {
+                self.datos_de_tipo()
+            } sino {
+                parar
+            }
+        }
+        dar expr
+    }
+
+    # 'f<number>(x)': solo se sabe leyendo los tipos.
+    accion llama_con_tipos(self) -> bool {
+        fijo aqui = self.pos
+        fijo intento = intentar(\() => self.datos_de_tipo())
+        fijo es_llamada = intento.ok && self.es("(")
+        self.pos = aqui
+        dar es_llamada
+    }
+
+    accion datos(self) -> [Ex] {
+        self.exige("(")
+        dar self.elementos(")")
+    }
+
+    accion elementos(self, cierre: text) -> [Ex] {
+        fijo sin_en = self.sin_en
+        self.sin_en = falso
+        fijo todos: [Ex] = []
+        bucle mientras !self.toma(cierre) {
+            si self.es(",") {
+                # '[, b]' se salta el primero.
+                self.pos += 1
+                push(todos, Ex.Nombre("undefined"))
+                seguir
+            }
+            push(todos, si self.toma("...") { Ex.Esparcido(self.expresion(), falso) } sino { self.expresion() })
+            si !self.es(cierre) { self.exige(",") }
+        }
+        self.sin_en = sin_en
+        dar todos
+    }
+
+    accion primaria(self) -> Ex {
+        fijo ficha = self.actual()
+        si ficha.clase == "fin" { self.inesperado("falta una expresión") }
+        self.pos += 1
+        segun ficha.clase {
+            "numero" => dar si regex.is_match("^(0[xXbBoO].*|[0-9]+)$", ficha.texto) { Ex.Entero(ficha.texto) } sino { Ex.Decimal(ficha.texto) }
+            "texto" => dar Ex.Texto(ficha.texto)
+            "plantilla" => dar Ex.Plantilla(self.partes(ficha))
+            "regular" => dar Ex.Regular(ficha.texto, ficha.marcas)
+            "signo" => segun ficha.texto {
+                "(" => {
+                    fijo sin_en = self.sin_en
+                    self.sin_en = falso
+                    fijo expr = self.varias()
+                    self.sin_en = sin_en
+                    self.exige(")")
+                    dar expr
+                }
+                "[" => dar Ex.Lista(self.elementos("]"))
+                "\{" => dar self.objeto()
+                _ => {
+                    self.pos -= 1
+                    self.inesperado("se esperaba un valor")
+                }
+            }
+            _ => {}
+        }
+        segun ficha.texto {
+            "true" => dar Ex.Logico(verdadero)
+            "false" => dar Ex.Logico(falso)
+            "null" => dar Ex.Nada
+            "this" => dar Ex.Nombre("this")
+            "super" => dar Ex.Nombre("super")
+            "function" => dar self.funcion_sin_nombre()
+            "async" si self.es("function") => dar self.funcion_sin_nombre()
+            "class" => dar Ex.Raro("una clase dentro de una expresión")
+            "new" => dar self.nueva()
+            "import" => dar Ex.Raro("un 'import()' al ejecutar")
+            _ => {}
+        }
+        si contains(_PALABRAS, ficha.texto) {
+            self.pos -= 1
+            self.inesperado("se esperaba un valor")
+        }
+        dar Ex.Nombre(ficha.texto)
+    }
+
+    accion funcion_sin_nombre(self) -> Ex {
+        self.pos -= 1
+        fijo funcion = self.funcion()
+        push(funcion.marcas, "function")
+        dar Ex.Anonima(funcion)
+    }
+
+    accion nueva(self) -> Ex {
+        si self.toma(".") {
+            self.palabra()
+            dar Ex.Raro("'new.target'")
+        }
+        fijo clase = self.posterior(self.primaria(), verdadero)
+        si self.es("<") && self.es_ts { self.datos_de_tipo() }
+        dar Ex.Nueva(clase, si self.es("(") { self.datos() } sino { [] })
+    }
+
+    accion partes(self, ficha: FichaJs) -> [Parte] {
+        fijo todas: [Parte] = []
+        bucle parte en ficha.partes {
+            si type_of(parte) == "text" {
+                si parte != "" { push(todas, Parte.Literal(parte)) }
+                seguir
+            }
+            fijo adentro = _AnalizadorJs { fichas: parte, leido: self.leido, es_ts: self.es_ts, hondo: self.hondo + 1 }
+            fijo expr = adentro.varias()
+            si adentro.actual().clase != "fin" { adentro.inesperado("se esperaba '\}'") }
+            push(todas, Parte.Valor(expr, "", []))
+        }
+        dar todas
+    }
+
+    accion objeto(self) -> Ex {
+        fijo sin_en = self.sin_en
+        self.sin_en = falso
+        fijo entradas: [Par] = []
+        bucle mientras !self.toma("\}") {
+            push(entradas, self.entrada())
+            si !self.es("\}") { self.exige(",") }
+        }
+        self.sin_en = sin_en
+        dar Ex.Mapa(entradas)
+    }
+
+    accion entrada(self) -> Par {
+        si self.toma("...") { dar Par { clave: nulo, valor: self.expresion() } }
+        fijo marcas: [text] = ["metodo"]
+        bucle mientras (self.es("async") || self.es("get") || self.es("set")) && !self.es_tras(1, ":") && !self.es_tras(1, ",") && !self.es_tras(1, "(") && !self.es_tras(1, "\}") {
+            push(marcas, self.actual().texto)
+            self.pos += 1
+        }
+        si self.toma("*") { push(marcas, "genera") }
+        fijo ficha = self.actual()
+        dato clave = Ex.Nada
+        si self.toma("[") {
+            clave = self.expresion()
+            self.exige("]")
+        } sino {
+            clave = Ex.Texto(self.palabra())
+        }
+        si self.es("(") {
+            fijo funcion = self.resto_de_funcion("", contains(marcas, "async"), marcas)
+            si contains(marcas, "get") || contains(marcas, "set") { dar Par { clave: clave, valor: Ex.Raro("un 'get' o 'set' dentro de un objeto") } }
+            dar Par { clave: clave, valor: Ex.Anonima(funcion) }
+        }
+        si self.toma(":") { dar Par { clave: clave, valor: self.expresion() } }
+        si ficha.clase != "nombre" || contains(_PALABRAS, ficha.texto) { self.inesperado("se esperaba ':'") }
+        si self.toma("=") { dar Par { clave: clave, valor: Ex.ConDefecto(Ex.Nombre(ficha.texto), self.expresion()) } }
+        dar Par { clave: clave, valor: Ex.Nombre(ficha.texto) }
+    }
+
+    # ---------- Tipos de TypeScript ----------
+
+    accion tipo(self) -> TipoEscrito {
+        self.hondo += 1
+        si self.hondo > 100 { error_de_origen("hay demasiados tipos uno dentro de otro", self.linea()) }
+        # Un '|' puede empezar la primera línea de una unión larga.
+        self.toma("|")
+        self.toma("&")
+        dato tipo = self.tipo_simple()
+        si self.es("|") {
+            fijo varios = [tipo]
+            bucle mientras self.toma("|") { push(varios, self.tipo_simple()) }
+            tipo = TipoEscrito { nombre: "Union", datos: varios }
+        } sino si self.es("&") {
+            bucle mientras self.toma("&") { self.tipo_simple() }
+            tipo = TipoEscrito { nombre: "any" }
+        }
+        si self.es("extends") && !self.actual().tras_salto {
+            # 'T extends U ? A : B'
+            self.pos += 1
+            self.tipo()
+            self.exige("?")
+            self.tipo()
+            self.exige(":")
+            self.tipo()
+            tipo = TipoEscrito { nombre: "any" }
+        }
+        # 'x is string'
+        si self.es("is") && !self.actual().tras_salto {
+            self.pos += 1
+            self.tipo()
+            tipo = TipoEscrito { nombre: "boolean" }
+        }
+        self.hondo -= 1
+        dar tipo
+    }
+
+    accion tipo_simple(self) -> TipoEscrito {
+        dato tipo = self.tipo_base()
+        bucle mientras self.es("[") && !self.actual().tras_salto {
+            self.pos += 1
+            si self.toma("]") {
+                tipo = TipoEscrito { nombre: "Array", datos: [tipo] }
+            } sino {
+                self.tipo()
+                self.exige("]")
+                tipo = TipoEscrito { nombre: "any" }
+            }
+        }
+        dar tipo
+    }
+
+    accion tipo_base(self) -> TipoEscrito {
+        fijo ficha = self.actual()
+        si ficha.clase == "texto" || ficha.clase == "plantilla" {
+            self.pos += 1
+            dar TipoEscrito { nombre: "string" }
+        }
+        si ficha.clase == "numero" || self.toma("-") {
+            self.pos += 1
+            dar TipoEscrito { nombre: "number" }
+        }
+        si self.es("(") {
+            si self.abre_flecha_de_tipo() {
+                self.parametros()
+                self.exige("=>")
+                fijo resultado = self.tipo()
+                dar TipoEscrito { nombre: "Function", datos: [resultado] }
+            }
+            self.pos += 1
+            fijo tipo = self.tipo()
+            self.exige(")")
+            dar tipo
+        }
+        si self.es("<") {
+            self.nombres_de_tipos()
+            dar self.tipo_base()
+        }
+        si self.toma("[") {
+            fijo varios: [TipoEscrito] = []
+            bucle mientras !self.toma("]") {
+                self.toma("...")
+                # '[x: number, y: number]'
+                si self.clase_tras(0) == "nombre" && self.es_tras(1, ":") { self.pos += 2 }
+                push(varios, self.tipo())
+                self.toma("?")
+                si !self.es("]") { self.exige(",") }
+            }
+            dar TipoEscrito { nombre: "tupla", datos: varios }
+        }
+        si self.es("\{") { dar self.tipo_objeto() }
+        si self.toma("new") { dar self.tipo_base() }
+        fijo nombre = self.palabra()
+        si contains(["keyof", "typeof", "readonly", "unique", "infer", "asserts"], nombre) && self.clase_tras(0) != "fin" && (self.clase_tras(0) == "nombre" || self.es("[")) {
+            fijo suyo = self.tipo_simple()
+            dar si nombre == "readonly" { suyo } sino { TipoEscrito { nombre: si nombre == "keyof" { "string" } sino { "any" } } }
+        }
+        bucle mientras self.toma(".") { self.palabra() }
+        dar TipoEscrito { nombre: nombre, datos: si self.es("<") { self.datos_de_tipo() } sino { [] } }
+    }
+
+    accion abre_flecha_de_tipo(self) -> bool {
+        si self.es_tras(1, ")") || self.es_tras(1, "...") { dar verdadero }
+        si self.clase_tras(1) != "nombre" && !self.es_tras(1, "\{") && !self.es_tras(1, "[") { dar falso }
+        si self.es_tras(2, ":") || self.es_tras(2, "?") || self.es_tras(2, ",") { dar verdadero }
+        dar self.abre_flecha(0)
+    }
+
+    # '<A, B>' con tipos. '>>' son dos cierres.
+    accion datos_de_tipo(self) -> [TipoEscrito] {
+        self.exige("<")
+        fijo varios = [self.tipo()]
+        bucle mientras self.toma(",") { push(varios, self.tipo()) }
+        self.cierra_tipos()
+        dar varios
+    }
+
+    accion cierra_tipos(self) {
+        fijo ficha = self.actual()
+        si ficha.clase == "signo" && (ficha.texto == ">>" || ficha.texto == ">>>") {
+            # Se gasta uno y quedan los demás.
+            self.fichas = [
+                ...cortar(self.fichas, 0, self.pos + 1),
+                FichaJs { clase: "signo", texto: cortar(ficha.texto, 1), linea: ficha.linea },
+                ...cortar(self.fichas, self.pos + 1)
+            ]
+            self.fichas[self.pos] = FichaJs { clase: "signo", texto: ">", linea: ficha.linea, tras_salto: ficha.tras_salto }
+        }
+        self.exige(">")
+    }
+
+    # '<T, K extends string = "a">'
+    accion nombres_de_tipos(self) {
+        self.exige("<")
+        bucle mientras verdadero {
+            self.toma("const")
+            self.nombre()
+            si self.toma("extends") { self.tipo() }
+            si self.toma("=") { self.tipo() }
+            si !self.toma(",") || self.es(">") { parar }
+        }
+        self.cierra_tipos()
+    }
+
+    accion tipo_objeto(self) -> TipoEscrito {
+        self.exige("\{")
+        fijo campos: [TipoEscrito] = []
+        dato abierto = falso
+        bucle mientras !self.toma("\}") {
+            si self.toma(";") || self.toma(",") { seguir }
+            si self.es("readonly") && !self.es_tras(1, ":") && !self.es_tras(1, "?") { self.pos += 1 }
+            si self.es("[") {
+                # '[clave: string]: number'
+                abierto = verdadero
+                self.pos += 1
+                bucle mientras !self.toma("]") { self.pos += 1 }
+                self.toma("?")
+                si self.toma(":") { push(campos, TipoEscrito { nombre: "*", datos: [self.tipo()] }) }
+                seguir
+            }
+            si self.es("(") || self.es("<") {
+                si self.es("<") { self.nombres_de_tipos() }
+                self.parametros()
+                si self.toma(":") { self.tipo() }
+                abierto = verdadero
+                seguir
+            }
+            fijo nombre = self.palabra()
+            fijo opcional = self.toma("?")
+            si self.es("(") || self.es("<") {
+                si self.es("<") { self.nombres_de_tipos() }
+                self.parametros()
+                si self.toma(":") { self.tipo() }
+                push(campos, TipoEscrito { nombre: nombre, datos: [TipoEscrito { nombre: "Function" }] })
+                seguir
+            }
+            fijo tipo = si self.toma(":") { self.tipo() } sino { TipoEscrito { nombre: "any" } }
+            push(campos, TipoEscrito { nombre: nombre, datos: [si opcional { TipoEscrito { nombre: "Union", datos: [tipo, TipoEscrito { nombre: "undefined" }] } } sino { tipo }] })
+        }
+        dar TipoEscrito { nombre: si abierto { "Record" } sino { "objeto" }, datos: campos }
+    }
+
+    accion tipo_con_nombre(self) -> [Or] {
+        fijo es_interfaz = self.toma("interface")
+        si !es_interfaz { self.pos += 1 }
+        fijo nombre = self.nombre()
+        si self.es("<") { self.nombres_de_tipos() }
+        fijo padres: [TipoEscrito] = []
+        si es_interfaz {
+            si self.toma("extends") {
+                push(padres, self.tipo())
+                bucle mientras self.toma(",") { push(padres, self.tipo()) }
+            }
+            fijo propio = self.tipo_objeto()
+            fijo heredados = reducir(padres, [], \todos, p => [...todos, ...(self.tipos[p.nombre]?.datos ?? [])])
+            self.tipos[nombre] = TipoEscrito { nombre: propio.nombre, datos: [...heredados, ...propio.datos] }
+        } sino {
+            self.exige("=")
+            self.tipos[nombre] = self.tipo()
+            self.termina()
+        }
+        dar []
+    }
+
+    # 'enum Color { Rojo, Verde = 5 }' es un mapa con sus valores.
+    accion enumeracion(self) -> [Or] {
+        self.pos += 1
+        fijo nombre = self.nombre()
+        self.exige("\{")
+        fijo entradas: [Par] = []
+        dato siguiente = 0
+        bucle mientras !self.toma("\}") {
+            fijo opcion = self.palabra()
+            dato valor = Ex.Entero(text(siguiente))
+            si self.toma("=") {
+                valor = self.expresion()
+                segun valor {
+                    Ex.Entero(cifras) => siguiente = int(cifras)
+                    _ => {}
+                }
+            }
+            siguiente += 1
+            push(entradas, Par { clave: Ex.Texto(opcion), valor: valor })
+            si !self.es("\}") { self.exige(",") }
+        }
+        self.tipos[nombre] = TipoEscrito { nombre: segun entradas[0]?.valor { Ex.Texto(_) => "string", _ => "number" } }
+        dar [Or.Asigna([Ex.Nombre(nombre)], "=", Ex.Mapa(entradas), nulo, "enum")]
+    }
+}
+
+# Una expresión usada como orden: 'x = 1', 'x++' y 'a, b' tienen su propia forma.
+accion orden_de_expresion(expr: Ex) -> [Or] => segun expr {
+    Ex.Tupla(varias) => reducir(varias, [], \todas, e => [...todas, ...orden_de_expresion(e)])
+    Ex.AsignaValor(destino, "=", valor) => _asignacion_en_cadena([destino], valor)
+    Ex.AsignaValor(destino, op, valor) => [Or.Asigna([destino], op, valor, nulo, "")]
+    Ex.Cambia(destino, op, _) => [Or.Asigna([destino], si op == "++" { "+=" } sino { "-=" }, Ex.Entero("1"), nulo, "")]
+    _ => [Or.Evalua(expr)]
+}
+
+accion _asignacion_en_cadena(destinos: [Ex], valor: Ex) -> [Or] => segun valor {
+    Ex.AsignaValor(otro, "=", siguiente) => _asignacion_en_cadena([...destinos, otro], siguiente)
+    _ => [Or.Asigna(destinos, "=", valor, nulo, "")]
+}
+
+# 'process.env && process.env.DEBUG': las variables del sistema siempre están.
+accion con_logica(izq: Ex, op: text, der: Ex) -> Ex {
+    fijo entorno = Ex.Campo(Ex.Nombre("process"), "env", falso)
+    si op != "&&" { dar Ex.Logica(izq, op, der) }
+    si izq == entorno { dar der }
+    dar segun izq {
+        Ex.Logica(antes, "&&", ultimo) si ultimo == entorno => Ex.Logica(antes, "&&", der)
+        _ => Ex.Logica(izq, op, der)
+    }
+}

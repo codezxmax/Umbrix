@@ -1,0 +1,14 @@
+{ el: 3, gato: 1, y: 2, perro: 1, pez: 1 }
+el     3
+y      2
+gato   1
+perro  1
+pez    1
+{ b: 1, a: 3, n: 2 }
+{
+  '1': [ 'y', 'y' ],
+  '2': [ 'el', 'el', 'el' ],
+  '3': [ 'pez' ],
+  '4': [ 'gato' ],
+  '5': [ 'perro' ]
+}

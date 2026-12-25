@@ -1,0 +1,77 @@
+###
+  std/github.urx — Repositorios, issues, archivos y versiones de GitHub
+
+    usar "std/github"
+    fijo gh = github()                      # la clave se lee de GITHUB_TOKEN, si existe
+    decir gh.repo("rust-lang/rust").stargazers_count
+    bucle issue en gh.issues("mi/proyecto") { decir "#{issue.number} {issue.title}" }
+    gh.crear_issue("mi/proyecto", "Algo falla", "Pasos para verlo: …", etiquetas: ["bug"])
+    decir gh.archivo("mi/proyecto", "README.md")
+
+  Lo que no está aquí se pide con gh.api, que es una conexión de std/api:
+    gh.api.get("/repos/mi/proyecto/languages")
+###
+
+usar "std/api"
+
+estructura GitHub {
+    api: Api
+
+    accion repo(self, repo: text) -> map => self.api.get(_repo(repo))
+    accion usuario(self, nombre: text) -> map => self.api.get(api_ruta("/users/{nombre}", { nombre }))
+
+    # estado: "open", "closed" o "all". GitHub da los pull requests como issues; aquí no van.
+    accion issues(self, repo: text, estado: text = "open", maximo: int = 100) -> [any] {
+        fijo todas = self.api.todas(_repo(repo) + "/issues", { state: estado, per_page: 100 }, maximo: maximo * 2)
+        dar cortar(filter(todas, \i => !contains(i, "pull_request")), 0, maximo)
+    }
+
+    accion crear_issue(self, repo: text, titulo: text, texto: text = "", etiquetas: [text] = []) -> map =>
+        self.api.post(_repo(repo) + "/issues", { title: titulo, body: texto, labels: etiquetas })
+
+    accion comentar(self, repo: text, numero: int, texto: text) -> map =>
+        self.api.post("{_repo(repo)}/issues/{numero}/comments", { body: texto })
+
+    accion cerrar_issue(self, repo: text, numero: int) -> map => self.api.patch("{_repo(repo)}/issues/{numero}", { state: "closed" })
+
+    accion pulls(self, repo: text, estado: text = "open", maximo: int = 100) -> [any] =>
+        self.api.todas(_repo(repo) + "/pulls", { state: estado, per_page: 100 }, maximo: maximo)
+
+    accion versiones(self, repo: text, maximo: int = 30) -> [any] => self.api.todas(_repo(repo) + "/releases", { per_page: 100 }, maximo: maximo)
+
+    # El texto de un archivo del repositorio. 'rama' es una rama, una etiqueta o un commit.
+    accion archivo(self, repo: text, ruta: text, rama: text = "") -> text {
+        fijo r = self.api.get(_repo(repo) + "/contents/" + join(map(split(ruta, "/"), api_escapar), "/"), si rama == "" { {} } sino { { ref: rama } })
+        si type_of(r) != "map" { fallar("'{ruta}' es una carpeta de {repo}") }
+        dar bytes.a_texto(bytes.de_base64(replace(r["content"] ?? "", "\n", "")))
+    }
+
+    # Busca repositorios: gh.buscar("lenguaje:urx stars:>10")
+    accion buscar(self, texto: text, maximo: int = 30) -> [any] =>
+        self.api.todas("/search/repositories", { q: texto, per_page: 100 }, lista_en: "items", maximo: maximo)
+}
+
+# 'clave_de' es la variable de entorno con la clave. Sin clave solo se ve lo público.
+accion github(clave_de: text = "GITHUB_TOKEN", opciones: map = {}) -> GitHub {
+    fijo con_clave = (os.env(clave_de) ?? "") != ""
+    si !con_clave && clave_de != "GITHUB_TOKEN" { fallar("Falta la clave: guárdala en la variable de entorno {clave_de}") }
+    dar GitHub {
+        api: api(opciones["url"] ?? "https://api.github.com", {
+            clave_de: si con_clave { clave_de } sino { "" },
+            cabeceras: { "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+            ..._sin(opciones, "url")
+        })
+    }
+}
+
+# Un mapa sin una de sus claves.
+accion _sin(mapa: map, sin: text) -> map {
+    fijo queda = { ...mapa }
+    si contains(queda, sin) { quitar(queda, sin) }
+    dar queda
+}
+
+accion _repo(repo: text) -> text {
+    si !regex.is_match("^[\\w.-]+/[\\w.-]+$", repo) || contains(repo, "..") { fallar("'{repo}' no es un repositorio: se escribe 'dueño/nombre'") }
+    dar "/repos/" + repo
+}

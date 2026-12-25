@@ -1,0 +1,15 @@
+const correo = /^[\w.]+@[\w.]+\.\w+$/;
+console.log(correo.test("ana@correo.cl"), correo.test("mal"));
+const texto = "Pedido 123 del 2024-05-17, pedido 456 del 2023-01-02";
+console.log(texto.match(/\d{4}-\d{2}-\d{2}/g));
+const m = texto.match(/pedido (\d+)/i);
+console.log(m[0], m[1], m.index);
+console.log(texto.replace(/\d+/g, "#"));
+console.log("ana maria".replace(/\b\w/g, l => l.toUpperCase()));
+console.log("2024-05-17".replace(/(\d+)-(\d+)-(\d+)/, "$3/$2/$1"));
+console.log("a1b22c".split(/\d+/), "x".match(/y/), /HOLA/i.test("hola"));
+for (const r of texto.matchAll(/(\d{4})-(\d{2})/g)) console.log(r[1], r[2]);
+const re = /o(.)/g;
+let r;
+while ((r = re.exec("hola mundo oso")) !== null) console.log(r.index, r[1]);
+console.log("miVariableLarga".replace(/([A-Z])/g, "_$1").toLowerCase());

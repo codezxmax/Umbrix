@@ -54,10 +54,14 @@ accion _js_recursos() -> text {
 # Las funciones que el programa menciona y que en Node fallan al llamarlas.
 accion no_disponibles(ordenes: [Orden]) -> [text] => _menciones(ordenes)
     |> filter(\mencion => _falta_en_node(mencion.modulo, mencion.nombre))
-    |> map(\mencion => mencion.modulo + (si mencion.modulo == "puente" { " " } sino { "." }) + mencion.nombre)
+    |> map(\mencion => segun mencion.modulo {
+        "puente" => "puente {mencion.nombre}"
+        "" => mencion.nombre
+        _ => "{mencion.modulo}.{mencion.nombre}"
+    })
 
 accion _falta_en_node(modulo: text, nombre: text) -> bool => segun modulo {
-    "puente" | "sqlite" | "http" | "lienzo" | "tensor" => verdadero
+    "" | "puente" | "externo" | "sqlite" | "http" | "lienzo" | "tensor" => verdadero
     "canal" => nombre != "turno"
     "umbrix" => nombre == "firma"
     "os" => contains(["notify", "launch_window"], nombre)
@@ -73,6 +77,11 @@ accion _menciones(ordenes: [Orden]) {
     recorrer(ordenes, \nodo {
         segun nodo.clase {
             ClaseExpr.Puente(lenguaje, _) => anotar("puente", lenguaje)
+            # Sin módulo: lo que se toma de otros lenguajes.
+            ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("__externo") }, [{ clase: ClaseExpr.Texto(de) }, { clase: ClaseExpr.Texto(nombre) }]) =>
+                anotar("", "usar {de} \"{nombre}\"")
+            ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("__externo_c") }, [{ clase: ClaseExpr.Texto(nombre) }, ...]) =>
+                anotar("", "externo \"{nombre}\"")
             ClaseExpr.Campo(objeto, nombre) => segun objeto.clase {
                 ClaseExpr.Nombre(modulo) => anotar(modulo, nombre)
                 _ => {}

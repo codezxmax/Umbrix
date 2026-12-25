@@ -1,0 +1,10 @@
+###
+  Lo que ejecuta 'umbrix convertir'. Recibe las rutas de los archivos y escribe un JSON con el
+  programa en Umbrix de cada uno y lo que conviene revisar.
+###
+
+usar "proyecto"
+
+print(json.stringify(map(convertir_proyecto(os.args()), \a => {
+    codigo: a.codigo, notas: map(a.notas, \n => { linea: n.linea, texto: n.texto }), error: a.error
+})))

@@ -1,0 +1,6 @@
+cortas [ 'uno', 'dos' ]
+largas [ 'tres', 'cuatro' ]
+valor 12
+error "x" no es un número
+abc null
+[ 'a', 'b' ]

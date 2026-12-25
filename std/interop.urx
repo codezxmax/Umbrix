@@ -62,3 +62,17 @@ accion compat_detectar() -> map {
         go: hay(["go"]), java: hay(["java"]), gcc: hay(["gcc"]), dotnet: hay(["dotnet"])
     }
 }
+
+# Usa un objeto de Python como lo hace 'with': lo abre, se lo da a la acción y lo cierra aunque
+# algo falle. 'abierto(archivo, \a => a.read())'
+accion externo_con(objeto: any, usar_objeto: accion(any)) {
+    fijo adentro = objeto.__enter__()
+    intentar {
+        fijo resultado = usar_objeto(adentro)
+        objeto.__exit__(nulo, nulo, nulo)
+        dar resultado
+    } si_falla motivo {
+        objeto.__exit__(nulo, nulo, nulo) ?? nulo
+        fallar(motivo)
+    }
+}

@@ -345,7 +345,7 @@
         },
         {
           "name": "keyword.control.umbrix",
-          "match": "\\b(when|si|else|sino|match|segun|según|loop|bucle|in|en|while|mientras|stop|parar|skip|seguir|give|dar|or|si_falla|bridge|puente|use|usar|spawn|paralelo)\\b(?!\\s*:)|\\b(intentar|try)(?=\\s*\\{)"
+          "match": "\\b(when|si|else|sino|match|segun|según|loop|bucle|in|en|while|mientras|stop|parar|skip|seguir|give|dar|or|si_falla|bridge|puente|use|usar|spawn|paralelo)\\b(?!\\s*:)|\\b(intentar|try)(?=\\s*\\{)|\\b(externo|extern)(?=\\s*\")|(?<=\\b(?:usar|use)\\s)(python|py|js|javascript|node)(?=\\s*\")"
         },
         {
           "name": "storage.type.umbrix",

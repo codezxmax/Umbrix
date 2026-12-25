@@ -1,0 +1,16 @@
+[ 'Leo', 'Ana', 'Eva' ]
+[
+  { nombre: 'Ana', edad: 30 },
+  { nombre: 'Eva', edad: 30 },
+  { nombre: 'Leo', edad: 25 }
+]
+[
+  11, 12, 22, 25,
+  34, 64, 90
+]
+[
+  1, 1,  2, 3,
+  6, 8, 10
+]
+3 -1
+[ 'Beta', 'Zeta', 'alfa' ] [ 'alfa', 'Beta', 'Zeta' ]

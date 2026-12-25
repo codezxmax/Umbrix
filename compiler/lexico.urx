@@ -69,6 +69,10 @@ accion empieza_nombre(letra: text) -> bool =>
 
 accion _sigue_nombre(letra: text) -> bool => empieza_nombre(letra) || _es_digito(letra)
 
+# Si un texto sirve como nombre de una variable.
+accion es_nombre(texto: text) -> bool => texto != "" && !es_palabra(texto) && empieza_nombre(texto[0])
+    && len(filter(split(texto, ""), _sigue_nombre)) == len(texto)
+
 accion _es_letra_de_otro_alfabeto(letra: text) -> bool => segun codigo(letra) {
     # Las que no tienen mayúsculas: ª, º, hebreo, árabe, devanagari y tailandés.
     0xAA | 0xBA | 0x5D0..0x5EB | 0x620..0x64B | 0x904..0x93A | 0xE01..0xE31 => verdadero

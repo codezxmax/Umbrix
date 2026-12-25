@@ -5,6 +5,7 @@ mod canvas;
 mod catalog;
 mod compile;
 mod contained;
+mod convert;
 mod coverage;
 mod datos;
 mod debugger;
@@ -13,6 +14,7 @@ mod explicar;
 mod fmt;
 mod guide;
 mod isolation;
+mod libraries;
 mod lsp;
 mod mcp;
 mod native;
@@ -103,13 +105,15 @@ fn run_cli() -> i32 {
         "build" => compile::run(&args[1..]),
         "bundle" => bundle::run(&args[1..]),
         "add" => {
-            let usage = "umbrix add github:usuario/repositorio[@versión]";
+            let usage = "umbrix add github:usuario/repositorio[@versión] | python:numpy | node:lodash";
             with_file(&args, usage, |package| report(packages::add(package)))
         }
         "install" => report(packages::install()),
         "actualizar" | "update-packages" => report(packages::update(&args[1..])),
         "new" => scaffold::run(&args[1..]),
-        "convertir-datos" => datos::run(&args[1..]),
+        "convertir" => convert::run(&args[1..]),
+        "convertir-datos" => datos::convert(&args[1..]),
+        "api" => datos::api_client(&args[1..]),
         "auditar" | "audit" => audit::run(&args[1..]),
         "fmt" => fmt::run(&args[1..]),
         "check" => with_file(&args, "umbrix check <archivo.urx> [--strict] [--json]", |path| {
@@ -322,9 +326,12 @@ const HELP: &[(&str, &str)] = &[
     ("build --node <archivo.urx> [-o p]", "Compila a un programa JavaScript para Node"),
     ("bundle <app.urx> [-o salida]", "Empaqueta la app con sus archivos (--asset ruta)"),
     ("", ""),
+    ("convertir <archivo o carpeta>", "Pasa programas de Python, JavaScript o TypeScript a Umbrix"),
+    ("api <openapi.json> [-o cliente.urx]", "Hace el cliente de una API desde su documento OpenAPI"),
     ("convertir-datos <de> <a>", "Pasa datos entre CSV, Excel, JSON, YAML, XML, SQLite..."),
     ("", ""),
     ("add github:usuario/repo[@v1.0]", "Agrega un paquete al proyecto"),
+    ("add python:numpy | node:lodash", "Agrega una biblioteca de otro lenguaje"),
     ("install", "Descarga los paquetes del proyecto, según umbrix.lock"),
     ("actualizar [paquete]", "Trae la última versión de los paquetes"),
     ("", ""),

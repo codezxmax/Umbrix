@@ -1,0 +1,10 @@
+120
+depósito: $50
+retiro: $30
+saldo insuficiente: 120
+monto inválido
+{ 'depósito': 50, retiro: 30 } Cuenta {
+  titular: 'Ana',
+  saldo: 120,
+  movimientos: [ { tipo: 'depósito', monto: 50 }, { tipo: 'retiro', monto: 30 } ]
+}

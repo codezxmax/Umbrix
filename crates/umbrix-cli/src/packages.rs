@@ -2,6 +2,7 @@
 //! asks for and `umbrix.lock` which commit of each one it uses, so that everybody who
 //! clones the project gets the same code.
 
+use crate::libraries::{self, Library};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -42,7 +43,7 @@ impl Spec {
     pub fn read(text: &str) -> Result<Self, String> {
         let rest = text.strip_prefix("github:").ok_or_else(|| {
             format!(
-                "'{}' no es un paquete válido: Umbrix todavía no tiene un registro central. Usa 'github:usuario/repositorio'.",
+                "'{}' no es un paquete válido: Umbrix todavía no tiene un registro central. Usa 'github:usuario/repositorio', o 'python:numpy' y 'node:lodash' para bibliotecas de otros lenguajes.",
                 text
             )
         })?;
@@ -109,9 +110,14 @@ impl std::fmt::Display for Spec {
 
 /// Entries of the `[dependencies]` table as (name, value without quotes).
 fn dependencies(toml: &str) -> Vec<(&str, &str)> {
+    table(toml, "dependencies")
+}
+
+/// The same for any table.
+pub fn table<'t>(toml: &'t str, name: &str) -> Vec<(&'t str, &'t str)> {
     toml.lines()
         .map(str::trim)
-        .skip_while(|l| *l != "[dependencies]")
+        .skip_while(|l| l.strip_prefix('[').and_then(|l| l.strip_suffix(']')) != Some(name))
         .skip(1)
         .take_while(|l| !l.starts_with('['))
         .filter(|l| !l.starts_with('#'))
@@ -149,17 +155,28 @@ pub fn unlocked(root: &Path) -> Vec<(String, usize)> {
 }
 
 fn with_dependency(toml: &str, name: &str, spec: &Spec) -> String {
-    let entry = format!("{} = \"{}\"", name, spec);
+    with_entry(toml, "dependencies", name, &spec.to_string())
+}
+
+/// Adds an entry to a table, in the place of the one with the same name if there is one.
+pub fn with_entry(toml: &str, table: &str, name: &str, value: &str) -> String {
+    let is_bare = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let name = match name.chars().all(is_bare) || table == "dependencies" {
+        true => name.to_string(),
+        false => format!("\"{}\"", name),
+    };
+    let header = format!("[{}]", table);
+    let entry = format!("{} = \"{}\"", name, value);
     let mut inside = false;
     let mut found = false;
     let mut lines: Vec<String> = Vec::new();
     for line in toml.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with('[') {
-            inside = trimmed == "[dependencies]";
+            inside = trimmed == header;
         }
         let key = line.split_once('=').map(|(k, _)| k.trim());
-        if inside && key == Some(name) && !trimmed.starts_with('#') {
+        if inside && key == Some(&name) && !trimmed.starts_with('#') {
             found = true;
             lines.push(entry.clone());
         } else {
@@ -167,9 +184,9 @@ fn with_dependency(toml: &str, name: &str, spec: &Spec) -> String {
         }
     }
     if !found {
-        match lines.iter().position(|l| l.trim() == "[dependencies]") {
+        match lines.iter().position(|l| l.trim() == header) {
             Some(at) => lines.insert(at + 1, entry),
-            None => lines.extend([String::new(), "[dependencies]".into(), entry]),
+            None => lines.extend([String::new(), header, entry]),
         }
     }
     lines.join("\n") + "\n"
@@ -250,7 +267,7 @@ fn git<S: AsRef<OsStr>>(folder: &Path, args: &[S]) -> Result<Output, String> {
 }
 
 /// Removes a folder of ours, even if git left files that cannot be written.
-fn remove_folder(path: &Path) {
+pub fn remove_folder(path: &Path) {
     #[cfg(windows)]
     {
         fn unlock(path: &Path) {
@@ -525,10 +542,8 @@ fn short(commit: &str) -> &str {
     commit.get(..7).unwrap_or(commit)
 }
 
-/// `umbrix add github:usuario/repo[@version]`
-pub fn add(text: &str) -> Result<(), String> {
-    let spec = Spec::read(text)?;
-    let name = spec.repo.clone();
+/// Changes umbrix.toml, or makes a new one. If the change fails, it stays as it was.
+pub fn save_manifest(change: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
     let manifest = match fs::read_to_string(MANIFEST) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => format!(
@@ -537,12 +552,25 @@ pub fn add(text: &str) -> Result<(), String> {
         ),
         Err(e) => return Err(format!("No se pudo leer {}: {}", MANIFEST, e)),
     };
-    let manifest = with_dependency(&manifest, &name, &spec);
+    fs::write(MANIFEST, change(&manifest)?)
+        .map_err(|e| format!("No se pudo actualizar {}: {}", MANIFEST, e))
+}
+
+/// `umbrix add github:usuario/repo[@version]`
+pub fn add(text: &str) -> Result<(), String> {
+    if let Some(library) = Library::read(text) {
+        return libraries::add(&library?);
+    }
+    let spec = Spec::read(text)?;
+    let name = spec.repo.clone();
     let mut lock = load_lock()?;
-    // Asking for it again brings its last version.
-    let renew = [name.clone()];
-    synchronize(&read_dependencies(&manifest)?, &mut lock, &Freshness::Newest(&renew))?;
-    fs::write(MANIFEST, manifest).map_err(|e| format!("No se pudo actualizar {}: {}", MANIFEST, e))?;
+    save_manifest(|manifest| {
+        let manifest = with_dependency(manifest, &name, &spec);
+        // Asking for it again brings its last version.
+        let renew = [name.clone()];
+        synchronize(&read_dependencies(&manifest)?, &mut lock, &Freshness::Newest(&renew))?;
+        Ok(manifest)
+    })?;
     save_lock(&lock)?;
     println!(
         "Dependencia '{}' agregada a {} ({}). Impórtala con: usar \"{}\"",
@@ -554,15 +582,14 @@ pub fn add(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn read_manifest() -> Result<Vec<(String, Spec)>, String> {
-    let text = fs::read_to_string(MANIFEST)
-        .map_err(|e| format!("No se pudo leer {}: {}", MANIFEST, e))?;
-    read_dependencies(&text)
+fn read_manifest() -> Result<String, String> {
+    fs::read_to_string(MANIFEST).map_err(|e| format!("No se pudo leer {}: {}", MANIFEST, e))
 }
 
 /// `umbrix install`: what the lock says, and the last version of what it does not have.
 pub fn install() -> Result<(), String> {
-    let wanted = read_manifest()?;
+    let manifest = read_manifest()?;
+    let wanted = read_dependencies(&manifest)?;
     let mut lock = load_lock()?;
     let changes = synchronize(&wanted, &mut lock, &Freshness::Locked)?;
     if !wanted.is_empty() || Path::new(LOCK).exists() {
@@ -572,12 +599,12 @@ pub fn install() -> Result<(), String> {
         println!("Instalado: {} ({})", c.name, short(&c.after));
     }
     println!("Paquetes instalados: {}", changes.len());
-    Ok(())
+    libraries::install(&manifest)
 }
 
 /// `umbrix actualizar [nombre...]`: brings the last commit of each version.
 pub fn update(names: &[String]) -> Result<(), String> {
-    let wanted = read_manifest()?;
+    let wanted = read_dependencies(&read_manifest()?)?;
     let mut lock = load_lock()?;
     if let Some(unknown) = names
         .iter()

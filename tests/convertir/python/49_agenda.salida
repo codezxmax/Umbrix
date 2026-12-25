@@ -1,0 +1,4 @@
+Ana Pérez ya existe
+Ana Pérez 555-1 ana@x.cl
+[{"nombre": "Ana Pérez", "telefono": "555-1", "correo": "ana@x.cl"}, {"nombre": "Luis Soto", "telefono": "555-2", "correo": null}]
+2 True

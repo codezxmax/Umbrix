@@ -58,7 +58,7 @@ fn source_files(folder: &Path, inside: &str, out: &mut Vec<String>) {
         let name = format!("{inside}{}", entry.file_name().into_string().unwrap());
         if entry.path().is_dir() {
             source_files(&entry.path(), &format!("{name}/"), out);
-        } else if name.ends_with(".rs") || name.ends_with(".txt") {
+        } else if [".rs", ".txt", ".py", ".js"].iter().any(|end| name.ends_with(end)) {
             out.push(name);
         }
     }

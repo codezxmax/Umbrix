@@ -645,6 +645,10 @@ impl Emitter<'_> {
         if name.starts_with("lienzo.") {
             return Err("los dibujos ('lienzo')".into());
         }
+        // Their objects need the engine to ask the other language at each step.
+        if name.starts_with("externo.") || name.starts_with("__externo") {
+            return Err("las bibliotecas de otros lenguajes".into());
+        }
         let args = self.all(nodes)?;
         if let Some(v) = self.quick_native(name, nodes, &args, span, repr)? {
             return Ok(v);
