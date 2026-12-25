@@ -326,4 +326,13 @@ test_verdad("selfhost tokenizar", len(selfhost_tokenizar(sh_src)) >= 10)
 test_igual("selfhost ejecutar", selfhost_ejecutar(sh_src)[0], "42")
 test_contiene("selfhost transpilar a JS", selfhost_a_js(sh_src), "console.log(r);")
 
+# 39. Núcleo Industrial v0.5: SHA-256 nativo FIPS 180-4 + tipos genéricos Result<T, E>
+test_igual("crypto sha256 vector FIPS 'abc'", sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+accion cargar_generico(id: int) -> Result<text, text> {
+    si id > 0 => dar ok("usuario_{id}")
+    dar err("id inválido")
+}
+test_igual("tipos genéricos Result<text, text>", obtener_o(cargar_generico(7), ""), "usuario_7")
+
 test_resumen()

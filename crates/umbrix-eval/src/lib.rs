@@ -1,3 +1,4 @@
+pub mod native_crypto;
 pub mod stdlib;
 pub mod value;
 

@@ -637,7 +637,26 @@ impl Parser {
                     "void" => Ok(Type::Void),
                     "map" => Ok(Type::Map),
                     "any" => Ok(Type::Any),
-                    shape_name => Ok(Type::Shape(shape_name.to_string())),
+                    shape_name => {
+                        if self.match_kind(&TokenKind::Lt) {
+                            let mut args = Vec::new();
+                            if !self.check(&TokenKind::Gt) {
+                                loop {
+                                    args.push(self.parse_type()?);
+                                    if !self.match_kind(&TokenKind::Comma) {
+                                        break;
+                                    }
+                                }
+                            }
+                            self.expect(&TokenKind::Gt, "'>'")?;
+                            Ok(Type::Generic {
+                                name: shape_name.to_string(),
+                                args,
+                            })
+                        } else {
+                            Ok(Type::Shape(shape_name.to_string()))
+                        }
+                    }
                 }
             }
             _ => Err(Diagnostic::new(

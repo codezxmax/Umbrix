@@ -196,8 +196,8 @@ impl TypeChecker {
             );
         }
 
-        // Standard library namespaces: math, fs, path, json, time, http, web, os
-        for module in ["math", "fs", "path", "json", "time", "http", "web", "os"] {
+        // Standard library namespaces: math, fs, path, json, time, http, web, os, crypto
+        for module in ["math", "fs", "path", "json", "time", "http", "web", "os", "crypto"] {
             self.define(
                 module.to_string(),
                 Symbol {

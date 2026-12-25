@@ -1,3 +1,4 @@
+use crate::native_crypto;
 use crate::value::{Env, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -42,12 +43,19 @@ pub fn register_stdlib(env: &Rc<RefCell<Env>>) {
     }
     e.define("json".into(), Value::Map(Rc::new(RefCell::new(json_map))), false);
 
-    // time module
+    // time module (native)
     let mut time_map = HashMap::new();
-    for f in ["now", "sleep"] {
+    for f in ["now", "sleep", "today", "iso", "clock"] {
         time_map.insert(f.into(), Value::Builtin(format!("time.{}", f)));
     }
     e.define("time".into(), Value::Map(Rc::new(RefCell::new(time_map))), false);
+
+    // crypto module (100% native SHA-256, Base64, UUID v4)
+    let mut crypto_map = HashMap::new();
+    for f in ["sha256", "b64_encode", "b64_decode", "uuid"] {
+        crypto_map.insert(f.into(), Value::Builtin(format!("crypto.{}", f)));
+    }
+    e.define("crypto".into(), Value::Map(Rc::new(RefCell::new(crypto_map))), false);
 
     // http module
     let mut http_map = HashMap::new();
@@ -293,6 +301,37 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
             thread::sleep(Duration::from_millis(ms.max(0.0) as u64));
             Ok(Value::Void)
         })()),
+        "time.today" => Some((|| {
+            let (y, m, d, _, _, _) = native_crypto::utc_date_time();
+            Ok(Value::Text(format!("{:04}-{:02}-{:02}", y, m, d)))
+        })()),
+        "time.iso" => Some((|| {
+            let (y, m, d, h, min, s) = native_crypto::utc_date_time();
+            Ok(Value::Text(format!(
+                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+                y, m, d, h, min, s
+            )))
+        })()),
+        "time.clock" => Some((|| {
+            let (_, _, _, h, min, s) = native_crypto::utc_date_time();
+            Ok(Value::Text(format!("{:02}:{:02}:{:02}", h, min, s)))
+        })()),
+
+        "crypto.sha256" => Some((|| {
+            let s = text_arg(args, 0, "crypto.sha256", span)?;
+            Ok(Value::Text(native_crypto::sha256_hex(s.as_bytes())))
+        })()),
+        "crypto.b64_encode" => Some((|| {
+            let s = text_arg(args, 0, "crypto.b64_encode", span)?;
+            Ok(Value::Text(native_crypto::base64_encode(s.as_bytes())))
+        })()),
+        "crypto.b64_decode" => Some((|| {
+            let s = text_arg(args, 0, "crypto.b64_decode", span)?;
+            native_crypto::base64_decode(&s)
+                .map(Value::Text)
+                .map_err(|e| Diagnostic::new(DiagnosticKind::RuntimeError, e, span))
+        })()),
+        "crypto.uuid" => Some(Ok(Value::Text(native_crypto::uuid_v4()))),
 
         "http.get" => Some((|| {
             let url = text_arg(args, 0, "http.get", span)?;

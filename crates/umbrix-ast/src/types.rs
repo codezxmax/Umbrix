@@ -10,6 +10,10 @@ pub enum Type {
     List(Box<Type>),
     Map,
     Shape(String),
+    Generic {
+        name: String,
+        args: Vec<Type>,
+    },
     Act {
         params: Vec<Type>,
         ret: Box<Type>,
@@ -27,6 +31,7 @@ impl Type {
         }
         match (self, expected) {
             (Type::List(a), Type::List(b)) => a.is_compatible_with(b),
+            (Type::Generic { .. }, _) | (_, Type::Generic { .. }) => true,
             (
                 Type::Act {
                     params: pa,
@@ -57,6 +62,10 @@ impl fmt::Display for Type {
             Type::List(inner) => write!(f, "[{}]", inner),
             Type::Map => write!(f, "map"),
             Type::Shape(name) => write!(f, "{}", name),
+            Type::Generic { name, args } => {
+                let a: Vec<String> = args.iter().map(|t| t.to_string()).collect();
+                write!(f, "{}<{}>", name, a.join(", "))
+            }
             Type::Act { params, ret } => {
                 let p: Vec<String> = params.iter().map(|t| t.to_string()).collect();
                 write!(f, "act({}) -> {}", p.join(", "), ret)
