@@ -195,6 +195,54 @@
     ["izquierda", "int, int -> int"],
     ["derecha", "int, int -> int"]
   ],
+  "bytes": [
+    ["nuevo", "int?, int? -> bytes"],
+    ["de_lista", "list -> bytes"],
+    ["a_lista", "any -> ints"],
+    ["de_texto", "text, text? -> bytes"],
+    ["a_texto", "any, text? -> text"],
+    ["codificacion", "any -> text"],
+    ["leer", "text, int?, int? -> bytes"],
+    ["escribir", "text, any, bool? -> void"],
+    ["unir", "list -> bytes"],
+    ["agregar", "bytes, any -> void"],
+    ["agregar_entero", "bytes, int, int, bool? -> void"],
+    ["agregar_decimal", "bytes, num, int, bool? -> void"],
+    ["entero", "any, int, int, bool?, bool? -> int"],
+    ["decimal", "any, int, int, bool? -> float"],
+    ["poner", "bytes, int, any -> void"],
+    ["poner_entero", "bytes, int, int, int, bool? -> void"],
+    ["buscar", "any, any, int? -> int"],
+    ["hex", "any -> text"],
+    ["de_hex", "text -> bytes"],
+    ["base64", "any, bool? -> text"],
+    ["de_base64", "text -> bytes"],
+    ["base32", "any -> text"],
+    ["de_base32", "text -> bytes"],
+    ["crc32", "any, int? -> int"],
+    ["adler32", "any, int? -> int"],
+    ["sha256", "any -> text"],
+    ["comprimir", "any, text?, int? -> bytes"],
+    ["descomprimir", "any, text?, int? -> bytes"]
+  ],
+  "xml": [
+    ["trocear", "text, int?, int? -> list"]
+  ],
+  "imagen": [
+    ["info", "any -> map"],
+    ["decodificar", "any, int? -> map"],
+    ["codificar", "any, int, int, text, num? -> bytes"],
+    ["redimensionar", "any, int, int, num, num, bool? -> bytes"],
+    ["recortar", "any, int, int, num, num, num, num -> bytes"],
+    ["girar", "any, int, int, int -> bytes"],
+    ["rotar", "any, int, int, num, num, num -> bytes"],
+    ["color", "any, list -> bytes"],
+    ["filtro", "any, int, int, list -> bytes"],
+    ["desenfocar", "any, int, int, num -> bytes"],
+    ["poligono", "bytes, int, int, list, list -> void"],
+    ["pegar", "bytes, int, int, any, int, int, num, num, num? -> void"],
+    ["canales", "any, list -> bytes"]
+  ],
   "tensor": [
     ["crear", "any, text? -> tensor"],
     ["ceros", "any, text? -> tensor"],
@@ -344,12 +392,23 @@
   "std/argumentos": [
     ["argumentos", "(programa: text, descripcion?: text) -> Argumentos"]
   ],
+  "std/audio": [
+    ["audio_nuevo", "(frecuencia?: int, canales?: int) -> Sonido"],
+    ["audio_hercios", "(nota: text) -> float"],
+    ["audio_abrir", "(origen: any) -> Sonido"]
+  ],
   "std/auth": [
     ["auth_hash", "(clave: text) -> text"],
     ["auth_verificar", "(clave: text, hash: text) -> bool"],
     ["auth_registrar", "(ruta_db: text, usuario: text, clave: text) -> map"],
     ["auth_login", "(ruta_db: text, usuario: text, clave: text, ip?: text) -> map"],
     ["auth_cambiar_clave", "(ruta_db: text, usuario: text, clave_nueva: text) -> map"]
+  ],
+  "std/bytes": [
+    ["lector_bytes", "(datos: any, grande?: bool) -> LectorBytes"],
+    ["gzip_comprimir", "(entrada: text, salida: text, nivel?: int) -> int"],
+    ["gzip_descomprimir", "(entrada: text, salida: text, maximo?: int) -> int"],
+    ["bytes_volcar", "(datos: any, maximo?: int) -> text"]
   ],
   "std/cache": [
     ["cache_nuevo", "() -> map"],
@@ -424,6 +483,7 @@
     ["config_combinar", "(base: map, encima: map) -> map"],
     ["ini_leer", "(contenido: text) -> map"],
     ["env_leer", "(contenido: text) -> map"],
+    ["toml_escribir", "(valor: map) -> text"],
     ["toml_leer", "(contenido: text) -> map"]
   ],
   "std/conjunto": [
@@ -456,6 +516,7 @@
   ],
   "std/csv": [
     ["csv_parse", "(contenido: text, separador?: text)"],
+    ["csv_valores", "(cabeceras: any, fila: any) -> [any]"],
     ["csv_stringify", "(cabeceras: any, filas: any, separador?: text, proteger?: bool) -> text"],
     ["csv_tabla_html", "(cabeceras: any, filas: any) -> text"]
   ],
@@ -470,6 +531,14 @@
     ["fecha_diferencia", "(desde: text, hasta: text) -> int"],
     ["fecha_formatear", "(fecha: text, patron?: text) -> text"],
     ["fecha_dia_semana", "(fecha: text) -> text"]
+  ],
+  "std/datos": [
+    ["datos_formato", "(ruta: text, pedido?: text) -> text"],
+    ["datos_leer", "(ruta: text, opciones_dadas?: map) -> [map]"],
+    ["datos_separador", "(muestra: text) -> text"],
+    ["datos_escribir", "(ruta: text, filas: any, opciones_dadas?: map)"],
+    ["datos_convertir", "(entrada: text, salida: text, opciones_dadas?: map) -> map"],
+    ["datos_orden", "()"]
   ],
   "std/db": [
     ["db_abrir", "(ruta: text)"],
@@ -522,7 +591,33 @@
     ["extraer_columna", "(lista: any, campo: text)"]
   ],
   "std/excel": [
-    ["excel_exportar", "(cabeceras: any, filas: any, salida_xlsx: text, formulas?: bool) -> text"]
+    ["excel_celda", "(valor: any, formato?: text, negrita?: bool, cursiva?: bool, color?: text, fondo?: text, alinear?: text, ajustar?: bool, borde?: bool) -> ExcelCelda"],
+    ["excel_formula", "(formula: text, formato?: text) -> ExcelCelda"],
+    ["excel_fecha", "(fecha: text, formato?: text) -> ExcelCelda"],
+    ["excel_columna", "(numero: int) -> text"],
+    ["excel_posicion", "(lugar: text) -> [int]"],
+    ["excel_libro", "() -> ExcelLibro"],
+    ["excel_exportar", "(cabeceras: any, filas: any, salida_xlsx: text, formulas?: bool) -> text"],
+    ["excel_abrir", "(origen: any) -> ExcelLeido"],
+    ["excel_leer", "(origen: any, hoja?: any) -> [map]"]
+  ],
+  "std/finanzas": [
+    ["tasa_mensual", "(anual: any, efectiva?: bool) -> Decimal"],
+    ["tasa_anual", "(mensual: any, decimales?: int) -> Decimal"],
+    ["cuota_prestamo", "(monto: any, tasa: any, cuotas: int, decimales?: int) -> Decimal"],
+    ["tabla_prestamo", "(monto: any, tasa: any, cuotas: int, sistema?: text, decimales?: int) -> [map]"],
+    ["resumen_prestamo", "(tabla: [map]) -> map"],
+    ["interes_simple", "(capital: any, tasa: any, periodos: int, decimales?: int) -> Decimal"],
+    ["valor_futuro", "(capital: any, tasa: any, periodos: int, aporte?: any, decimales?: int) -> Decimal"],
+    ["valor_actual_neto", "(flujos: [any], tasa: any, decimales?: int) -> Decimal"],
+    ["tasa_interna", "(flujos: [any]) -> float"],
+    ["impuesto_sumar", "(neto: any, tasa: any, decimales?: int) -> map"],
+    ["impuesto_separar", "(total: any, tasa: any, decimales?: int) -> map"],
+    ["impuesto_tramos", "(base: any, tramos: [any], decimales?: int) -> Decimal"],
+    ["depreciacion_lineal", "(valor: any, residual: any, anios: int, decimales?: int) -> [map]"]
+  ],
+  "std/fisica": [
+    ["mundo_nuevo", "(gravedad?: any) -> Mundo"]
   ],
   "std/forms": [
     ["form_texto", "(id: text, etiqueta: text, placeholder: text) -> text"],
@@ -550,6 +645,31 @@
   "std/fraccion": [
     ["fraccion", "(arriba: any, abajo?: any) -> Fraccion"]
   ],
+  "std/geometria": [
+    ["geo_giro", "(a: any, b: any, c: any) -> float"],
+    ["geo_distancia", "(a: any, b: any) -> float"],
+    ["geo_medio", "(a: any, b: any) -> [float]"],
+    ["geo_angulo", "(a: any, b: any) -> float"],
+    ["geo_angulo_entre", "(a: any, b: any, c: any) -> float"],
+    ["geo_mover", "(figura: any, dx: any, dy: any)"],
+    ["geo_girar", "(figura: any, grados: any, centro?: any)"],
+    ["geo_escalar", "(figura: any, veces: any, centro?: any)"],
+    ["geo_mas_cercano", "(p: any, a: any, b: any) -> [float]"],
+    ["geo_distancia_segmento", "(p: any, a: any, b: any) -> float"],
+    ["geo_cruce", "(a: any, b: any, c: any, d: any, rectas?: bool)"],
+    ["geo_perimetro", "(poligono: [any]) -> float"],
+    ["geo_area", "(poligono: [any]) -> float"],
+    ["geo_centro", "(poligono: [any]) -> [float]"],
+    ["geo_dentro", "(p: any, poligono: [any]) -> bool"],
+    ["geo_envoltura", "(puntos: [any]) -> [any]"],
+    ["geo_caja", "(puntos: [any]) -> map"],
+    ["geo_circunferencia", "(a: any, b: any, c: any) -> map"],
+    ["geo_tierra", "(lat1: any, lon1: any, lat2: any, lon2: any) -> float"]
+  ],
+  "std/grafos": [
+    ["grafo_nuevo", "(dirigido?: bool) -> Grafo"],
+    ["buscar_camino", "(inicio: any, llega: any, vecinos: any, faltan?: any, maximo?: int)"]
+  ],
   "std/grande": [
     ["grande", "(valor: any) -> Grande"],
     ["factorial_grande", "(n: int) -> Grande"],
@@ -575,9 +695,33 @@
     ["card", "(titulo: text, cuerpo: any) -> text"],
     ["layout_oscuro", "(titulo: text, cuerpo: any) -> text"]
   ],
+  "std/html_lectura": [
+    ["html_leer", "(contenido: any) -> NodoHtml"],
+    ["html_entidades", "(t: text) -> text"],
+    ["html_tabla", "(tabla: any) -> [[text]]"],
+    ["html_enlaces", "(pagina: any, direccion?: text) -> [map]"],
+    ["html_direccion", "(base: text, enlace: text) -> text"]
+  ],
+  "std/ics": [
+    ["ics_renglones", "(contenido: text) -> [map]"],
+    ["ics_escapar", "(t: any) -> text"],
+    ["ics_desescapar", "(t: text) -> text"],
+    ["ics_doblar", "(renglon: text) -> text"],
+    ["ics_escribir", "(eventos: [any], nombre?: text) -> text"],
+    ["ics_leer", "(contenido: text) -> [map]"],
+    ["ics_fechas", "(evento: any, desde: text, hasta: text, maximo?: int) -> [text]"]
+  ],
   "std/image": [
     ["img_info", "(ruta: text) -> text"],
     ["img_redimensionar", "(entrada: text, salida: text, ancho: int, alto: int) -> text"]
+  ],
+  "std/imagen": [
+    ["imagen_color", "(color: any) -> [int]"],
+    ["imagen_nueva", "(ancho: int, alto: int, fondo?: any) -> Imagen"],
+    ["imagen_abrir", "(origen: any, maximo_puntos?: int) -> Imagen"],
+    ["imagen_datos", "(origen: any) -> map"],
+    ["imagen_miniatura", "(entrada: text, salida: text, lado?: int)"],
+    ["imagen_ancho_texto", "(contenido: text, tamano?: any) -> float"]
   ],
   "std/installer": [
     ["installer_banner", "(nombre_app: text, version: text)"],
@@ -626,6 +770,13 @@
     ["log_error", "(mensaje: text)"],
     ["log_archivo", "(ruta: text, nivel: text, mensaje: text)"]
   ],
+  "std/markdown": [
+    ["markdown_a_html", "(contenido: text) -> text"],
+    ["markdown_indice", "(contenido: text) -> [map]"],
+    ["markdown_pagina", "(titulo: text, contenido: text) -> text"],
+    ["markdown_direccion", "(url: text) -> text"],
+    ["markdown_linea", "(contenido: text, doc?: any) -> text"]
+  ],
   "std/math": [
     ["es_par", "(n: int) -> bool"],
     ["es_impar", "(n: int) -> bool"],
@@ -642,6 +793,12 @@
     ["aleatorio", "(minimo: int, maximo: int) -> int"],
     ["elegir", "(lista: any)"],
     ["mezclar", "(lista: any)"]
+  ],
+  "std/matrices": [
+    ["matriz_nueva", "(origen: any) -> Matriz"],
+    ["matriz_identidad", "(n: int) -> Matriz"],
+    ["matriz_ceros", "(alto: int, ancho: int) -> Matriz"],
+    ["minimos_cuadrados", "(x: any, y: [any]) -> [float]"]
   ],
   "std/notify": [
     ["notificar", "(titulo: text, mensaje: text) -> text"]
@@ -661,14 +818,30 @@
     ["hoja_exportar_csv", "(hoja: any, ruta: text, proteger?: bool) -> text"]
   ],
   "std/pdf": [
-    ["pdf_info", "(ruta: text) -> text"],
-    ["pdf_extraer_texto", "(ruta: text) -> text"],
-    ["pdf_unir", "(rutas: any, salida: text) -> text"]
+    ["pdf_nuevo", "(nombre?: text, tamano?: any, margen?: any, apaisado?: bool, autor?: text) -> PdfNuevo"],
+    ["pdf_info", "(ruta: any) -> text"],
+    ["pdf_extraer_texto", "(ruta: any) -> text"],
+    ["pdf_unir", "(rutas: any, salida: text) -> text"],
+    ["pdf_elegir_paginas", "(ruta: any, paginas: [int], salida: text) -> text"]
+  ],
+  "std/pdf_lectura": [
+    ["pdf_abrir", "(origen: any) -> DocumentoPdf"],
+    ["pdf_armar", "(objetos: any, raiz: int, datos?: int) -> bytes"],
+    ["pdf_juntar", "(partes: any) -> bytes"]
   ],
   "std/pytorch": [
     ["torch_info", "() -> text"],
     ["torch_matmul_demo", "() -> text"],
     ["torch_entrenar_mlp", "(epocas: int) -> text"]
+  ],
+  "std/qr": [
+    ["qr_crear", "(contenido: text, nivel?: text, version?: int) -> CodigoQr"],
+    ["qr_wifi", "(red: text, clave?: text, seguridad?: text, oculta?: bool) -> text"],
+    ["qr_contacto", "(nombre: text, telefono?: text, correo?: text, empresa?: text, web_contacto?: text) -> text"],
+    ["barras_digito", "(cifras: text) -> int"],
+    ["barras_ean13", "(numero: text) -> CodigoBarras"],
+    ["barras_ean8", "(numero: text) -> CodigoBarras"],
+    ["barras_128", "(contenido: text) -> CodigoBarras"]
   ],
   "std/red": [
     ["red_semilla", "(semilla: int)"],
@@ -745,8 +918,10 @@
   ],
   "std/scrape": [
     ["scrape_titulo", "(html: text) -> text"],
-    ["scrape_enlaces", "(html: text) -> [text]"],
+    ["scrape_enlaces", "(html: text, direccion?: text) -> [text]"],
     ["scrape_texto_limpio", "(html: text) -> text"],
+    ["scrape_todos", "(html: text, selector: text) -> [text]"],
+    ["scrape_tablas", "(html: text) -> [any]"],
     ["scrape_url", "(url: text) -> map"]
   ],
   "std/session": [
@@ -843,11 +1018,45 @@
     ["ui_pagina", "(titulo: text, contenido: any, script_js: text) -> text"],
     ["ui_app_layout", "(titulo: text, sidebar: any, main_html: any, script_js: text) -> text"]
   ],
+  "std/unidades": [
+    ["unidades_de", "(magnitud: text) -> [text]"],
+    ["convertir_unidad", "(valor: any, de: text, a: text, decimales?: int?) -> float"],
+    ["medida_nueva", "(valor: any, unidad?: text) -> Medida"],
+    ["monedas_nuevas", "(base: text, tasas: map) -> Monedas"]
+  ],
   "std/upload": [
     ["upload_validar", "(nombre_archivo: text, extensiones_permitidas: any) -> bool"],
     ["upload_guardar", "(carpeta: text, nombre_original: text, contenido: any, extensiones_permitidas: any, maximo_bytes?: int) -> map"],
     ["upload_recibir", "(req: any, campo: text, carpeta: text, extensiones_permitidas: any, maximo_bytes?: int) -> map"],
     ["upload_recibir_todos", "(req: any, campo: text, carpeta: text, extensiones_permitidas: any, maximo_bytes?: int) -> [map]"]
+  ],
+  "std/validar": [
+    ["rut_digito", "(numero: any) -> text"],
+    ["es_rut", "(t: any) -> bool"],
+    ["formatear_rut", "(t: any) -> text"],
+    ["es_cuit", "(t: any) -> bool"],
+    ["formatear_cuit", "(t: any) -> text"],
+    ["es_cbu", "(t: any) -> bool"],
+    ["es_dni", "(t: any) -> bool"],
+    ["es_nie", "(t: any) -> bool"],
+    ["es_cif", "(t: any) -> bool"],
+    ["es_curp", "(t: any) -> bool"],
+    ["es_rfc", "(t: any, estricto?: bool) -> bool"],
+    ["es_clabe", "(t: any) -> bool"],
+    ["es_nit", "(t: any) -> bool"],
+    ["es_ruc_pe", "(t: any) -> bool"],
+    ["es_cedula_ec", "(t: any) -> bool"],
+    ["es_cedula_uy", "(t: any) -> bool"],
+    ["es_cedula_do", "(t: any) -> bool"],
+    ["es_ruc_py", "(t: any) -> bool"],
+    ["es_rif", "(t: any) -> bool"],
+    ["es_nit_gt", "(t: any) -> bool"],
+    ["es_tarjeta", "(t: any) -> bool"],
+    ["tarjeta_marca", "(t: any) -> text"],
+    ["ocultar_tarjeta", "(t: any) -> text"],
+    ["es_iban", "(t: any) -> bool"],
+    ["formatear_iban", "(t: any) -> text"],
+    ["revisar_documento", "(tipo: text, t: any) -> map"]
   ],
   "std/validate": [
     ["es_email", "(s: text) -> bool"],
@@ -855,6 +1064,10 @@
     ["tiene_minimo", "(s: text, minimo: int) -> bool"],
     ["en_rango", "(valor: float, min: float, max: float) -> bool"],
     ["validar_requeridos", "(datos: any, campos: any) -> map"]
+  ],
+  "std/vcard": [
+    ["vcard_escribir", "(contactos: [any]) -> text"],
+    ["vcard_leer", "(contenido: any) -> [map]"]
   ],
   "std/web": [
     ["ok_json", "(datos: any)"],
@@ -869,15 +1082,32 @@
     ["redirigir", "(destino: text)"],
     ["destino_local", "(destino: text, respaldo?: text) -> text"],
     ["ruta_segura", "(carpeta: text, ruta: text) -> text?"],
-    ["carpeta_publica", "(carpeta: text)"]
+    ["carpeta_publica", "(carpeta: text)"],
+    ["enviar_archivo", "(nombre: text, datos: any, ver?: bool)"]
   ],
   "std/ws": [
     ["ws_enviar", "(conexion: any, mensaje: any) -> bool"],
     ["ws_cerrar", "(conexion: any, motivo?: text, codigo?: int)"]
   ],
+  "std/xml": [
+    ["xml_nodo", "(nombre: text, atributos?: map, contenido?: any) -> NodoXml"],
+    ["xml_leer", "(contenido: any, conservar_espacios?: bool) -> NodoXml"],
+    ["xml_escapar", "(t: any) -> text"],
+    ["xml_escribir", "(nodo: NodoXml, sangria?: int, cabecera?: bool) -> text"],
+    ["xml_de_datos", "(nombre: text, valor: any) -> NodoXml"],
+    ["xml_a_datos", "(nodo: NodoXml)"]
+  ],
+  "std/yaml": [
+    ["yaml_leer", "(contenido: text)"],
+    ["yaml_leer_todos", "(contenido: text) -> [any]"],
+    ["yaml_valor", "(t: text)"],
+    ["yaml_escribir", "(valor: any) -> text"]
+  ],
   "std/zip": [
-    ["zip_listar", "(ruta_zip: text)"],
-    ["zip_crear", "(archivos: any, salida_zip: text) -> text"],
-    ["zip_extraer", "(ruta_zip: text, destino: text) -> text"]
+    ["zip_nuevo", "(nivel?: int) -> ZipNuevo"],
+    ["zip_crear", "(archivos: any, salida_zip: text, nivel?: int) -> text"],
+    ["zip_abrir", "(origen: any, maximo_archivos?: int) -> ZipAbierto"],
+    ["zip_listar", "(ruta_zip: any) -> [text]"],
+    ["zip_extraer", "(ruta_zip: any, destino: text, maximo?: int, maximo_archivos?: int, solo?: [text]?) -> text"]
   ]
 }

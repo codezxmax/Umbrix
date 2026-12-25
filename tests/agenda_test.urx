@@ -1,0 +1,42 @@
+# std/ics y std/vcard. Las repeticiones se compararon con dateutil y los archivos con icalendar y
+# vobject.
+usar "std/test"
+usar "std/ics"
+usar "std/vcard"
+
+fijo clase = { titulo: "Clase; de, \"Umbrix\" \\ ñ\ny más", inicio: "2026-03-02 18:30", minutos: 90, lugar: "Sala 4", avisos: [15, 60], zona: "America/Santiago", id: "uno", invitados: ["a@b.cl"],
+    repite: { cada: "semana", dias: ["lunes", "jueves"], hasta: "2026-03-31" }, excepto: ["2026-03-05 18:30"], descripcion: join(map(0..40, \_i => "ñandú 😀"), " "), estado: "confirmado" }
+fijo escrito = ics_escribir([clase, { titulo: "Feriado", inicio: "2026-05-01" }], "Curso")
+fijo leidos = ics_leer(escrito)
+test_igual("va y vuelve", map(["titulo", "lugar", "descripcion", "zona", "avisos", "invitados", "estado", "id"], \k => leidos[0][k]), map(["titulo", "lugar", "descripcion", "zona", "avisos", "invitados", "estado", "id"], \k => clase[k]))
+test_igual("horas", [leidos[0].inicio, leidos[0].fin, leidos[0].excepto], ["2026-03-02 18:30:00", "2026-03-02 20:00:00", ["2026-03-05 18:30:00"]])
+test_igual("día completo", [leidos[1].inicio, leidos[1].fin, leidos[1].todo_el_dia], ["2026-05-01", "2026-05-01", verdadero])
+test_igual("renglones de hasta 75 bytes", len(filter(split(escrito, "\r\n"), \l => len(bytes.de_texto(l)) > 75)), 0)
+test_igual("fechas de la clase", ics_fechas(leidos[0], "2026-03-01", "2026-03-15"), ["2026-03-02 18:30:00", "2026-03-09 18:30:00", "2026-03-12 18:30:00"])
+
+accion fechas(inicio: text, repite: any, hasta: text = "2030-12-31", cuantas: int = 4) -> [text] => cortar(ics_fechas({ inicio: inicio, repite: repite }, "2000-01-01", hasta), 0, cuantas)
+test_igual("cada dos semanas", fechas("2026-01-07", "FREQ=WEEKLY;INTERVAL=2;COUNT=3"), ["2026-01-07", "2026-01-21", "2026-02-04"])
+test_igual("el último viernes", fechas("2026-01-01", { cada: "mes", dias: ["-1 viernes"], veces: 3 }), ["2026-01-30", "2026-02-27", "2026-03-27"])
+test_igual("el 31 se salta los meses cortos", fechas("2026-01-31", "mensual"), ["2026-01-31", "2026-03-31", "2026-05-31", "2026-07-31"])
+test_igual("29 de febrero", fechas("2024-02-29", "anual"), ["2024-02-29", "2028-02-29"])
+test_igual("sin repetir", [fechas("2026-01-31", ""), ics_fechas({ inicio: "2026-01-31" }, "2026-02-01", "2026-03-01")], [["2026-01-31"], []])
+test_falla("regla desconocida", \() => fechas("2026-01-01", "FREQ=DAILY;BYHOUR=3"), "todavía no calcula")
+test_falla("sin título", \() => ics_escribir([{ inicio: "2026-01-01" }]), "necesita 'titulo'")
+test_falla("fecha mala", \() => ics_escribir([{ titulo: "x", inicio: "2026-13-01" }]), "")
+test_falla("no se cuelan renglones", \() => ics_escribir([{ titulo: "x", inicio: "2026-01-01", invitados: ["a@b.c\r\nX:1"] }]), "no es un correo")
+test_verdad("ni en la dirección", !contains(ics_escribir([{ titulo: "x\r\nBEGIN:VEVENT", inicio: "2026-01-01", url: "http://a\r\nX-MALO:1" }]), "\r\nX-MALO"))
+test_igual("archivos raros", [ics_leer(""), ics_leer("END:VEVENT\nBEGIN:VEVENT\nSUMMARY:x"), ics_leer("hola\n:\n;\nBEGIN")], [[], [], []])
+
+# ---------- Contactos ----------
+fijo foto = bytes.de_lista([0x89, 0x50, 1, 2, 3])
+fijo ana = { nombre: "Ana María Pérez", telefonos: [{ numero: "+56 9 1234", tipo: "celular" }, "2 222"], correos: ["ana@b.cl"], empresa: "La Espiga; Ltda.", cargo: "Jefa", direcciones: [{ calle: "Sol 3, depto 4", ciudad: "Talca", pais: "Chile", tipo: "casa" }], web: "https://a.b", cumple: "1990-05-21", nota: "uno\ndos", foto: foto }
+fijo c = vcard_leer(vcard_escribir([ana, { nombre: "Leo" }]))
+test_igual("dos contactos", map(c, \x => [x.nombre, x.nombres, x.apellidos]), [["Ana María Pérez", "Ana María", "Pérez"], ["Leo", "Leo", ""]])
+test_igual("teléfonos y correos", [c[0].telefonos, c[0].correos], [[{ numero: "+56 9 1234", tipo: "celular" }, { numero: "2 222", tipo: "" }], [{ correo: "ana@b.cl", tipo: "" }]])
+test_igual("lo demás", [c[0].cargo, c[0].web, c[0].cumple, c[0].nota, c[0].foto, c[0].direcciones[0].calle], ["Jefa", "https://a.b", "1990-05-21", "uno\ndos", foto, "Sol 3, depto 4"])
+fijo vieja = vcard_leer("BEGIN:VCARD\r\nVERSION:2.1\r\nN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Mu=C3=B1oz;Jos=C3=A9 =\r\nLuis\r\nTEL;CELL;PREF:123\r\nitem1.EMAIL;type=INTERNET;type=WORK:j@m.cl\r\nEND:VCARD\r\n")[0]
+test_igual("versión 2.1", [vieja.nombre, vieja.telefonos[0], vieja.correos[0]], ["José Luis Muñoz", { numero: "123", tipo: "celular" }, { correo: "j@m.cl", tipo: "trabajo" }])
+test_falla("sin nombre", \() => vcard_escribir([{}]), "necesita 'nombre'")
+test_igual("raros", [vcard_leer(""), vcard_leer("BEGIN:VCARD\nN\nTEL\nEND:VCARD")[0].nombre], [[], ""])
+
+test_resumen()

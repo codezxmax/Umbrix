@@ -88,7 +88,9 @@ fn to_bytes(h: &[u32; 8]) -> [u8; 32] {
 pub fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
-        out.push_str(&format!("{:02x}", b));
+        for half in [b >> 4, b & 15] {
+            out.push(char::from_digit(u32::from(half), 16).unwrap_or('0'));
+        }
     }
     out
 }

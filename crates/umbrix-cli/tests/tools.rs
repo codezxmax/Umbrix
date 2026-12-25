@@ -331,8 +331,13 @@ fn editors_debug_programs_with_their_protocol() {
         "main.urx",
         "usar \"util\"\nestructura Caja { alto: int }\nfijo caja = Caja { alto: 7 }\ndato suma = 0\nbucle i en 1..=5 {\n    suma += doble(i)\n}\ndecir \"suma {suma}\"\ndecir os.args()\n",
     );
-    let main = quoted(&sb.path("main.urx"));
-    let util = quoted(&sb.path("util.urx"));
+    // The editor may know the folder by another name, and has to hear that one.
+    let folder = sb.path("enlace");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(sb.path("."), &folder).unwrap();
+    let folder = if folder.exists() { folder } else { sb.path("") };
+    let main = quoted(&folder.join("main.urx"));
+    let util = quoted(&folder.join("util.urx"));
     let mut editor = Editor::start(&sb);
     assert!(editor.request("initialize", "{}").contains("\"supportsLogPoints\":true"));
     assert!(editor.request("threads", "{}").contains("\"success\":false"));

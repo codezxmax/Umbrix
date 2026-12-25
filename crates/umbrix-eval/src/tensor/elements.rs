@@ -367,8 +367,8 @@ pub fn smaller<T: Real>(a: T, b: T) -> T {
 /// precision than a single one and that the processor can add at once.
 fn sum_run<T: Real>(items: &[T], f: impl Fn(f64) -> f64) -> f64 {
     let mut parts = [0.0; 8];
-    let chunks = items.chunks_exact(8);
-    let rest: f64 = chunks.remainder().iter().map(|v| f(v.wide())).sum();
+    let (chunks, rest) = items.as_chunks::<8>();
+    let rest: f64 = rest.iter().map(|v| f(v.wide())).sum();
     for chunk in chunks {
         for (p, v) in parts.iter_mut().zip(chunk) {
             *p += f(v.wide());
@@ -381,8 +381,7 @@ fn sum_run<T: Real>(items: &[T], f: impl Fn(f64) -> f64) -> f64 {
 fn largest_of<T: Real>(items: &[T]) -> T {
     let least = T::of(f64::NEG_INFINITY);
     let mut lanes = [least; 16];
-    let chunks = items.chunks_exact(16);
-    let rest = chunks.remainder();
+    let (chunks, rest) = items.as_chunks::<16>();
     let max = |a: T, b: T| if b > a { b } else { a };
     for chunk in chunks {
         lanes.iter_mut().zip(chunk).for_each(|(m, v)| *m = max(*m, *v));

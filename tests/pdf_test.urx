@@ -1,0 +1,90 @@
+# std/pdf y std/pdf_lectura: lo que se crea se vuelve a leer, y archivos dañados.
+usar "std/test"
+usar "std/pdf"
+usar "std/pdf_lectura"
+
+fijo punto = imagen.codificar(bytes.unir(map(0..12, \i => [i * 20, 100, 200, 255 - i * 20])), 4, 3, "png")
+fijo foto = imagen.codificar(bytes.unir(map(0..12, \i => [i * 20, 100, 200, 255])), 4, 3, "jpeg")
+
+fijo p = pdf_nuevo("Prueba «ñ» 😀", autor: "Ana", tamano: "carta")
+p.pie(\n, total => "Hoja {n} de {total}")
+p.titulo("Título ÁÉÍÓÚ ñ")
+p.parrafo("¿Cuánto cuesta (con IVA)? 5 € \\ 10 €\nOtra línea")
+p.parrafo(join(map(0..120, \i => "palabra{i}"), " "), alinear: "justificado", letra: "Times")
+p.titulo("Una tabla", 2)
+p.tabla(["Nombre", "Precio"], map(1..=80, \i => { Nombre: "Producto {i}", Precio: i * 1000 }))
+p.lista(["uno", "dos"], numerada: verdadero)
+p.imagen(punto, ancho: 50).imagen(foto, ancho: 50).imagen(punto, ancho: 20, alinear: "centro")
+p.enlace("Un enlace", "https://ejemplo.com/ñ")
+fijo hecho = p.a_bytes()
+fijo d = pdf_abrir(hecho)
+
+test_igual("páginas", d.cantidad(), len(p.paginas))
+test_igual("datos", [d.datos().Title, d.datos().Author], ["Prueba «ñ» 😀", "Ana"])
+test_igual("medidas", d.medidas(), [612.0, 792.0])
+fijo primera = d.texto_pagina(1)
+test_contiene("título con tildes", primera, "Título ÁÉÍÓÚ ñ")
+test_contiene("signos", primera, "¿Cuánto cuesta (con IVA)? 5 € \\ 10 €\nOtra línea")
+test_contiene("fila de la tabla", primera, "Producto 1 1000")
+test_contiene("pie", primera, "Hoja 1 de {len(p.paginas)}")
+test_contiene("la tabla repite sus títulos", d.texto_pagina(2), "Nombre Precio")
+fijo todo = join(d.textos(), "\n")
+test_igual("están todas las filas", len(filter(1..=80, \i => !contains(todo, "Producto {i} {i * 1000}"))), 0)
+test_igual("ninguna palabra se pierde", len(filter(0..120, \i => !contains(todo, "palabra{i}"))), 0)
+fijo crudo = bytes.a_texto(hecho, "latin-1")
+test_igual("la misma imagen, una vez", len(split(crudo, "/Subtype/Image")) - 1, 3)
+test_contiene("transparencia", crudo, "/SMask")
+test_contiene("enlace", crudo, bytes.hex("https://ejemplo.com/%C3%B1"))
+test_contiene("índice", crudo, "/Outlines")
+test_igual("se puede seguir y guardar otra vez", pdf_abrir(p.pagina_nueva().a_bytes()).cantidad(), d.cantidad() + 1)
+
+test_falla("enlace peligroso", \() => p.enlace("x", "javascript:alert(1)"), "Un enlace empieza con")
+test_falla("letra", \() => p.parrafo("x", letra: "Comic"), "No conozco la letra")
+test_falla("hoja", \() => pdf_nuevo(tamano: "a99"), "No conozco la hoja")
+test_falla("margen", \() => pdf_nuevo(margen: 290), "no queda espacio")
+test_falla("color", \() => p.parrafo("x", color: "rojo"), "Un color se escribe")
+test_igual("texto que no cabe", len(pdf_abrir(pdf_nuevo().parrafo(join(map(0..900, \_i => "x"), "")).a_bytes()).textos()), 1)
+test_igual("celda más alta que la hoja", pdf_abrir(pdf_nuevo().tabla(["a"], [[join(map(0..3000, \i => "p{i}"), " ")]]).a_bytes()).cantidad() > 1, verdadero)
+test_igual("vacío", trim(pdf_abrir(pdf_nuevo().parrafo("").tabla(["a"], []).a_bytes()).texto_pagina(1)), "a")
+
+# ---------- Unir y separar ----------
+fijo carpeta = "tests/.pdf ñ {crypto.random_hex(4)}"
+fs.mkdir(carpeta)
+fijo [uno, dos, tres] = map(["uno.pdf", "dos.pdf", "tres.pdf"], \n => path.join(carpeta, n))
+p.guardar(uno)
+pdf_nuevo("Otro").parrafo("Segundo archivo").guardar(dos)
+test_igual("unir", [pdf_unir([uno, dos], tres), pdf_info(tres)], ["OK: PDF generado", "Paginas: {len(p.paginas) + 1}"])
+test_contiene("unido: lo del segundo", pdf_extraer_texto(tres), "Segundo archivo")
+pdf_elegir_paginas(tres, [len(p.paginas) + 1, 1], dos)
+fijo elegidas = pdf_abrir(dos).textos()
+test_igual("elegir", [len(elegidas), contains(elegidas[0], "Segundo"), contains(elegidas[1], "Título")], [2, verdadero, verdadero])
+test_falla("página que no está", \() => pdf_elegir_paginas(uno, [99], dos), "no hay una 99")
+fs.remove_dir(carpeta, verdadero)
+
+# ---------- Archivos ajenos y dañados ----------
+# Un archivo mínimo escrito a mano, con otra forma de decir las letras.
+accion a_mano(contenido: text, letra: text) -> bytes => pdf_armar([
+    "<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Count 1/Kids[3 0 R]>>",
+    "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>/XObject<</X 6 0 R>>>>>>",
+    "<</Length {len(contenido)}>>\nstream\n{contenido}\nendstream", letra,
+    "<</Type/XObject/Subtype/Form/Length 11>>\nstream\n/X Do /X Do\nendstream", "<</Length 113>>\nstream\nbegincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <41> <43> <00F1> endbfrange 1 beginbfchar <44> <D83DDE00>\nendbfchar\nendstream"
+], 1)
+fijo simple = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65/ntilde/fi/uni20AC]>>>>"
+test_igual("nombres de letras", pdf_abrir(a_mano("BT /F1 10 Tf (\\101\\102C\\(x\\)) Tj ET", simple)).texto_pagina(1), "ñfi€(x)")
+test_igual("tabla de letras", pdf_abrir(a_mano("BT /F1 10 Tf (ABCD) Tj ET", "<</Type/Font/Subtype/TrueType/ToUnicode 7 0 R>>")).texto_pagina(1), "ñòó😀")
+test_igual("espacios por la posición", pdf_abrir(a_mano("BT /F1 10 Tf 0 12 Td [(uno) -900 (dos)] TJ 0 -12 Td (tres) Tj T* ET q 1 0 0 1 300 0 cm BT /F1 10 Tf (lejos) Tj ET Q", "<</Type/Font/Subtype/Type1>>")).texto_pagina(1), "uno dos\ntres lejos")
+test_igual("un dibujo que se usa a sí mismo termina", pdf_abrir(a_mano("/X Do", simple)).texto_pagina(1), "")
+fijo sin_indice = cortar(hecho, 0, bytes.buscar(hecho, "xref\n"))
+test_igual("sin índice se repara", pdf_abrir(sin_indice).cantidad(), d.cantidad())
+test_falla("no es PDF", \() => pdf_abrir("hola" |> bytes.de_texto), "No es un archivo PDF")
+test_falla("casi vacío", \() => pdf_abrir(bytes.de_texto("%PDF-1.7\n")), "no tiene páginas")
+dato problemas = 0
+bucle i en 0..150 {
+    fijo roto = cortar(hecho, 0)
+    bucle 8 { roto[math.random_int(0, len(roto) - 1)] = math.random_int(0, 255) }
+    # Puede leerse o dar un error, pero nunca quedarse pegado ni terminar el programa.
+    si !intentar(\() => pdf_abrir(roto).textos()).ok { problemas += 1 }
+}
+test_verdad("dañados al azar", problemas < 150)
+
+test_resumen()

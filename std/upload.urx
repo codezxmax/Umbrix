@@ -18,14 +18,14 @@ accion upload_validar(nombre_archivo: text, extensiones_permitidas: any) -> bool
     contains(map(extensiones_permitidas, \e => lower(e)), lower(path.ext(nombre_archivo)))
 
 accion _bytes(contenido: any) -> int {
-    si type_of(contenido) == "list" => dar len(contenido)
+    si type_of(contenido) != "text" => dar len(contenido)
     # Una letra puede ocupar varios bytes. En Base64, cada tres son cuatro letras; los "=" del
     # final son relleno.
     fijo escrito = crypto.b64_encode(contenido)
     dar len(escrito) / 4 * 3 - len(split(cortar(escrito, -2), "=")) + 1
 }
 
-# El contenido es un texto, o una lista de bytes para imágenes y otros binarios. Da
+# El contenido es un texto, o bytes (también como lista de números) para imágenes y otros binarios. Da
 # { ok: verdadero, ruta, nombre } o { ok: falso, error }.
 accion upload_guardar(carpeta: text, nombre_original: text, contenido: any, extensiones_permitidas: any, maximo_bytes: int = 10485760) -> map {
     fijo ext = lower(path.ext(nombre_original))
@@ -34,7 +34,7 @@ accion upload_guardar(carpeta: text, nombre_original: text, contenido: any, exte
     fs.mkdir(carpeta)
     fijo nombre_seguro = crypto.uuid() + "." + ext
     fijo destino = path.join(carpeta, nombre_seguro)
-    si type_of(contenido) == "list" { fs.write_bytes(destino, contenido) } sino { fs.write(destino, contenido) }
+    si type_of(contenido) == "text" { fs.write(destino, contenido) } sino { fs.write_bytes(destino, contenido) }
     dar { ok: verdadero, ruta: destino, nombre: nombre_seguro }
 }
 

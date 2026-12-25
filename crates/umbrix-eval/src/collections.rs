@@ -106,6 +106,10 @@ pub fn slice(v: &Value, start: i64, end: Option<i64>) -> Result<Value, String> {
             let range = range(s.char_count());
             Ok(Value::Text(s.slice(range.start, range.end)))
         }
+        Value::Bytes(b) => {
+            let b = b.borrow();
+            Ok(crate::bytes::new(b[range(b.len())].to_vec()))
+        }
         other => Err(format!(
             "cortar() necesita un texto o una lista, no '{}'",
             other.type_name()
@@ -117,6 +121,11 @@ pub fn slice(v: &Value, start: i64, end: Option<i64>) -> Result<Value, String> {
 pub fn index_of(v: &Value, target: &Value) -> Result<i64, String> {
     let found = match (v, target) {
         (Value::List(l), _) => l.borrow().iter().position(|x| x.equals(target)),
+        (Value::Bytes(b), Value::Int(n)) => b.borrow().iter().position(|x| i64::from(*x) == *n),
+        (Value::Bytes(b), Value::Bytes(what)) => {
+            let (b, what) = (b.borrow(), what.borrow());
+            (0..(b.len() + 1).saturating_sub(what.len())).find(|at| b[*at..].starts_with(&what))
+        }
         (Value::Text(s), Value::Text(t)) => s.find(t.as_str()).map(|at| s[..at].chars().count()),
         _ => {
             return Err(format!(
@@ -141,6 +150,13 @@ pub fn remove(v: &Value, key: &Value) -> Result<Value, String> {
             match usize::try_from(*i) {
                 Ok(i) if i < l.len() => Ok(l.remove(i)),
                 _ => Err(format!("Índice {} fuera de rango (longitud {})", i, l.len())),
+            }
+        }
+        (Value::Bytes(b), Value::Int(i)) => {
+            let mut b = b.borrow_mut();
+            match usize::try_from(*i) {
+                Ok(i) if i < b.len() => Ok(Value::Int(i64::from(b.remove(i)))),
+                _ => Err(format!("Índice {} fuera de rango (longitud {})", i, b.len())),
             }
         }
         _ => Err(format!(

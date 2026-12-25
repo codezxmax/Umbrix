@@ -35,6 +35,7 @@ enum Flat {
 }
 
 enum Node {
+    Bytes(Vec<u8>),
     List(Vec<Flat>),
     Map(Vec<(Text, Flat)>),
     Shape(Arc<ShapeDef>, Vec<(Text, Flat)>),
@@ -88,6 +89,7 @@ impl Freezer {
             Value::Channel(c) => return Flat::Channel(Arc::clone(c)),
             Value::Tensor(t) => return Flat::Tensor(Arc::clone(t)),
             Value::Void => return Flat::Void,
+            Value::Bytes(b) => Rc::as_ptr(b).cast(),
             Value::List(l) => Rc::as_ptr(l).cast(),
             Value::Map(m) => Rc::as_ptr(m).cast(),
             Value::Shape(s) => Rc::as_ptr(s).cast(),
@@ -111,6 +113,7 @@ impl Freezer {
             Pending::Value(v) => v.clone(),
         };
         match &value {
+            Value::Bytes(b) => Node::Bytes(b.borrow().clone()),
             Value::List(l) => Node::List(l.borrow().iter().map(|v| self.value(v)).collect()),
             Value::Map(m) => Node::Map(self.fields(&m.borrow())),
             Value::Shape(s) => Node::Shape(Arc::clone(&s.def), self.fields(&s.fields.borrow())),
@@ -159,6 +162,10 @@ impl Thawer<'_> {
             Node::Map(_) => Value::Map(Rc::clone(&self.maps[&i])),
             Node::Shape(..) => Value::Shape(Rc::clone(&self.shapes[&i])),
             Node::Cell(_) => unreachable!("cells are not values"),
+            Node::Bytes(data) => {
+                let made = || crate::bytes::new(data.clone());
+                self.fixed.entry(i).or_insert_with(made).clone()
+            }
             Node::Variant(info, values) => {
                 if let Some(done) = self.fixed.get(&i) {
                     return done.clone();
@@ -252,7 +259,7 @@ impl Snapshot {
                 Node::Cell(_) => {
                     th.cells.insert(i, Rc::default());
                 }
-                Node::Variant(..) | Node::Action { .. } => {}
+                Node::Bytes(_) | Node::Variant(..) | Node::Action { .. } => {}
             }
         }
         for (i, node) in self.nodes.iter().enumerate() {
@@ -273,7 +280,7 @@ impl Snapshot {
                     let inside = inside.as_ref().map(|v| th.value(v));
                     *th.cells[&i].borrow_mut() = inside;
                 }
-                Node::Variant(..) | Node::Action { .. } => {}
+                Node::Bytes(_) | Node::Variant(..) | Node::Action { .. } => {}
             }
         }
         self.roots

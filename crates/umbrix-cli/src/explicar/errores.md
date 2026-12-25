@@ -2260,3 +2260,36 @@ fijo a = tensor.ceros([2, 3])
 fijo b = tensor.ceros([2, 3])
 decir tensor.producto(a, tensor.transponer(b))
 ```
+
+## U0828 — Un dato binario no es lo que se esperaba
+
+Un valor de `bytes` guarda números de 0 a 255. Este error sale al poner otro número, al leer más allá del final, o al pedir como texto unos bytes que no están en esa codificación.
+
+Si el archivo viene de otro programa o de Windows, `bytes.codificacion(datos)` dice cuál es la más probable.
+
+```mal
+fijo datos = bytes.de_texto("año", "windows-1252")
+decir bytes.a_texto(datos)
+```
+
+```bien
+fijo datos = bytes.de_texto("año", "windows-1252")
+decir bytes.a_texto(datos, bytes.codificacion(datos))
+```
+
+## U0829 — Un archivo está dañado o no es del formato que se esperaba
+
+Una imagen, un XML o unos datos comprimidos llegaron incompletos, cambiados, o son de otro formato aunque su nombre diga otra cosa. También sale cuando al descomprimir ocupan más que el máximo permitido: unos pocos bytes pueden estar hechos para llenar la memoria.
+
+Si el archivo lo mandó otra persona, atiéndelo con `intentar` y pídele que lo envíe de nuevo.
+
+```mal
+fijo recibido = bytes.de_texto("esto no es una foto")
+decir imagen.info(recibido).ancho
+```
+
+```bien
+fijo recibido = bytes.de_texto("esto no es una foto")
+fijo r = intentar(\() => imagen.info(recibido))
+decir si r.ok { r.valor.ancho } sino { "No se pudo leer la imagen: {r.error}" }
+```

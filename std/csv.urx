@@ -27,7 +27,17 @@ accion __csv_celda(valor: text, separador: text) -> text {
     dar "\"" + replace(valor, "\"", "\"\"") + "\""
 }
 
-#
+# Los datos de una fila, en el orden de las cabeceras. Una fila puede ser un mapa (o una
+# estructura), del que se toman esas claves, o una lista que ya está en orden. Lo que falta
+# es nulo.
+accion csv_valores(cabeceras: any, fila: any) -> [any] {
+    fijo tipo = type_of(fila)
+    si contains(["text", "int", "float", "bool", "void"], tipo) => fallar("Cada fila debe ser un mapa o una lista, no '{fila}'")
+    si tipo != "list" => dar map(cabeceras, \col => fila[col] ?? nulo)
+    si len(fila) > len(cabeceras) => fallar("Una fila tiene {len(fila)} datos y solo hay {len(cabeceras)} cabeceras")
+    dar map(0..len(cabeceras), \i => fila[i] ?? nulo)
+}
+
 # Con proteger: verdadero, un dato que empieza como fórmula ("=...") lleva un apóstrofo
 # delante. Úsalo si otras personas escribieron los datos y el archivo se abrirá en Excel,
 # que de otro modo ejecutaría esas fórmulas.
@@ -36,7 +46,7 @@ accion csv_stringify(cabeceras: any, filas: any, separador: text = ",", proteger
     fijo linea = \valores => join(map(valores, \v => __csv_celda(seguro(v), separador)), separador)
     fijo lineas = [linea(cabeceras)]
     bucle fila en filas {
-        push(lineas, linea(map(cabeceras, \col => fila[col] ?? "")))
+        push(lineas, linea(map(csv_valores(cabeceras, fila), \v => v ?? "")))
     }
     dar join(lineas, "\n")
 }
@@ -49,8 +59,8 @@ accion csv_tabla_html(cabeceras: any, filas: any) -> text {
     dato trs = ""
     bucle fila en filas {
         dato tds = ""
-        bucle col en cabeceras {
-            fijo v = text(fila[col] ?? "")
+        bucle dato_de_fila en csv_valores(cabeceras, fila) {
+            fijo v = text(dato_de_fila ?? "")
             tds = tds + "<td style=\"padding:10px;border-bottom:1px solid var(--border);\">{web.escape(v)}</td>"
         }
         trs = trs + "<tr>{tds}</tr>"

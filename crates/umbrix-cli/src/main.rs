@@ -7,6 +7,7 @@ mod codegen;
 mod compile;
 mod contained;
 mod coverage;
+mod datos;
 mod debugger;
 mod doc;
 mod explicar;
@@ -108,6 +109,7 @@ fn run_cli() -> i32 {
         "install" => report(packages::install()),
         "actualizar" | "update-packages" => report(packages::update(&args[1..])),
         "new" => scaffold::run(&args[1..]),
+        "convertir-datos" => datos::run(&args[1..]),
         "auditar" | "audit" => audit::run(&args[1..]),
         "fmt" => fmt::run(&args[1..]),
         "check" => with_file(&args, "umbrix check <archivo.urx> [--strict] [--json]", |path| {
@@ -319,6 +321,8 @@ const HELP: &[(&str, &str)] = &[
     ("build --web <archivo.urx> [-o p]", "Compila a una página web"),
     ("build --node <archivo.urx> [-o p]", "Compila a un programa JavaScript para Node"),
     ("bundle <app.urx> [-o salida]", "Empaqueta la app con sus archivos (--asset ruta)"),
+    ("", ""),
+    ("convertir-datos <de> <a>", "Pasa datos entre CSV, Excel, JSON, YAML, XML, SQLite..."),
     ("", ""),
     ("add github:usuario/repo[@v1.0]", "Agrega un paquete al proyecto"),
     ("install", "Descarga los paquetes del proyecto, según umbrix.lock"),

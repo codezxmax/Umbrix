@@ -32,6 +32,26 @@ class __Task { constructor(run, reported) { this.run = run; this.reported = repo
 class __Builtin { constructor(name, fn) { this.name = name; this.fn = fn; } }
 // Native module that this host lacks: its functions exist but fail when called.
 class __Missing { constructor(name) { this.name = name; } }
+// Binary data, which grows like a list but takes one byte each.
+class __Bytes {
+  constructor(data) { this.room = data; this.size = data.length; }
+  get data() { return this.room.subarray(0, this.size); }
+  append(more) {
+    if (this.size + more.length > this.room.length) {
+      const room = new Uint8Array(Math.max(64, (this.size + more.length) * 2));
+      room.set(this.data);
+      this.room = room;
+    }
+    this.room.set(more, this.size);
+    this.size += more.length;
+  }
+  *[Symbol.iterator]() { for (let i = 0; i < this.size; i++) yield BigInt(this.room[i]); }
+  slice(from) { return Array.from(this.data.subarray(from), BigInt); }
+}
+// The patterns of `segun` read their elements by position, like those of a list.
+for (let i = 0; i < 64; i++) {
+  Object.defineProperty(__Bytes.prototype, i, { get() { return i < this.size ? BigInt(this.room[i]) : undefined; } });
+}
 
 const __fail = (msg) => { throw new __Error(msg); };
 const __missing = (what) => __fail(`${what} no está disponible en ${__host.name}`);
@@ -72,13 +92,14 @@ function __defFields(env, names, value, mutable, rest) {
   if (rest) __def(env, rest, new Map([...fields].filter(([k]) => !keys.includes(k))), mutable);
 }
 function __defItems(env, names, value, mutable, rest) {
+  if (value instanceof __Bytes) value = [...value];
   if (!Array.isArray(value)) __fail(`No se puede desestructurar como lista un valor de tipo '${__type(value)}'`);
   if (value.length < names.length) __fail(`La lista tiene ${value.length} elemento(s) y se necesitan ${names.length}`);
   names.forEach((n, i) => __def(env, n, value[i], mutable));
   if (rest) __def(env, rest, value.slice(names.length), mutable);
 }
 function __spread(v) {
-  return Array.isArray(v) || typeof v === "string" ? [...v] : __fail(`'...' aquí espera una lista, no '${__type(v)}'`);
+  return Array.isArray(v) || typeof v === "string" || v instanceof __Bytes ? [...v] : __fail(`'...' aquí espera una lista, no '${__type(v)}'`);
 }
 function __spreadMap(v) {
   const fields = v instanceof __Shape ? v.fields : v;
@@ -96,6 +117,7 @@ function __type(v) {
   if (typeof v === "boolean") return "bool";
   if (typeof v === "string") return "text";
   if (Array.isArray(v)) return "list";
+  if (v instanceof __Bytes) return "bytes";
   if (v instanceof __Shape) return __plain(v.name);
   if (v instanceof __Variant) return __plain(v.set);
   if (v instanceof __Task) return "tarea";
@@ -126,6 +148,10 @@ function __text(v, parents = []) {
   if (v instanceof __Missing) return `<${v.name}>`;
   if (v instanceof __Variant && !v.values.length) return v.name;
   if (v instanceof __Task) return "<tarea>";
+  if (v instanceof __Bytes) {
+    const start = Array.from(v.data.subarray(0, 16), (b) => b.toString(16).padStart(2, "0")).join(" ");
+    return `<bytes ${v.size}${v.size ? ": " : ""}${start}${v.size > 16 ? " ..." : ""}>`;
+  }
   if (parents.includes(v) || parents.length >= __MAX_DEPTH) return "...";
   // Shapes may say how they are shown.
   const own = __own(v, "text", []);
@@ -175,6 +201,11 @@ function __same(a, b) {
     }
     if (x === y || (__isNum(x) && __isNum(y) && x == y)) continue;
     if (x === null || typeof x !== "object" || y === null || typeof y !== "object") return false;
+    if (x instanceof __Bytes || y instanceof __Bytes) {
+      if (!(x instanceof __Bytes && y instanceof __Bytes) || x.size !== y.size) return false;
+      for (let i = 0; i < x.size; i++) if (x.room[i] !== y.room[i]) return false;
+      continue;
+    }
     if (seen.get(x)?.has(y)) continue;
     if (!seen.has(x)) seen.set(x, new Set());
     seen.get(x).add(y);
@@ -235,6 +266,7 @@ const __VERBS = { "+": "sumar", "-": "restar", "*": "multiplicar", "/": "dividir
 function __arith(op, a, b) {
   if (!__isNum(a) || !__isNum(b)) {
     if (op === "+" && typeof a === "string" && typeof b === "string") return a + b;
+    if (op === "+" && a instanceof __Bytes && b instanceof __Bytes) return __joinBytes([a.data, b.data]);
     let own = __own(a, op, [b]);
     if (own === undefined && (op === "+" || op === "*")) own = __own(b, op, [a]);
     return own !== undefined ? own : __fail(`No se puede ${__VERBS[op]} '${__type(a)}' y '${__type(b)}'`);
@@ -284,12 +316,12 @@ function* __elements(shape) {
   }
 }
 function __iter(v) {
-  if (Array.isArray(v) || typeof v === "string") return [...v];
+  if (Array.isArray(v) || typeof v === "string" || v instanceof __Bytes) return [...v];
   if (v instanceof __Shape && __METHODS.next.some((n) => __shapes.get(v.name)?.methods.has(n))) return __elements(v);
   return v instanceof Map ? [...v.keys()] : __fail(`No se puede iterar sobre '${__type(v)}'`);
 }
 function __pairs(v) {
-  if (Array.isArray(v) || typeof v === "string") return [...v].map((x, i) => [BigInt(i), x]);
+  if (Array.isArray(v) || typeof v === "string" || v instanceof __Bytes) return [...v].map((x, i) => [BigInt(i), x]);
   const fields = v instanceof __Shape ? v.fields : v;
   return fields instanceof Map ? [...fields]
     : __fail(`'bucle clave, valor en' recorre mapas, listas y textos, no '${__type(v)}'`);
@@ -307,7 +339,10 @@ function __isVariant(v, option, count) {
   }
   return v instanceof __Variant && v.set === option.set && v.name === option.name;
 }
-const __isList = (v, count, more) => Array.isArray(v) && (more ? v.length >= count : v.length === count);
+function __isList(v, count, more) {
+  const size = Array.isArray(v) ? v.length : v instanceof __Bytes ? v.size : -1;
+  return more ? size >= count : size === count;
+}
 function __hasKeys(v, keys) {
   const fields = v instanceof __Shape ? v.fields : v;
   return fields instanceof Map && keys.every((k) => fields.has(k));
@@ -402,6 +437,7 @@ function __index(obj, index) {
     return obj.fields.has(__key(index)) ? obj.fields.get(index)
       : __fail(`La estructura '${obj.name}' no tiene el campo '${index}'`);
   }
+  if (obj instanceof __Bytes) return BigInt(obj.room[__position(index, obj.size)]);
   const items = typeof obj === "string" ? __letters(obj) : obj;
   if (typeof items !== "string" && !Array.isArray(items)) __fail(`No se puede indexar '${__type(obj)}'`);
   return items[__position(index, items.length)];
@@ -411,6 +447,7 @@ function __setIndex(value, obj, index) {
   if (obj instanceof Map) obj.set(__key(index), value);
   else if (obj instanceof __Shape) obj.fields.set(__key(index), value);
   else if (Array.isArray(obj)) obj[__position(index, obj.length)] = value;
+  else if (obj instanceof __Bytes) obj.room[__position(index, obj.size)] = __byte(value);
   else __fail(`No se puede asignar por índice a '${__type(obj)}'`);
 }
 
@@ -474,6 +511,7 @@ function __copy(v, seen) {
   if (v === null || typeof v !== "object" || __shared.some((c) => v instanceof c)) return v;
   if (seen.has(v)) return seen.get(v);
   const make = (copy, fill) => { seen.set(v, copy); fill(copy); return copy; };
+  if (v instanceof __Bytes) return make(new __Bytes(v.data.slice()), () => {});
   if (Array.isArray(v)) return make([], (c) => v.forEach((x) => c.push(__copy(x, seen))));
   if (v.native) return v;
   if (v instanceof Map) return make(new Map(), (c) => v.forEach((x, k) => c.set(k, __copy(x, seen))));
@@ -524,6 +562,7 @@ function __jsonText(v, parents = []) {
   if (v === null || [__Act, __Task, __Builtin, __Ctor, __Missing].some((c) => v instanceof c)) return "null";
   if (parents.includes(v)) __fail("No se puede convertir a JSON un valor que se contiene a sí mismo");
   if (parents.length >= __MAX_DEPTH) __fail("No se puede convertir a JSON: demasiados niveles anidados");
+  if (v instanceof __Bytes) return `[${v.data.join(",")}]`;
   const inside = [...parents, v];
   if (Array.isArray(v)) return `[${v.map((x) => __jsonText(x, inside)).join(",")}]`;
   const fields = v instanceof __Shape ? v.fields
@@ -660,7 +699,12 @@ async function __run(main, resources) {
 }
 
 // ---------- Native library ----------
-const __want = (v, type, fn) => __type(v) === type ? v : __fail(`${fn}() requiere '${type}', no '${__type(v)}'`);
+function __want(v, type, fn) {
+  if (__type(v) === type) return v;
+  // Bytes are read as the list of their numbers.
+  if (type === "list" && v instanceof __Bytes) return [...v];
+  return __fail(`${fn}() requiere '${type}', no '${__type(v)}'`);
+}
 const __num = (v, fn) => __isNum(v) ? Number(v) : __fail(`${fn}() requiere un número`);
 const __toInt = (v) => v >= -(2 ** 63) && v < 2 ** 63 ? BigInt(Math.trunc(v))
   : __fail(`${__floatText(v)} no cabe en un 'int'`);
@@ -796,6 +840,7 @@ const __sorted = (keyed) => keyed.sort((a, b) => __order(a[0], b[0])).map((pair)
 const __fields = (v) => v instanceof Map ? v : v instanceof __Shape ? v.fields
   : __fail(`Se esperaba un mapa, no '${__type(v)}'`);
 function __cut(v, start, end) {
+  if (v instanceof __Bytes) return new __Bytes(Uint8Array.from(__cut([...v.data], start, end)));
   if (typeof v !== "string" && !Array.isArray(v)) __fail(`cortar() necesita un texto o una lista, no '${__type(v)}'`);
   const items = typeof v === "string" ? __letters(v) : v;
   const at = (n) => Number(n < 0n ? (n + BigInt(items.length) < 0n ? 0n : n + BigInt(items.length)) : n);
@@ -880,6 +925,333 @@ function __regexMatch(m) {
   ]);
 }
 
+// ---------- Binary data ----------
+const __byte = (v) => typeof v !== "bigint" ? __fail(`Un byte es un 'int', no '${__type(v)}'`)
+  : v >= 0n && v <= 255n ? Number(v) : __fail(`Un byte va de 0 a 255, no ${v}`);
+const __newBytes = (data) => new __Bytes(data instanceof Uint8Array ? data : Uint8Array.from(data));
+function __joinBytes(parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return new __Bytes(out);
+}
+function __seen(v, fn) {
+  if (v instanceof __Bytes) return v.data;
+  if (Array.isArray(v)) return Uint8Array.from(v, __byte);
+  return typeof v === "string"
+    ? __fail(`${fn}() espera bytes, no un texto: conviértelo con bytes.de_texto(texto)`)
+    : __fail(`${fn}() espera bytes, no '${__type(v)}'`);
+}
+const __loose = (v, fn) => typeof v === "string" ? __utf8(v) : __seen(v, fn);
+function __findIn(data, what, from = 0) {
+  for (let i = from; i + what.length <= data.length; i++) {
+    let n = 0;
+    while (n < what.length && data[i + n] === what[n]) n++;
+    if (n === what.length) return i;
+  }
+  return -1;
+}
+function __findBytes(v, x) {
+  if (typeof x === "bigint") return v.data.indexOf(Number(x));
+  return x instanceof __Bytes ? __findIn(v.data, x.data)
+    : __fail(`posicion() busca en una lista o un texto dentro de otro, no '${__type(x)}' en 'bytes'`);
+}
+
+// What Windows-1252 has from 0x80 to 0x9f; the rest is Latin-1.
+const __CP1252 = "€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8dŽ\x8f\x90‘’“”•–—˜™š›œ\x9džŸ";
+function __encodingOf(name) {
+  const known = {
+    utf8: "utf-8", ascii: "utf-8", usascii: "utf-8", utf16: "utf-16", utf16le: "utf-16le", utf16be: "utf-16be", latin1: "latin-1", iso88591: "latin-1",
+    windows1252: "windows-1252", cp1252: "windows-1252", ansi: "windows-1252",
+  }[name.toLowerCase().replace(/[-_ ]/g, "")];
+  return known ?? __fail(`Codificación desconocida '${name}': usa "utf-8", "utf-16", "utf-16le", "utf-16be", "latin-1" o "windows-1252"`);
+}
+function __encode(text, name = "utf-8") {
+  const kind = __encodingOf(__want(name, "text", "bytes.de_texto"));
+  if (kind === "utf-8") return __utf8(text);
+  if (kind.startsWith("utf-16")) {
+    const s = kind === "utf-16" ? "\ufeff" + text : text;
+    const out = new DataView(new ArrayBuffer(s.length * 2));
+    for (let i = 0; i < s.length; i++) out.setUint16(i * 2, s.charCodeAt(i), kind !== "utf-16be");
+    return new Uint8Array(out.buffer);
+  }
+  return Uint8Array.from([...text], (c) => {
+    const special = kind === "windows-1252" ? __CP1252.indexOf(c) : -1;
+    if (special >= 0 && c.charCodeAt(0) > 0x9f) return 0x80 + special;
+    const n = c.codePointAt(0);
+    return n < 256 && !(kind === "windows-1252" && n >= 0x80 && n < 0xa0) ? n
+      : __fail(`La letra '${c}' no existe en ${name}: usa "utf-8"`);
+  });
+}
+function __decode(data, name = "utf-8") {
+  const kind = __encodingOf(__want(name, "text", "bytes.a_texto"));
+  if (kind === "utf-8") {
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(data); } catch {
+      // Letter by letter, to say where it goes wrong.
+      let good = 0;
+      const read = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+      for (;;) {
+        const b = data[good];
+        const size = b < 0x80 ? 1 : b < 0xe0 ? 2 : b < 0xf0 ? 3 : 4;
+        try { read.decode(data.subarray(good, good + size)); good += size; } catch { break; }
+      }
+      return __fail(`Estos bytes no son texto UTF-8 (falla en la posición ${good}). Mira cuál es con bytes.codificacion(datos)`);
+    }
+  }
+  if (kind.startsWith("utf-16")) {
+    let big = kind === "utf-16be";
+    const mark = kind === "utf-16";
+    if (data[0] === 0xfe && data[1] === 0xff && (big || mark)) { big = true; data = data.subarray(2); }
+    else if (data[0] === 0xff && data[1] === 0xfe && !big) data = data.subarray(2);
+    if (data.length % 2) __fail("Un texto UTF-16 tiene una cantidad par de bytes");
+    const view = new DataView(data.buffer, data.byteOffset, data.length);
+    let out = "";
+    for (let i = 0; i < data.length; i += 2) out += String.fromCharCode(view.getUint16(i, !big));
+    return /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(out)
+      ? __fail("Estos bytes no son texto UTF-16") : out;
+  }
+  return Array.from(data, (b) => kind === "windows-1252" && b >= 0x80 && b < 0xa0 ? __CP1252[b - 0x80] : String.fromCharCode(b)).join("");
+}
+function __guessEncoding(data) {
+  if (data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) return "utf-8";
+  if (data[0] === 0xff && data[1] === 0xfe) return "utf-16le";
+  if (data[0] === 0xfe && data[1] === 0xff) return "utf-16be";
+  const sample = data.subarray(0, Math.min(data.length, 4096) & ~1);
+  if (sample.length >= 4) {
+    const [half, zeros] = [sample.length / 2, [0, 0]];
+    sample.forEach((b, i) => { if (!b) zeros[i % 2]++; });
+    if (zeros[1] * 10 >= half * 7 && zeros[0] * 10 < half) return "utf-16le";
+    if (zeros[0] * 10 >= half * 7 && zeros[1] * 10 < half) return "utf-16be";
+  }
+  try { new TextDecoder("utf-8", { fatal: true }).decode(data, { stream: true }); return "utf-8"; } catch { return "windows-1252"; }
+}
+
+const __BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const __BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+function __toBase(data, alphabet, bits, group) {
+  const out = [];
+  let buffer = 0, have = 0;
+  for (const b of data) {
+    buffer = buffer << 8 | b;
+    have += 8;
+    while (have >= bits) { have -= bits; out.push(alphabet[buffer >> have & (alphabet.length - 1)]); }
+    buffer &= (1 << have) - 1;
+  }
+  if (have > 0) out.push(alphabet[buffer << (bits - have) & (alphabet.length - 1)]);
+  while (group && out.length % group) out.push("=");
+  return out.join("");
+}
+function __fromBase(text, bits, name, valueOf) {
+  const out = [];
+  let buffer = 0, have = 0, ended = false;
+  for (const c of text.replace(/\s/g, "")) {
+    if (c === "=") { ended = true; continue; }
+    const v = ended ? -1 : valueOf(c);
+    if (v < 0) __fail(`'${c}' no puede ir ahí en un texto ${name}`);
+    buffer = buffer << bits | v;
+    have += bits;
+    if (have >= 8) { have -= 8; out.push(buffer >> have); }
+    buffer &= (1 << have) - 1;
+  }
+  return have >= bits || buffer ? __fail(`El texto ${name} está incompleto`) : __newBytes(out);
+}
+let __crcTable;
+function __crc32(data, previous = 0n) {
+  __crcTable ??= Uint32Array.from({ length: 256 }, (_, n) => {
+    for (let i = 0; i < 8; i++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+    return n;
+  });
+  let crc = ~Number(previous);
+  for (const b of data) crc = __crcTable[(crc ^ b) & 255] ^ (crc >>> 8);
+  return BigInt(~crc >>> 0);
+}
+function __adler32(data, previous = 1n) {
+  let [a, b] = [Number(previous) & 0xffff, Number(previous) >>> 16];
+  for (const x of data) { a = (a + x) % 65521; b = (b + a) % 65521; }
+  return BigInt(b) << 16n | BigInt(a);
+}
+
+const __sized = (n) => n >= 1n && n <= 8n ? Number(n) : __fail(`Un entero ocupa entre 1 y 8 bytes, no ${n}`);
+const __floatSize = (n) => n === 4n || n === 8n ? Number(n) : __fail("Un decimal ocupa 4 u 8 bytes");
+function __spot(at, size, total) {
+  if (at < 0n || at + BigInt(size) > BigInt(total)) {
+    __fail(`No hay ${size} byte(s) en la posición ${at}: son ${total} en total`);
+  }
+  return Number(at);
+}
+function __intBytes(v, n, big) {
+  const size = __sized(n);
+  const bits = BigInt(size) * 8n;
+  if (size < 8 && (v >= 1n << bits || v < -(1n << (bits - 1n)))) __fail(`${v} no cabe en ${size} byte(s)`);
+  const out = [];
+  for (let i = 0; i < size; i++) out.push(Number(BigInt.asUintN(8, v >> BigInt(i * 8))));
+  return big === true ? out.reverse() : out;
+}
+function __floatBytes(v, n, big) {
+  const view = new DataView(new ArrayBuffer(__floatSize(n)));
+  if (n === 4n) view.setFloat32(0, v, big !== true); else view.setFloat64(0, v, big !== true);
+  return new Uint8Array(view.buffer);
+}
+const __bytesModule = {
+  nuevo: (n = 0n, v = 0n) => n >= 0n && n <= 1073741824n ? new __Bytes(new Uint8Array(Number(n)).fill(__byte(v)))
+    : __fail(`bytes.nuevo() crea entre 0 y 1073741824 bytes, no ${n}`),
+  de_lista: (v) => new __Bytes(__seen(v, "bytes.de_lista").slice()),
+  a_lista: (v) => Array.from(__seen(v, "bytes.a_lista"), BigInt),
+  de_texto: (s, kind) => new __Bytes(__encode(__want(s, "text", "bytes.de_texto"), kind)),
+  a_texto: (v, kind) => __decode(__seen(v, "bytes.a_texto"), kind),
+  codificacion: (v) => __guessEncoding(__seen(v, "bytes.codificacion")),
+  unir: (parts) => __joinBytes(__want(parts, "list", "bytes.unir").map((p) => __loose(p, "bytes.unir"))),
+  agregar: (target, v) => { __want(target, "bytes", "bytes.agregar").append(__loose(v, "bytes.agregar").slice()); },
+  agregar_entero: (target, v, n, big) => { __want(target, "bytes", "bytes.agregar_entero").append(__intBytes(v, n, big)); },
+  agregar_decimal: (target, v, n, big) => {
+    __want(target, "bytes", "bytes.agregar_decimal").append(__floatBytes(__num(v, "bytes.agregar_decimal"), n, big));
+  },
+  entero: (v, at, n, big, signed) => {
+    const data = __seen(v, "bytes.entero");
+    const size = __sized(n);
+    const from = __spot(at, size, data.length);
+    const raw = Array.from(data.subarray(from, from + size));
+    if (big !== true) raw.reverse();
+    const whole = raw.reduce((sum, b) => sum << 8n | BigInt(b), 0n);
+    return signed === true || size === 8 ? BigInt.asIntN(size * 8, whole) : whole;
+  },
+  decimal: (v, at, n, big) => {
+    const data = __seen(v, "bytes.decimal");
+    const from = __spot(at, __floatSize(n), data.length);
+    const view = new DataView(data.buffer, data.byteOffset + from, Number(n));
+    return n === 4n ? view.getFloat32(0, big !== true) : view.getFloat64(0, big !== true);
+  },
+  poner: (target, at, v) => {
+    const block = __loose(v, "bytes.poner").slice();
+    __want(target, "bytes", "bytes.poner").data.set(block, __spot(at, block.length, target.size));
+  },
+  poner_entero: (target, at, v, n, big) => {
+    const raw = __intBytes(v, n, big);
+    __want(target, "bytes", "bytes.poner_entero").data.set(raw, __spot(at, raw.length, target.size));
+  },
+  buscar: (v, what, from = 0n) => {
+    const [data, wanted] = [__seen(v, "bytes.buscar"), __loose(what, "bytes.buscar")];
+    return BigInt(__findIn(data, wanted, Math.max(0, Number(from))));
+  },
+  hex: (v) => __hex(__loose(v, "bytes.hex")),
+  de_hex: (s) => {
+    const digits = __want(s, "text", "bytes.de_hex").replace(/\s/g, "");
+    const bad = /[^0-9a-f]/iu.exec(digits);
+    if (bad) __fail(`'${bad[0]}' no es una cifra hexadecimal`);
+    if (digits.length % 2) __fail("Cada byte son dos cifras hexadecimales: falta una");
+    return __newBytes((digits.match(/../g) ?? []).map((p) => parseInt(p, 16)));
+  },
+  base64: (v, url) => {
+    const s = __toBase(__loose(v, "bytes.base64"), __BASE64, 6, url === true ? 0 : 4);
+    return url === true ? s.replaceAll("+", "-").replaceAll("/", "_") : s;
+  },
+  de_base64: (s) => __fromBase(__want(s, "text", "bytes.de_base64"), 6, "Base64",
+    (c) => __BASE64.indexOf(c === "-" ? "+" : c === "_" ? "/" : c)),
+  base32: (v) => __toBase(__loose(v, "bytes.base32"), __BASE32, 5, 8),
+  de_base32: (s) => __fromBase(__want(s, "text", "bytes.de_base32"), 5, "Base32", (c) => __BASE32.indexOf(c.toUpperCase())),
+  crc32: (v, previous) => __crc32(__loose(v, "bytes.crc32"), previous),
+  adler32: (v, previous) => __adler32(__loose(v, "bytes.adler32"), previous),
+  sha256: (v) => __sha256(__loose(v, "bytes.sha256")),
+};
+
+// ---------- XML ----------
+const __XML_NAMES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+// Mirrors xml.rs: tags and texts from a position, and the position that follows.
+function __cutXml(text, from, count) {
+  let at = from;
+  const bad = (what) => __fail(`XML inválido en la línea ${text.slice(0, at).split("\n").length}: ${what}`);
+  const decode = (raw) => raw.replace(/\r\n?/g, "\n").replace(/&([^;]{0,11};)?/g, (_, name) => {
+    if (name === undefined) return bad("un '&' suelto se escribe &amp;");
+    name = name.slice(0, -1);
+    if (Object.hasOwn(__XML_NAMES, name)) return __XML_NAMES[name];
+    const m = /^#(?:x([0-9a-fA-F]+)|(\d+))$/.exec(name);
+    const n = m ? parseInt(m[1] ?? m[2], m[1] ? 16 : 10) : 0;
+    const valid = (n >= 32 || n === 9 || n === 10 || n === 13) && n <= 0x10ffff && !(n >= 0xd800 && n < 0xe000);
+    return valid ? String.fromCodePoint(n) : bad(`no se conoce '&${name};'`);
+  });
+  const until = (mark, size, what) => {
+    const end = text.indexOf(mark, at + size);
+    return end >= 0 ? end : bad(what);
+  };
+  const read = (pattern) => {
+    pattern.lastIndex = at;
+    const m = pattern.exec(text);
+    if (m) at = pattern.lastIndex;
+    return m;
+  };
+  const NAME = /[A-Za-z_:\u0080-\uffff][-.\w:\u0080-\uffff]*/y;
+  const SPACES = /[ \t\r\n]+/y;
+  const name = () => read(NAME)?.[0] ?? bad("se esperaba un nombre. Un '<' suelto se escribe &lt;");
+  const out = [];
+  let words = null;
+  if (at === 0 && text[0] === "\ufeff") at = 1;
+  while (at < text.length) {
+    let open = text.indexOf("<", at);
+    if (open < 0) open = text.length;
+    if (open > at) { words = (words ?? "") + decode(text.slice(at, open)); at = open; }
+    if (at >= text.length) break;
+    if (text.startsWith("<![CDATA[", at)) {
+      const end = until("]]>", 9, "un CDATA sin terminar");
+      words = (words ?? "") + text.slice(at + 9, end);
+      at = end + 3;
+      continue;
+    }
+    if (text.startsWith("<!--", at)) { at = until("-->", 4, "un comentario sin terminar") + 3; continue; }
+    if (text.startsWith("<?", at)) { at = until("?>", 0, "una instrucción sin terminar") + 2; continue; }
+    if (text.startsWith("<!", at)) {
+      let depth = 0, quote = "", end = -1;
+      for (let i = at; i < text.length && end < 0; i++) {
+        const c = text[i];
+        if (quote) { if (c === quote) quote = ""; } else if (c === '"' || c === "'") quote = c;
+        else if (c === "<" || c === "[") depth++;
+        else if (c === "]") depth--;
+        else if (c === ">" && --depth <= 0) end = i;
+      }
+      if (end < 0) bad("un DOCTYPE sin terminar");
+      at = end + 1;
+      continue;
+    }
+    if (words !== null) { out.push(words); words = null; }
+    if (out.length >= count) break;
+    at++;
+    if (text[at] === "/") {
+      at++;
+      const closed = name();
+      read(SPACES);
+      if (text[at++] !== ">") { at--; bad("una etiqueta de cierre mal escrita"); }
+      out.push([closed]);
+      continue;
+    }
+    const tag = name();
+    const attributes = new Map();
+    for (;;) {
+      const apart = read(SPACES);
+      if (text[at] === ">") { at++; out.push([tag, attributes]); break; }
+      if (text.startsWith("/>", at)) { at += 2; out.push([tag, attributes], [tag]); break; }
+      if (at >= text.length) bad("una etiqueta sin terminar");
+      if (!apart) bad("falta un espacio antes de un atributo");
+      const key = name();
+      read(SPACES);
+      if (text[at] !== "=") bad(`el atributo '${key}' no tiene valor`);
+      at++;
+      read(SPACES);
+      const quote = text[at];
+      if (quote !== '"' && quote !== "'") bad(`el valor de '${key}' va entre comillas`);
+      at++;
+      const end = until(quote, 0, `falta cerrar las comillas de '${key}'`);
+      const raw = text.slice(at, end);
+      if (raw.includes("<")) bad("un '<' dentro de un atributo se escribe &lt;");
+      const value = decode(raw);
+      at = end + 1;
+      if (attributes.has(key)) bad(`el atributo '${key}' está dos veces`);
+      if (attributes.size >= 1000) bad("una etiqueta con demasiados atributos");
+      attributes.set(key, value);
+    }
+  }
+  if (words !== null) out.push(words);
+  return [out, at >= text.length ? -1n : BigInt(at)];
+}
+
 const __natives = {
   say: (...args) => __write(args.map((v) => __text(v)).join(" ") + "\n"),
   print: (...args) => __write(args.map((v) => __text(v)).join(" ")),
@@ -887,6 +1259,7 @@ const __natives = {
   len: (v) => {
     if (typeof v === "string") return BigInt(__letters(v).length);
     if (Array.isArray(v)) return BigInt(v.length);
+    if (v instanceof __Bytes) return BigInt(v.size);
     const fields = v instanceof __Shape ? v.fields : v;
     return fields instanceof Map ? BigInt(fields.size) : __fail(`len() no soporta '${__type(v)}'`);
   },
@@ -917,8 +1290,14 @@ const __natives = {
     return /^[+-]?nan$/i.test(s) ? NaN : __fail(`No se puede convertir '${v}' a float`);
   },
   type_of: (v) => __type(v),
-  push: (list, v) => { __want(list, "list", "push").push(v); },
-  pop: (list) => __want(list, "list", "pop").length ? list.pop() : __fail("No se puede hacer pop() en una lista vacía"),
+  push: (list, v) => {
+    if (list instanceof __Bytes) return void list.append([__byte(v)]);
+    __want(list, "list", "push").push(v);
+  },
+  pop: (list) => {
+    if (list instanceof __Bytes) return list.size ? BigInt(list.room[--list.size]) : __fail("No se puede hacer pop() sin bytes");
+    return __want(list, "list", "pop").length ? list.pop() : __fail("No se puede hacer pop() en una lista vacía");
+  },
   map: (list, f) => [...__want(list, "list", "map")].map((x) => __call(f, [x])),
   filter: (list, f) => [...__want(list, "list", "filter")].filter((x) => {
     const keep = __call(f, [x]);
@@ -932,6 +1311,7 @@ const __natives = {
   lower: (s) => __want(s, "text", "lower").toLowerCase(),
   reverse: (v) => {
     if (typeof v === "string") return [...v].reverse().join("");
+    if (v instanceof __Bytes) return new __Bytes(v.data.slice().reverse());
     return [...__want(v, "list", "reverse")].reverse();
   },
   trim: (s) => __want(s, "text", "trim").trim(),
@@ -945,6 +1325,7 @@ const __natives = {
     return __want(s, "text", "replace").replaceAll(__want(from, "text", "replace"), () => to);
   },
   contains: (v, x) => {
+    if (v instanceof __Bytes) return __findBytes(v, x) >= 0;
     if (Array.isArray(v)) return v.some((y) => __same(y, x));
     if (v instanceof Map) return v.has(__key(x));
     return __want(v, "text", "contains").includes(__want(x, "text", "contains"));
@@ -954,6 +1335,12 @@ const __natives = {
   keys: (v) => [...__fields(v).keys()],
   values: (v) => [...__fields(v).values()],
   remove: (v, key) => {
+    if (v instanceof __Bytes) {
+      const at = __position(key, v.size);
+      const value = BigInt(v.room[at]);
+      v.room.copyWithin(at, at + 1, v.size--);
+      return value;
+    }
     if (Array.isArray(v)) return v.splice(__position(key, v.length), 1)[0];
     if (!(v instanceof Map)) __fail(`quitar() espera (mapa, clave) o (lista, índice), no ('${__type(v)}', '${__type(key)}')`);
     const value = __index(v, key);
@@ -962,6 +1349,7 @@ const __natives = {
   },
   slice: __cut,
   index_of: (v, x) => {
+    if (v instanceof __Bytes) return BigInt(__findBytes(v, x));
     if (Array.isArray(v)) return BigInt(v.findIndex((y) => __same(y, x)));
     if (typeof v !== "string" || typeof x !== "string") __fail(`posicion() busca en una lista o un texto dentro de otro, no '${__type(x)}' en '${__type(v)}'`);
     const at = v.indexOf(x);
@@ -1090,6 +1478,11 @@ const __modules = {
   },
   // Here only one thing happens at a time, so it is always the turn of whoever asks.
   canal: { turno: (name, f) => { __want(name, "text", "canal.turno"); return __call(f, []); } },
+  bytes: __bytesModule,
+  xml: {
+    trocear: (s, from = 0n, count = 9007199254740991n) =>
+      __cutXml(__want(s, "text", "xml.trocear"), Math.max(0, Number(from)), Math.max(1, Number(count))),
+  },
   csv: { parse: (s, separator) => __csv(__want(s, "text", "csv.parse"), separator) },
   web: {
     // The `Html` of std/html, or any other shape that knows how to be a text.
@@ -1121,7 +1514,7 @@ for (const [name, members] of Object.entries(__modules)) {
   module.native = name;
   __def($0, name, module, false);
 }
-for (const name of ["fs", "sqlite", "canal", "http", "umbrix", "lienzo", "tensor"]) {
+for (const name of ["fs", "sqlite", "canal", "http", "umbrix", "lienzo", "tensor", "imagen"]) {
   if (!__modules[name]) __def($0, name, new __Missing(name), false);
 }
 const __nativeNames = [...$0.vars.keys()];

@@ -5,13 +5,16 @@
 
 mod basics;
 mod builtins;
+mod bytes;
 mod channel;
 mod collections;
+mod compress;
 mod datetime;
 mod debug;
 mod exec;
 pub mod foreign;
 mod http;
+mod image;
 mod ir;
 pub mod limits;
 mod link;
@@ -34,6 +37,7 @@ pub mod value;
 pub mod value_map;
 mod web;
 pub mod websocket;
+mod xml;
 
 use exec::{fail, stack_position, Res};
 use ir::Proto;

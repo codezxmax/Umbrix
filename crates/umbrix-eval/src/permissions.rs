@@ -77,6 +77,18 @@ fn needs(name: &str) -> Option<&'static [Need]> {
         "bits.y" | "bits.o" | "bits.xor" | "bits.no" | "bits.izquierda" | "bits.derecha" => {
             NOTHING
         }
+        // They only work with what they receive.
+        "bytes.nuevo" | "bytes.de_lista" | "bytes.a_lista" | "bytes.de_texto"
+        | "bytes.a_texto" | "bytes.codificacion" | "bytes.unir" | "bytes.agregar"
+        | "bytes.agregar_entero" | "bytes.agregar_decimal" | "bytes.entero"
+        | "bytes.decimal" | "bytes.poner" | "bytes.poner_entero" | "bytes.buscar"
+        | "bytes.hex" | "bytes.de_hex" | "bytes.base64" | "bytes.de_base64"
+        | "bytes.base32" | "bytes.de_base32" | "bytes.crc32" | "bytes.adler32"
+        | "bytes.sha256" | "bytes.comprimir" | "bytes.descomprimir" | "xml.trocear"
+        | "imagen.info" | "imagen.decodificar" | "imagen.codificar"
+        | "imagen.redimensionar" | "imagen.recortar" | "imagen.girar" | "imagen.rotar"
+        | "imagen.color" | "imagen.filtro" | "imagen.desenfocar" | "imagen.poligono"
+        | "imagen.pegar" | "imagen.canales" => NOTHING,
         // Only calculations. The limit of `tensor.memoria` cannot go over the one of `--memoria`.
         "tensor.crear" | "tensor.ceros" | "tensor.unos" | "tensor.lleno" | "tensor.rango"
         | "tensor.identidad" | "tensor.azar" | "tensor.normal" | "tensor.permutacion"
@@ -101,9 +113,9 @@ fn needs(name: &str) -> Option<&'static [Need]> {
         | "lienzo.raton" | "lienzo.animar" | "lienzo.detener" => NOTHING,
 
         "fs.read" | "fs.exists" | "fs.list" | "fs.walk" | "fs.stat" | "fs.read_bytes"
-        | "crypto.sha256_file" | "web.file" | "tensor.cargar" => Some(&[Read(0)]),
+        | "crypto.sha256_file" | "web.file" | "tensor.cargar" | "bytes.leer" => Some(&[Read(0)]),
         "fs.write" | "fs.append" | "fs.replace" | "fs.mkdir" | "fs.write_bytes"
-        | "tensor.guardar" => Some(&[Write(0)]),
+        | "tensor.guardar" | "bytes.escribir" => Some(&[Write(0)]),
         "fs.remove" | "fs.remove_dir" => Some(&[Remove(0)]),
         "fs.copy" => Some(&[Read(0), Write(1)]),
         "fs.rename" => Some(&[Move]),

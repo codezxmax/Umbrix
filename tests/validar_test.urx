@@ -1,0 +1,48 @@
+# std/validar y std/unidades. Los validadores se compararon con python-stdnum en miles de números
+# al azar.
+usar "std/test"
+usar "std/validar"
+usar "std/unidades"
+usar "std/decimal"
+
+fijo buenos = {
+    rut: ["12.345.678-5", "11111111-1", "7.654.321-6", "10.000.013-k"], cuit: ["20-12345678-6", "30500010912"], dni: ["12345678Z", "00000000-T"], nie: ["X1234567L"], cif: ["A58818501", "Q2826000H"],
+    curp: ["BOXW310820HNERXN09"], rfc: ["GODE561231GR8", "MAB9307148T4"], nit: ["213123432-1"], ruc_pe: ["20512333797"], cedula_ec: ["171430710-3"], cedula_uy: ["1.234.567-2"], cedula_do: ["00113918205"], ruc_py: ["80028061-0"], rif: ["V-11470283-4"], nit_gt: ["576937-K"],
+    tarjeta: ["4111 1111 1111 1111", "378282246310005"], iban: ["ES91 2100 0418 4502 0005 1332", "GB29NWBK60161331926819"], clabe: ["032180000118359719"], cbu: ["2850590940090418135201"], nif: ["12345678Z", "A58818501"]
+}
+bucle tipo, casos en buenos {
+    bucle t en casos {
+        test_verdad("{tipo} {t}", revisar_documento(tipo, t).ok)
+        # Cambiar una cifra siempre se nota.
+        fijo n = regex.replace("[^0-9A-Z]", "", upper(t))
+        fijo donde = len(n) - 3
+        si tipo != "rfc" && contains("0123456789", n[donde]) {
+            test_igual("{tipo} con un error", revisar_documento(tipo, cortar(n, 0, donde) + text((int(n[donde]) + 1) % 10) + cortar(n, donde + 1)).ok, falso)
+        }
+    }
+    bucle malo en ["", "x", "0", "ñandú 😀", "1234567890123456789012345678901234567890"] { test_igual("{tipo} no acepta '{cortar(malo, 0, 9)}'", revisar_documento(tipo, malo).ok, falso) }
+}
+test_igual("ordenados", [formatear_rut("123456785"), formatear_cuit("20123456786"), formatear_iban("es9121000418450200051332"), rut_digito(10000013)], ["12.345.678-5", "20-12345678-6", "ES91 2100 0418 4502 0005 1332", "K"])
+test_igual("tarjetas", [tarjeta_marca("5555555555554444"), tarjeta_marca("378282246310005"), tarjeta_marca("9999999999999995"), ocultar_tarjeta("4111111111111111")], ["Mastercard", "American Express", "", "**** **** **** 1111"])
+test_igual("rfc estricto", [es_rfc("GODE561231GR8", estricto: verdadero), es_rfc("GODE561231GR9", estricto: verdadero)], [verdadero, falso])
+test_igual("fechas imposibles", es_curp("BOXW310231HNERXN09"), falso)
+test_falla("tipo que no hay", \() => revisar_documento("pasaporte", "1"), "No conozco el documento")
+
+# ---------- Unidades ----------
+fijo casi = \a, b => math.abs(a - b) <= math.abs(b) * 0.000000001 + 0.000000001
+bucle c en [
+    [1, "mi", "km", 1.609344], [1, "pulgada", "cm", 2.54], [10, "Kilómetros", "m", 10000], [1, "lb", "g", 453.59237], [1, "galón", "litros", 3.785411784], [100, "km/h", "m/s", 27.77777777777778], [1, "h", "min", 60], [1, "ha", "m²", 10000],
+    [32, "°F", "°C", 0], [-40, "°C", "°F", -40], [0, "K", "°C", -273.15], [1, "atm", "psi", 14.695948775513], [1, "kWh", "kcal", 860.4206500956], [180, "°", "rad", 3.141592653589793], [1, "GiB", "MB", 1073.741824], [8, "Mb", "MB", 1], [5, "l/100km", "km/l", 20], [20, "km/l", "l/100km", 5], [1, "milla náutica", "m", 1852]
+] { test_verdad("{c[0]} {c[1]} en {c[2]}", casi(convertir_unidad(c[0], c[1], c[2]), float(c[3]))) }
+test_igual("ida y vuelta de todas", len(filter(["longitud", "masa", "volumen", "tiempo", "area", "velocidad", "temperatura", "presion", "energia", "potencia", "fuerza", "datos", "angulo", "consumo"], \m => len(filter(unidades_de(m), \u => !casi(convertir_unidad(convertir_unidad(7, unidades_de(m)[0], u), u, unidades_de(m)[0]), 7.0))) > 0)), 0)
+test_igual("medidas", ["{medida_nueva("1,5 km") + medida_nueva("300 m")}", "{medida_nueva(2, "h") - medida_nueva(30, "min")}", "{medida_nueva(3, "kg") * 2:.1}", text(medida_nueva("1 km") / medida_nueva("250 m")), "{medida_nueva(1, "in").a("cm")}"], ["1.8 km", "1.5 h", "6.0 kg", "4", "2.54 cm"])
+test_igual("comparar medidas", [medida_nueva("1 km") > medida_nueva("999 m"), medida_nueva("60 min") == medida_nueva("1 h"), medida_nueva("1 m") == medida_nueva("1 kg")], [verdadero, verdadero, falso])
+test_falla("magnitudes distintas", \() => convertir_unidad(1, "km", "kg"), "No se puede pasar de 'km' (longitud) a 'kg' (masa)")
+test_falla("unidad que no hay", \() => convertir_unidad(1, "varas", "m"), "No conozco la unidad 'varas'")
+test_falla("no es una medida", \() => medida_nueva("mucho"), "no es una medida")
+
+fijo m = monedas_nuevas("USD", { CLP: "950.5", EUR: "0.92" })
+test_igual("monedas", map([m.convertir("100", "EUR", "CLP"), m.convertir("100000", "clp", "usd"), m.convertir("0.1", "USD", "USD"), m.convertir(1, "USD", "CLP", decimales: 1)], \x => text(x)), ["103315", "105.21", "0.10", "950.5"])
+test_falla("moneda que falta", \() => m.convertir(1, "USD", "MXN"), "Falta la tasa de 'MXN'")
+
+test_resumen()

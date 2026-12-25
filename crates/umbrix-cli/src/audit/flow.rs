@@ -999,7 +999,7 @@ impl<'a> Flow<'a> {
                 self.sink(Danger::Path, &arg(0), at, &shown);
                 Value::default()
             }
-            "fs.read" => {
+            "fs.read" | "bytes.leer" => {
                 self.sink(Danger::Path, &arg(0), at, &shown);
                 // A page or a query kept in a file is of the program; the data read from it,
                 // with `json.parse` and the like, may be of anyone.
@@ -1010,7 +1010,7 @@ impl<'a> Flow<'a> {
                 self.sink(Danger::Path, &arg(0), at, &shown);
                 saved(at, "un archivo")
             }
-            "fs.write" | "fs.append" | "fs.replace" | "fs.write_bytes" | "tensor.guardar" => {
+            "fs.write" | "fs.append" | "fs.replace" | "fs.write_bytes" | "tensor.guardar" | "bytes.escribir" => {
                 self.sink(Danger::Path, &arg(0), at, &shown);
                 self.sink_password(&arg(1), at, &shown);
                 Value::default()
@@ -1047,7 +1047,7 @@ impl<'a> Flow<'a> {
             }
             "web.escape" => all().safe_for(HTML),
             // Its text has nothing left of what it was, except how easy it is to guess.
-            "crypto.sha256" | "crypto.b64_encode" => all().safe_for(EVERYWHERE & !KEPT),
+            "crypto.sha256" | "crypto.b64_encode" | "bytes.hex" | "bytes.base64" | "bytes.base32" | "bytes.sha256" => all().safe_for(EVERYWHERE & !KEPT),
             "path.name" | "path.ext" => all().safe_for(PATH),
             "json.parse" | "csv.parse" => {
                 let what = all();

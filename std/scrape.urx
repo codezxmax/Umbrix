@@ -1,68 +1,49 @@
 ###
-  std/scrape.urx — Sacar datos de páginas web: título, enlaces y texto
+  std/scrape.urx — Sacar datos de páginas web: título, enlaces, texto y lo que elijas
 
     fijo pagina = scrape_url("https://ejemplo.com")
     decir "{pagina.titulo}: {len(pagina.enlaces)} enlaces"
+    bucle p en scrape_todos(pagina.html, ".producto .precio") { decir p }
+
+  Para recorrer una página entera, leer tablas o buscar con selectores como en CSS usa
+  std/html_lectura, que es lo que hay detrás.
 
   Los enlaces y textos vienen de otra persona: escápalos con web.escape() antes de mostrarlos
-  en una página tuya.
+  en una página tuya. Antes de bajar muchas páginas de un sitio, mira sus condiciones y su
+  robots.txt.
 ###
 
+usar "std/html_lectura"
+
 accion scrape_titulo(html: text) -> text {
-    fijo hallados = regex.find_all("(?is)<title[^>]*>(.*?)</title>", html)
-    dar si len(hallados) > 0 { scrape_texto_limpio(hallados[0]) } sino { "" }
+    fijo t = html_leer(html).buscar("title")
+    dar si t == nulo { "" } sino { t.texto() }
 }
 
-# La dirección de cada <a href>, con comillas de cualquier tipo o sin ellas.
-accion scrape_enlaces(html: text) -> [text] =>
-    map(regex.matches("(?is)<a\\s[^>]*?href\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", _sin_codigo(html)), \m =>
-            _entidades(trim(m.grupos[0] ?? m.grupos[1] ?? m.grupos[2])))
-
-# Dentro de los comentarios y de estas etiquetas no hay nada que vea una persona.
-accion _sin_codigo(html: text) -> text {
-    dato queda = regex.replace("(?s)<!--.*?-->", "", html)
-    bucle etiqueta en ["script", "style", "template"] {
-        queda = regex.replace("(?is)<{etiqueta}\\b.*?</{etiqueta}\\s*>", " ", queda)
-    }
-    dar queda
-}
+# La dirección de cada <a href>, como está escrita. Con la dirección de la página, completas.
+accion scrape_enlaces(html: text, direccion: text = "") -> [text] => map(html_enlaces(html_leer(html), direccion), \e => e.url)
 
 # El texto que vería una persona, en una sola línea.
-accion scrape_texto_limpio(html: text) -> text =>
-    trim(regex.replace("\\s+", " ", _entidades(regex.replace("<[^>]+>", " ", _sin_codigo(html)))))
+accion scrape_texto_limpio(html: text) -> text => html_leer(html).texto()
 
-fijo _NOMBRES = {
-    amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " ", copy: "©", euro: "€", hellip: "…", mdash: "—", ndash: "–",
-    aacute: "á", eacute: "é", iacute: "í", oacute: "ó", uacute: "ú", uuml: "ü", ntilde: "ñ",
-    Aacute: "Á", Eacute: "É", Iacute: "Í", Oacute: "Ó", Uacute: "Ú", Uuml: "Ü", Ntilde: "Ñ", iexcl: "¡", iquest: "¿"
-}
+# El texto de cada parte que coincide con un selector de CSS, como "ul.menu > li".
+accion scrape_todos(html: text, selector: text) -> [text] => map(html_leer(html).todos(selector), \n => n.texto())
 
-# De una sola pasada: "&amp;lt;" es "&lt;" y no "<".
-accion _entidades(s: text) -> text {
-    si !contains(s, "&") => dar s
-    fijo partes = []
-    dato desde = 0
-    bucle m en regex.matches("&(?:#(\\d+)|#[xX]([0-9a-fA-F]+)|(\\w+));", s) {
-        push(partes, cortar(s, desde, m.inicio))
-        fijo [decimal, hexa, nombre] = m.grupos
-        push(partes, si nombre != nulo { _NOMBRES[nombre] ?? m.texto } sino { caracter(si decimal != nulo { int(decimal) } sino { _hexa(hexa) }) ?? m.texto })
-        desde = m.fin
-    }
-    push(partes, cortar(s, desde))
-    dar join(partes, "")
-}
-
-accion _hexa(cifras: text) -> int => reducir(split(lower(cifras), ""), 0, \n, c => n * 16 + posicion("0123456789abcdef", c))
+# Las tablas de la página, cada una como lista de filas.
+accion scrape_tablas(html: text) -> [any] => map(html_leer(html).todos("table"), \t => html_tabla(t))
 
 # Descarga la página. Si no se pudo, 'error' dice por qué y lo demás queda vacío.
 accion scrape_url(url: text) -> map {
     fijo intento = intentar(\() => http.request("GET", url, { timeout: 30 }))
     fijo html = si intento.ok { intento.valor.body } sino { "" }
+    fijo pagina = html_leer(html)
+    fijo titulo = pagina.buscar("title")
     dar {
         url: url,
-        titulo: scrape_titulo(html),
-        enlaces: scrape_enlaces(html),
-        texto: scrape_texto_limpio(html),
+        titulo: si titulo == nulo { "" } sino { titulo.texto() },
+        enlaces: map(html_enlaces(pagina), \e => e.url),
+        texto: pagina.texto(),
+        html: html,
         error: si !intento.ok { intento.error } sino si intento.valor.ok { "" } sino { "Código {intento.valor.status}" }
     }
 }

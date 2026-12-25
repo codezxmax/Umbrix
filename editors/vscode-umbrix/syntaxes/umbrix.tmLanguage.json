@@ -353,7 +353,7 @@
         },
         {
           "name": "support.function.builtin.umbrix",
-          "match": "\\b(decir|say|print|input|len|type_of|push|pop|filter|sum|upper|lower|reverse|trim|split|join|replace|contains|starts_with|ends_with|ordenar|sort|ordenar_por|sort_by|claves|keys|valores|values|quitar|remove|cortar|slice|posicion|index_of|fallar|fail|intentar|attempt|esperar|wait|rango|range|formatear|format|reducir|reduce|codigo|char_code|caracter|from_code)\\b(?=\\s*[(|)]|\\s*$)|\\b(map|text|int|float)(?=\\s*\\()|\\b(math|fs|path|json|csv|time|crypto|regex|http|web|os|sqlite|canal|umbrix|bits|lienzo|tensor)(?=\\.)|\\b(say|decir|print)\\b"
+          "match": "\\b(decir|say|print|input|len|type_of|push|pop|filter|sum|upper|lower|reverse|trim|split|join|replace|contains|starts_with|ends_with|ordenar|sort|ordenar_por|sort_by|claves|keys|valores|values|quitar|remove|cortar|slice|posicion|index_of|fallar|fail|intentar|attempt|esperar|wait|rango|range|formatear|format|reducir|reduce|codigo|char_code|caracter|from_code)\\b(?=\\s*[(|)]|\\s*$)|\\b(map|text|int|float)(?=\\s*\\()|\\b(math|fs|path|json|csv|time|crypto|regex|http|web|os|sqlite|canal|umbrix|bits|lienzo|bytes|xml|imagen|tensor)(?=\\.)|\\b(say|decir|print)\\b"
         },
         {
           "name": "constant.language.boolean.umbrix",
@@ -371,7 +371,7 @@
     },
     "types": {
       "name": "entity.name.type.umbrix",
-      "match": "\\b(int|float|bool|text|void|any|tensor(?![\\w.])|map(?=\\s*[,)=?\\]}]|\\s*$)|[A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü0-9_]*)\\b"
+      "match": "\\b(int|float|bool|text|bytes(?!\\.)|void|any|tensor(?![\\w.])|map(?=\\s*[,)=?\\]}]|\\s*$)|[A-ZÁÉÍÓÚÑÜ][A-Za-zÁÉÍÓÚÑÜáéíóúñü0-9_]*)\\b"
     },
     "numbers": {
       "name": "constant.numeric.umbrix",

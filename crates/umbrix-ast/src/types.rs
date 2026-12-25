@@ -6,6 +6,8 @@ pub enum Type {
     Float,
     Bool,
     Text,
+    /// Binary data. Reading it is like reading a list of `int`.
+    Bytes,
     Void,
     List(Box<Type>),
     /// `map<text, int>`, by the type of its values. Its keys are always texts.
@@ -57,6 +59,7 @@ impl Type {
         }
         match (self, expected) {
             (Type::List(a), Type::List(b)) => a.is_compatible_with(b),
+            (Type::Bytes, Type::List(b)) => Type::Int.is_compatible_with(b),
             (Type::Generic { .. }, _) | (_, Type::Generic { .. }) => true,
             (Type::Map(a), Type::Map(b)) => a.is_compatible_with(b),
             (Type::Enum(_), Type::Map(_)) => true,
@@ -92,6 +95,7 @@ impl fmt::Display for Type {
             Type::Float => write!(f, "float"),
             Type::Bool => write!(f, "bool"),
             Type::Text => write!(f, "text"),
+            Type::Bytes => write!(f, "bytes"),
             Type::Void => write!(f, "void"),
             Type::List(inner) => write!(f, "[{}]", inner),
             Type::Map(inner) if **inner == Type::Any => write!(f, "map"),

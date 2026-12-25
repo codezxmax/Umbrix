@@ -1081,12 +1081,15 @@ decir excel_exportar(["a", "b", "c"], filas, "texto.xlsx")
 decir excel_exportar(["a", "b", "c"], filas, "formula.xlsx", formulas: verdadero)
 "#,
     );
-    if out == "OK\nOK\n" {
+    assert_eq!(out, "OK\nOK\n");
+    // Checked with another program, when it is there.
+    let installed = |p: &str| {
+        let out = sb.command(p).args(["-c", "import openpyxl"]).output();
+        out.is_ok_and(|o| o.status.success())
+    };
+    if python.is_some_and(installed) {
         assert_eq!(kinds("texto.xlsx"), "['s', 's', 'n']");
         assert_eq!(kinds("formula.xlsx"), "['f', 's', 'n']");
-    } else {
-        assert_eq!(sb.read("texto.csv"), "a,b,c\n'=1+1,x,-5");
-        assert_eq!(sb.read("formula.csv"), "a,b,c\n=1+1,x,-5");
     }
 }
 
@@ -1429,6 +1432,7 @@ fijo rutas = {
     "GET /img": \req => web.file("img.png"),
     "GET /error": \req => req.nada,
     "GET /ir": \req => redirigir("/"),
+    "GET /hecho": \req => enviar_archivo("año \"1\"\r\nX-Mala: 1.png", bytes.de_lista([0, 255, 13, 10])),
     "POST /eco": \req => req.body
 }
 "#;
@@ -1458,6 +1462,12 @@ fn server_handles_headers_cookies_and_binary_files() {
     assert_eq!(body, png);
     let (head, body) = server.send("HEAD /img", "", "");
     assert!(head.contains("Content-Length: 7") && body.is_empty());
+
+    // Made on the spot, with a name that tries to add a header.
+    let (head, body) = server.send("GET /hecho", "", "");
+    assert!(head.contains("Content-Type: image/png") && head.contains("filename*=UTF-8''a%C3%B1o"), "{head}");
+    assert!(!head.contains("\nX-Mala"), "{head}");
+    assert_eq!(body, [0, 255, 13, 10]);
 
     assert!(server.send("GET /ir", "", "").0.contains("303 See Other"));
     // What failed is only for whoever runs the server.

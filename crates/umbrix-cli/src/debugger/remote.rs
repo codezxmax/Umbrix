@@ -166,8 +166,10 @@ pub fn run(path: &str, link: &str) -> i32 {
     shared.editor.answer(&launch, Ok(Value::Void));
 
     let entry = launch.path("arguments.stopOnEntry").is_true();
+    let folder = std::path::absolute(path).ok().and_then(|p| Some(p.parent()?.to_path_buf()));
     let mut session = Session {
         project: Rc::clone(&project),
+        folder: folder.and_then(|f| Some((f.canonicalize().ok()?, f))),
         shared: Arc::clone(&shared),
         walk: Walk::new(if entry { Mode::Into } else { Mode::Free }),
         why: if entry { "entry" } else { "step" },
@@ -235,6 +237,8 @@ fn attend_any_time(
 
 struct Session {
     project: Rc<Project>,
+    /// The folder of the program: its real path, and as the editor calls it.
+    folder: Option<(PathBuf, PathBuf)>,
     shared: Arc<Shared>,
     walk: Walk,
     /// Reason of the next stop that is not a breakpoint.
@@ -453,9 +457,17 @@ impl Session {
         let short = path.file_name().unwrap_or(path.as_os_str());
         if is_own {
             let whole = std::path::absolute(path).unwrap_or_else(|_| path.into());
+            // An editor that receives another name for a file opens it twice.
+            let known = self.folder.as_ref().filter(|(_, known)| !whole.starts_with(known));
+            let known = known.and_then(|(real, known)| {
+                Some(known.join(whole.strip_prefix(real).ok()?))
+            });
+            let whole = known.unwrap_or(whole).to_string_lossy().into_owned();
+            // What Windows puts before a real path.
+            let whole = whole.strip_prefix(r"\\?\").unwrap_or(&whole);
             return object([
                 ("name", text(short.to_string_lossy())),
-                ("path", text(whole.to_string_lossy())),
+                ("path", text(whole)),
             ]);
         }
         // The library is inside the program: the editor has to ask for it.

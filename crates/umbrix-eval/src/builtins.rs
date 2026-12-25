@@ -6,7 +6,7 @@ use crate::snapshot::Snapshot;
 use crate::text::Text;
 use crate::value::Value;
 use crate::value_map::ValueMap;
-use crate::{basics, collections, permissions, stdlib, Interpreter};
+use crate::{basics, bytes, collections, image, permissions, stdlib, xml, Interpreter};
 use std::cmp::Ordering;
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -89,6 +89,17 @@ impl Iterator for Numbers {
     }
 }
 
+/// Natives that read a value of bytes as the list of its numbers.
+const ON_LISTS: [&str; 7] = ["map", "filter", "reduce", "sum", "sort", "sort_by", "join"];
+
+fn bytes_as_list(mut args: Vec<Value>) -> Vec<Value> {
+    if let Some(Value::Bytes(b)) = args.first() {
+        let list = b.borrow().iter().map(|b| Value::Int(i64::from(*b))).collect();
+        args[0] = Value::list(list);
+    }
+    args
+}
+
 impl Interpreter {
     pub(crate) fn emit_line(&mut self, text: &str) {
         if let Some(buf) = &mut self.captured_output {
@@ -101,10 +112,20 @@ impl Interpreter {
 
     pub(crate) fn call_builtin(&mut self, name: &str, args: Vec<Value>, span: Span) -> Res<Value> {
         let _turn = permissions::check(name, &args, span).map_err(Box::new)?;
+        let args = match args.first() {
+            Some(Value::Bytes(_)) if ON_LISTS.contains(&name) => bytes_as_list(args),
+            _ => args,
+        };
         if let Some(result) = self.call_own(name, &args, span) {
             return result;
         }
         if let Some(result) = basics::call(name, &args) {
+            return result.map_err(|e| fail(e, span));
+        }
+        let of_modules = bytes::call(name, &args)
+            .or_else(|| xml::call(name, &args))
+            .or_else(|| image::call(name, &args));
+        if let Some(result) = of_modules {
             return result.map_err(|e| fail(e, span));
         }
         if let Some(result) = stdlib::call_stdlib(name, &args, span) {

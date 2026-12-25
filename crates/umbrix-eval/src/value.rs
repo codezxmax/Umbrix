@@ -70,6 +70,8 @@ pub enum Value {
     Float(f64),
     Bool(bool),
     Text(Text),
+    /// Binary data, shared like a list.
+    Bytes(Rc<RefCell<Vec<u8>>>),
     List(Rc<RefCell<Vec<Value>>>),
     Map(Rc<RefCell<ValueMap>>),
     Shape(Rc<ShapeInstance>),
@@ -126,6 +128,7 @@ impl Value {
             Value::Float(_) => "float".into(),
             Value::Bool(_) => "bool".into(),
             Value::Text(_) => "text".into(),
+            Value::Bytes(_) => "bytes".into(),
             Value::List(_) => "list".into(),
             Value::Map(_) => "map".into(),
             Value::Shape(s) => s.def.name.to_string(),
@@ -216,6 +219,7 @@ impl Value {
             }
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Text(a), Value::Text(b)) => a == b,
+            (Value::Bytes(a), Value::Bytes(b)) => Rc::ptr_eq(a, b) || *a.borrow() == *b.borrow(),
             (Value::Void, Value::Void) => true,
             (Value::Constructor(a), Value::Constructor(b)) => Arc::ptr_eq(a, b),
             (Value::Builtin(a), Value::Builtin(b)) => a == b,
@@ -330,6 +334,7 @@ impl Value {
             Value::Float(v) => write!(out, "{}", v),
             Value::Bool(v) => write!(out, "{}", v),
             Value::Text(s) => out.write_str(s),
+            Value::Bytes(b) => out.write_str(&crate::bytes::preview(&b.borrow())),
             Value::Action(a) => write!(out, "<act {}>", a.proto.name),
             Value::Builtin(n) => write!(out, "<builtin {}>", n.full_name()),
             Value::Variant(v) => out.write_str(&v.info.name),

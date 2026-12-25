@@ -1,0 +1,324 @@
+###
+  std/fisica.urx — Movimiento, gravedad y choques para juegos
+
+    usar "std/lienzo"
+    usar "std/fisica"
+    fijo m = mundo_nuevo(gravedad: 1200)
+    fijo suelo = m.pared(0, 380, 640, 20)
+    fijo pelota = m.circulo(100, 50, 15, vx: 120, rebote: 0.7)
+    lienzo_abrir(640, 400, "Pelota")
+    lienzo_animar(\dt {
+        m.avanzar(dt)
+        dibujar_fondo("#E3F2FD")
+        dibujar_circulo(pelota.x, pelota.y, pelota.radio, "rojo")
+    })
+
+  Las medidas son puntos de la pantalla y segundos: vx: 120 son 120 puntos por segundo hacia la
+  derecha, e 'y' crece hacia abajo. En una caja, x e y son su esquina de arriba a la izquierda; en
+  un círculo, su centro.
+
+  Un cuerpo puede ser quieto (una pared), plataforma (se sube desde abajo y se pisa desde arriba) o
+  sensor (avisa quién lo toca, sin frenarlo: una moneda, una meta). Después de avanzar():
+
+    si jugador.en_suelo && tecla_nueva("espacio") { jugador.vy = -520.0 }
+    bucle c en m.choques { si c.es(jugador, moneda) { m.quitar_cuerpo(moneda) } }
+
+  Avanza siempre en pasos iguales y pequeños, así que un juego se comporta igual en un computador
+  rápido y en uno lento, y lo que va muy rápido no atraviesa las paredes. examples/plataformas.urx
+  es un juego completo hecho con esto.
+###
+
+# El tamaño de cada paso, en segundos.
+fijo _PASO = 0.008333333333333333
+
+estructura Cuerpo {
+    # "caja" o "circulo"
+    forma: text = "caja"
+    x: float = 0.0
+    y: float = 0.0
+    ancho: float = 0.0
+    alto: float = 0.0
+    radio: float = 0.0
+    vx: float = 0.0
+    vy: float = 0.0
+    # Lo que pesa al chocar con otros. Uno quieto no se mueve con nada.
+    masa: float = 1.0
+    quieto: bool = falso
+    plataforma: bool = falso
+    sensor: bool = falso
+    # Cuánta velocidad conserva al chocar: 0 nada y 1 toda.
+    rebote: float = 0.0
+    # Cuánto se frena al rozar con otro y, siempre, con el aire.
+    roce: float = 0.3
+    aire: float = 0.0
+    # Cuánto le afecta la gravedad: 0 flota y 1 es lo normal.
+    peso: float = 1.0
+    # Se actualizan solos en cada paso.
+    en_suelo: bool = falso
+    toca_techo: bool = falso
+    toca_pared: bool = falso
+    # Para lo que necesite el juego: "moneda", el número de un jugador...
+    tipo: any = ""
+    vivo: bool = verdadero
+    # Lo pone el mundo, para distinguirlo de otro igual.
+    numero: int = 0
+
+    accion izquierda(self) -> float => si self.forma == "circulo" { self.x - self.radio } sino { self.x }
+    accion derecha(self) -> float => si self.forma == "circulo" { self.x + self.radio } sino { self.x + self.ancho }
+    accion arriba(self) -> float => si self.forma == "circulo" { self.y - self.radio } sino { self.y }
+    accion abajo(self) -> float => si self.forma == "circulo" { self.y + self.radio } sino { self.y + self.alto }
+    accion centro(self) -> [float] => si self.forma == "circulo" { [self.x, self.y] } sino { [self.x + self.ancho / 2.0, self.y + self.alto / 2.0] }
+    accion rapidez(self) -> float => math.sqrt(self.vx * self.vx + self.vy * self.vy)
+
+    # Suma velocidad de golpe, como una patada.
+    accion empujar(self, vx: any, vy: any) -> Cuerpo {
+        self.vx += float(vx)
+        self.vy += float(vy)
+        dar self
+    }
+
+    accion poner(self, x: any, y: any) -> Cuerpo {
+        self.x = float(x)
+        self.y = float(y)
+        dar self
+    }
+
+    accion frenar(self) -> Cuerpo {
+        self.vx = 0.0
+        self.vy = 0.0
+        dar self
+    }
+
+    # Si en este momento está encima de otro, sin esperar a un paso.
+    accion toca(self, otro: Cuerpo) -> bool => _encuentro(self, otro) != nulo
+}
+
+# Dos cuerpos que se tocaron en el último avanzar().
+estructura Choque {
+    a: Cuerpo
+    b: Cuerpo
+    # La dirección en que se separan, de a hacia b, y con cuánta velocidad se encontraron.
+    nx: float
+    ny: float
+    fuerza: float
+
+    accion es(self, uno: Cuerpo, otro: Cuerpo) -> bool => (_mismo(self.a, uno) && _mismo(self.b, otro)) || (_mismo(self.a, otro) && _mismo(self.b, uno))
+    accion con(self, uno: Cuerpo) -> bool => _mismo(self.a, uno) || _mismo(self.b, uno)
+    # El otro de los dos.
+    accion otro(self, uno: Cuerpo) -> Cuerpo => si _mismo(self.a, uno) { self.b } sino { self.a }
+}
+
+# Cada cuerpo de un mundo tiene un número que lo distingue de otro igual.
+accion _mismo(a: Cuerpo, b: Cuerpo) -> bool => a.numero == b.numero && a.numero > 0
+
+estructura Mundo {
+    gravedad: float = 0.0
+    cuerpos: [Cuerpo] = []
+    choques: [Choque] = []
+    _sobra: float = 0.0
+    _cuenta: int = 0
+    # Los choques de este cuadro, para no anotar dos veces a los mismos dos cuerpos.
+    _vistos: map = {}
+
+    accion agregar(self, c: Cuerpo) -> Cuerpo {
+        self._cuenta += 1
+        c.numero = self._cuenta
+        push(self.cuerpos, c)
+        dar c
+    }
+
+    accion caja(self, x: any, y: any, ancho: any, alto: any, vx: any = 0, vy: any = 0, rebote: any = 0, tipo: any = "") -> Cuerpo =>
+        self.agregar(Cuerpo { x: float(x), y: float(y), ancho: float(ancho), alto: float(alto), vx: float(vx), vy: float(vy), rebote: float(rebote), masa: float(ancho) * float(alto) / 1000.0, tipo: tipo })
+
+    accion circulo(self, x: any, y: any, radio: any, vx: any = 0, vy: any = 0, rebote: any = 0, tipo: any = "") -> Cuerpo =>
+        self.agregar(Cuerpo { forma: "circulo", x: float(x), y: float(y), radio: float(radio), vx: float(vx), vy: float(vy), rebote: float(rebote), masa: math.pi * float(radio) * float(radio) / 1000.0, tipo: tipo })
+
+    accion pared(self, x: any, y: any, ancho: any, alto: any, tipo: any = "") -> Cuerpo =>
+        self.agregar(Cuerpo { x: float(x), y: float(y), ancho: float(ancho), alto: float(alto), quieto: verdadero, tipo: tipo })
+
+    accion plataforma(self, x: any, y: any, ancho: any, alto: any = 10, tipo: any = "") -> Cuerpo =>
+        self.agregar(Cuerpo { x: float(x), y: float(y), ancho: float(ancho), alto: float(alto), quieto: verdadero, plataforma: verdadero, tipo: tipo })
+
+    accion sensor(self, x: any, y: any, ancho: any, alto: any, tipo: any = "") -> Cuerpo =>
+        self.agregar(Cuerpo { x: float(x), y: float(y), ancho: float(ancho), alto: float(alto), quieto: verdadero, sensor: verdadero, tipo: tipo })
+
+    # Paredes alrededor de la pantalla, para que nada se salga.
+    accion bordes(self, ancho: any, alto: any) -> Mundo {
+        fijo [w, h, g] = [float(ancho), float(alto), 200.0]
+        self.pared(-g, -g, g, h + 2.0 * g)
+        self.pared(w, -g, g, h + 2.0 * g)
+        self.pared(-g, -g, w + 2.0 * g, g)
+        self.pared(-g, h, w + 2.0 * g, g)
+        dar self
+    }
+
+    accion quitar_cuerpo(self, c: Cuerpo) -> Mundo {
+        c.vivo = falso
+        self.cuerpos = filter(self.cuerpos, \x => !_mismo(x, c))
+        dar self
+    }
+
+    accion de_tipo(self, tipo: any) -> [Cuerpo] => filter(self.cuerpos, \c => c.tipo == tipo)
+
+    # Mueve todo lo que corresponde a ese tiempo. Es lo que se llama en cada cuadro.
+    accion avanzar(self, segundos: any) -> Mundo {
+        self.choques = []
+        self._vistos = {}
+        # Si la página estuvo detenida, no se recupera el tiempo perdido de golpe.
+        self._sobra += math.min(0.1, math.max(0.0, float(segundos)))
+        bucle mientras self._sobra >= _PASO * 0.999 {
+            self._sobra -= _PASO
+            self._mover(_PASO)
+        }
+        dar self
+    }
+
+    accion _mover(self, dt: float) {
+        fijo sueltos = filter(self.cuerpos, \c => !c.quieto)
+        # Lo más rápido no debe avanzar más de lo que mide el cuerpo más chico, para no saltarse a
+        # nadie.
+        dato partes = 1
+        bucle c en sueltos {
+            c.en_suelo = falso
+            c.toca_techo = falso
+            c.toca_pared = falso
+            c.vy += self.gravedad * c.peso * dt
+            si c.aire > 0.0 {
+                fijo queda = math.max(0.0, 1.0 - c.aire * dt)
+                c.vx = c.vx * queda
+                c.vy = c.vy * queda
+            }
+            fijo mide = si c.forma == "circulo" { c.radio } sino { math.min(c.ancho, c.alto) / 2.0 }
+            fijo saltos = c.rapidez() * dt / math.max(1.0, mide)
+            partes = si saltos < 16.0 { int(math.max(partes, math.ceil(saltos))) } sino { 16 }
+        }
+        fijo h = dt / float(partes)
+        fijo moviles = filter(self.cuerpos, \c => c.quieto && (c.vx != 0.0 || c.vy != 0.0))
+        bucle partes {
+            bucle c en [...sueltos, ...moviles] {
+                c.x += c.vx * h
+                c.y += c.vy * h
+            }
+            self._chocar(h)
+        }
+    }
+
+    # Ordenados de izquierda a derecha, cada uno solo puede tocar a los que empiezan antes de que
+    # él termine: así no se revisan todos con todos.
+    accion _chocar(self, h: float) {
+        fijo lados = ordenar_por(map(self.cuerpos, \c => [c.izquierda(), c.derecha(), c.arriba(), c.abajo(), c]), \l => l[0])
+        fijo cuantos = len(lados)
+        bucle i, a en lados {
+            fijo [_x, derecha, arriba, abajo, uno] = a
+            dato k = i + 1
+            bucle mientras k < cuantos && lados[k][0] <= derecha {
+                fijo b = lados[k]
+                si b[2] <= abajo && b[3] >= arriba && !(uno.quieto && b[4].quieto) => self._resolver(uno, b[4], h)
+                k += 1
+            }
+        }
+    }
+
+    accion _resolver(self, a: Cuerpo, b: Cuerpo, h: float) {
+        fijo e = _encuentro(a, b)
+        si e == nulo => dar nulo
+        fijo [nx, ny, hondo] = e
+        fijo velocidad = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny
+        si a.sensor || b.sensor {
+            self._anotar(a, b, nx, ny, math.abs(velocidad))
+            dar nulo
+        }
+        # A una plataforma solo se la pisa: viniendo desde arriba y casi en su borde.
+        si a.plataforma || b.plataforma {
+            fijo [p, otro] = si a.plataforma { [a, b] } sino { [b, a] }
+            fijo antes = otro.abajo() - (otro.vy - p.vy) * h
+            si otro.vy < p.vy || antes > p.y + 2.0 => dar nulo
+        }
+        fijo [ia, ib] = [si a.quieto { 0.0 } sino { 1.0 / math.max(a.masa, 0.001) }, si b.quieto { 0.0 } sino { 1.0 / math.max(b.masa, 0.001) }]
+        fijo total = ia + ib
+        a.x -= nx * hondo * ia / total
+        a.y -= ny * hondo * ia / total
+        b.x += nx * hondo * ib / total
+        b.y += ny * hondo * ib / total
+        si ny > 0.5 {
+            a.en_suelo = verdadero
+            b.toca_techo = verdadero
+        } sino si ny < -0.5 {
+            b.en_suelo = verdadero
+            a.toca_techo = verdadero
+        } sino {
+            a.toca_pared = verdadero
+            b.toca_pared = verdadero
+        }
+        si velocidad < 0.0 {
+            # Un golpe muy suave no rebota: si no, nada quedaría quieto en el suelo.
+            fijo rebote = si velocidad > -30.0 { 0.0 } sino { math.max(a.rebote, b.rebote) }
+            fijo golpe = -(1.0 + rebote) * velocidad / total
+            a.vx -= golpe * ia * nx
+            a.vy -= golpe * ia * ny
+            b.vx += golpe * ib * nx
+            b.vy += golpe * ib * ny
+            # El roce frena lo que se deslizan, sin pasar de detenerlos.
+            fijo [tx, ty] = [-ny, nx]
+            fijo desliza = (b.vx - a.vx) * tx + (b.vy - a.vy) * ty
+            fijo tope = golpe * math.sqrt(math.max(0.0, a.roce * b.roce))
+            fijo freno = math.max(-tope, math.min(tope, -desliza / total))
+            a.vx -= freno * ia * tx
+            a.vy -= freno * ia * ty
+            b.vx += freno * ib * tx
+            b.vy += freno * ib * ty
+        }
+        self._anotar(a, b, nx, ny, math.abs(velocidad))
+    }
+
+    accion _anotar(self, a: Cuerpo, b: Cuerpo, nx: float, ny: float, fuerza: float) {
+        fijo clave = si a.numero < b.numero { "{a.numero}:{b.numero}" } sino { "{b.numero}:{a.numero}" }
+        fijo ya = self._vistos[clave] ?? nulo
+        si ya != nulo {
+            si fuerza > ya.fuerza { ya.fuerza = fuerza }
+            dar nulo
+        }
+        fijo nuevo = Choque { a: a, b: b, nx: nx, ny: ny, fuerza: fuerza }
+        self._vistos[clave] = nuevo
+        push(self.choques, nuevo)
+    }
+}
+
+# Cómo se tocan dos cuerpos: [nx, ny, cuánto se meten uno en el otro], o nulo si no se tocan.
+accion _encuentro(a: Cuerpo, b: Cuerpo) {
+    fijo [ca, cb] = [a.forma == "circulo", b.forma == "circulo"]
+    si ca && cb {
+        fijo [dx, dy, r] = [b.x - a.x, b.y - a.y, a.radio + b.radio]
+        fijo d2 = dx * dx + dy * dy
+        si d2 >= r * r => dar nulo
+        si d2 == 0.0 => dar [0.0, 1.0, r]
+        fijo d = math.sqrt(d2)
+        dar [dx / d, dy / d, r - d]
+    }
+    si !ca && !cb {
+        fijo [ox, oy] = [math.min(a.x + a.ancho, b.x + b.ancho) - math.max(a.x, b.x), math.min(a.y + a.alto, b.y + b.alto) - math.max(a.y, b.y)]
+        si ox <= 0.0 || oy <= 0.0 => dar nulo
+        # Se separan por donde menos se meten.
+        si ox < oy => dar [si a.x + a.ancho / 2.0 < b.x + b.ancho / 2.0 { 1.0 } sino { -1.0 }, 0.0, ox]
+        dar [0.0, si a.y + a.alto / 2.0 < b.y + b.alto / 2.0 { 1.0 } sino { -1.0 }, oy]
+    }
+    si ca {
+        fijo e = _encuentro(b, a)
+        dar si e == nulo { nulo } sino { [-e[0], -e[1], e[2]] }
+    }
+    # Una caja y un círculo: importa el punto de la caja más cercano al centro.
+    fijo [px, py] = [math.max(a.x, math.min(b.x, a.x + a.ancho)), math.max(a.y, math.min(b.y, a.y + a.alto))]
+    fijo [dx, dy] = [b.x - px, b.y - py]
+    fijo d2 = dx * dx + dy * dy
+    si d2 >= b.radio * b.radio => dar nulo
+    si d2 > 0.0 {
+        fijo d = math.sqrt(d2)
+        dar [dx / d, dy / d, b.radio - d]
+    }
+    # El centro quedó dentro de la caja: sale por el lado más cercano.
+    fijo lados = [[-1.0, 0.0, b.x - a.x], [1.0, 0.0, a.x + a.ancho - b.x], [0.0, -1.0, b.y - a.y], [0.0, 1.0, a.y + a.alto - b.y]]
+    fijo cerca = reducir(lados, lados[0], \m, l => si l[2] < m[2] { l } sino { m })
+    dar [cerca[0], cerca[1], cerca[2] + b.radio]
+}
+
+accion mundo_nuevo(gravedad: any = 0) -> Mundo => Mundo { gravedad: float(gravedad) }

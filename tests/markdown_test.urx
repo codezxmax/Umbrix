@@ -1,0 +1,44 @@
+# std/markdown. Se comparó con markdown-it-py en miles de textos al azar; aquí quedan los casos
+# de siempre y los intentos de colar código.
+usar "std/test"
+usar "std/markdown"
+
+accion md(t: text) -> text => replace(regex.replace(" id=\"[^\"]*\"", "", markdown_a_html(t)), "\n", "")
+accion caso(nombre: text, entrada: text, espera: text) => test_igual(nombre, md(entrada), espera)
+
+caso("títulos", "# Uno\n\nDos\n---\n### Tres ###", "<h1>Uno</h1><h2>Dos</h2><h3>Tres</h3>")
+caso("énfasis", "**negrita** *cursiva* ***las dos*** ~~no~~ mi_var_x 2*3*4", "<p><strong>negrita</strong> <em>cursiva</em> <em><strong>las dos</strong></em> <del>no</del> mi_var_x 2<em>3</em>4</p>")
+caso("anidado", "**a *b*** y *a **b***", "<p><strong>a <em>b</em></strong> y <em>a <strong>b</strong></em></p>")
+caso("código", "`a < b` y `` c`d ``", "<p><code>a &lt; b</code> y <code>c`d</code></p>")
+caso("bloque de código", "```py\nx < 1\n\n# no\n```", "<pre><code class=\"language-py\">x &lt; 1# no</code></pre>")
+caso("saltos", "uno  \ndos\\\ntres\ncuatro", "<p>uno<br />dos<br />trescuatro</p>")
+caso("listas", "- a\n- b\n  1. c\n  2. d\n- [x] e\n- [ ] f", "<ul><li>a</li><li>b<ol><li>c</li><li>d</li></ol></li><li><input type=\"checkbox\" disabled=\"\" checked=\"\" /> e</li><li><input type=\"checkbox\" disabled=\"\" /> f</li></ul>")
+caso("lista suelta", "3. a\n\n4. b", "<ol start=\"3\"><li><p>a</p></li><li><p>b</p></li></ol>")
+caso("citas", "> uno\nsigue\n>\n> - x", "<blockquote><p>unosigue</p><ul><li>x</li></ul></blockquote>")
+caso("tabla", "| a | b |\n|:--|--:|\n| 1 | **2** |\n| x \\| y |", "<table><thead><tr><th style=\"text-align:left\">a</th><th style=\"text-align:right\">b</th></tr></thead><tbody><tr><td style=\"text-align:left\">1</td><td style=\"text-align:right\"><strong>2</strong></td></tr><tr><td style=\"text-align:left\">x | y</td><td style=\"text-align:right\"></td></tr></tbody></table>")
+caso("enlaces", "[a](http://b.c \"t\") <http://d.e> https://f.g/h. [r] ![i](x.png)\n\n[r]: /z", "<p><a href=\"http://b.c\" title=\"t\">a</a> <a href=\"http://d.e\">http://d.e</a> <a href=\"https://f.g/h\">https://f.g/h</a>. <a href=\"/z\">r</a> <img src=\"x.png\" alt=\"i\" /></p>")
+caso("línea y escapes", "---\n\n\\*no\\* &copy; &nada", "<hr /><p>*no* &copy; &amp;nada</p>")
+caso("vacío", "", "")
+
+test_igual("índice", markdown_indice("# Año *nuevo*\n## Uno & dos\n## Uno & dos"), [{ nivel: 1, texto: "Año nuevo", id: "año-nuevo" }, { nivel: 2, texto: "Uno & dos", id: "uno-dos" }, { nivel: 2, texto: "Uno & dos", id: "uno-dos-2" }])
+test_contiene("página", markdown_pagina("<b>", "hola"), "<title>&lt;b&gt;</title>")
+test_igual("una línea", markdown_linea("*a* [b](c)"), "<em>a</em> <a href=\"c\">b</a>")
+
+# ---------- Malas intenciones ----------
+bucle malo en [
+    "<script>alert(1)</script>", "<img src=x onerror=alert(1)>", "[x](javascript:alert(1))", "[x](JaVaScRiPt:alert(1))", "[x](java\tscript:alert(1))", "[x](<java\tscript:alert(1)>)",
+    "[x](data:text/html,<script>alert(1)</script>)", "![x](javascript:alert(1))", "[x](vbscript:x)", "[x](a\"onclick=\"alert(1))", "[x](a \"\\\" onclick=\\\"alert(1)\")", "<javascript:alert(1)>",
+    "[x]\n\n[x]: javascript:alert(1)", "```\"><script>\nx\n```", "# \"><script>x</script>", "| <script> |\n|--|\n| <script> |", "`<script>`", "![<script>](a)", "&lt;script&gt;", "https://a.b/\"onclick=\"x", "[x](&#106;avascript:alert(1))", "<a@b.c\"onclick=x>"
+] {
+    fijo html = markdown_a_html(malo)
+    # Solo importan las etiquetas, sin lo que va dentro de sus comillas.
+    fijo etiquetas = join(regex.find_all("<[^>]*>", regex.replace("=\"[^\"]*\"", "=", html)), "")
+    fijo limpio = !regex.is_match("(?i)<script|<img[^>]* onerror|onclick", etiquetas) && !regex.is_match("(?i)(href|src)=\"[^\"]*(javascript|vbscript|data):", html)
+    test_verdad("inofensivo: {cortar(replace(malo, "\n", " "), 0, 30)}", limpio)
+}
+fijo largo = \t, n => join(map(0..n, \_i => t), "")
+fijo inicio = time.now()
+bucle t en ["*a ", "[a](", "![", "> ", "- ", "`", "_a*", "<a", "| "] { markdown_a_html(largo(t, 3000)) }
+test_verdad("repetidos no lo cuelgan", time.now() - inicio < 20000)
+
+test_resumen()

@@ -1,0 +1,52 @@
+# std/xml: leer, buscar, escribir y archivos con malas intenciones.
+usar "std/test"
+usar "std/xml"
+
+fijo d = xml_leer("""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE catalogo [<!ENTITY empresa "Mala"> <!ELEMENT libro ANY>]>
+<catalogo xmlns:x="urn:x">
+  <!-- comentario <libro> -->
+  <libro id="1" año='1967'><titulo>Cien años &amp; más</titulo><autor><nombre>Gabriel</nombre></autor></libro>
+  <libro id="2"><titulo><![CDATA[<b>Rayuela</b>]]></titulo><nota>Un <i>texto</i> con &#241; y &#x1F600;</nota></libro>
+  <x:vacio/>
+</catalogo>""")
+test_igual("nombre y atributos", [d.nombre, d.todos("libro")[0].atributo("año"), d.todos("libro")[1].atributo("año", "?")], ["catalogo", "1967", "?"])
+test_igual("textos", map(d.todos("titulo"), \t => t.texto()), ["Cien años & más", "<b>Rayuela</b>"])
+test_igual("camino", [d.buscar("libro/autor/nombre").texto(), len(d.camino("libro/*")), d.buscar("libro/nada")], ["Gabriel", 4, nulo])
+test_igual("texto mezclado", d.todos("nota")[0].texto(), "Un texto con ñ y 😀")
+test_igual("con prefijo", d.hijo("vacio").nombre, "x:vacio")
+test_igual("espacios", len(xml_leer("<a> <b/> </a>", conservar_espacios: verdadero).hijos), 3)
+test_igual("en otra codificación", xml_leer(bytes.de_texto("<?xml version='1.0' encoding='ISO-8859-1'?><a>ñ</a>", "latin-1")).texto(), "ñ")
+test_igual("utf-16", xml_leer(bytes.de_texto("<a>ñ</a>", "utf-16")).texto(), "ñ")
+
+# ---------- Escribir ----------
+fijo n = xml_nodo("libro", { id: 7, nota: "a \"b\"\n<c>" }, [xml_nodo("titulo", {}, "Tú & yo <3"), xml_nodo("p", {}, ["uno ", xml_nodo("b", {}, "dos"), " tres"]), xml_nodo("nada")])
+test_igual("se escribe", xml_escribir(n, cabecera: falso),
+    "<libro id=\"7\" nota=\"a &quot;b&quot;&#10;&lt;c&gt;\">\n  <titulo>Tú &amp; yo &lt;3</titulo>\n  <p>uno <b>dos</b> tres</p>\n  <nada/>\n</libro>")
+fijo vuelta = xml_leer(xml_escribir(n))
+test_igual("vuelve igual", [vuelta.atributo("nota"), vuelta.hijo("titulo").texto(), vuelta.hijo("p").texto(), xml_escribir(vuelta)], ["a \"b\"\n<c>", "Tú & yo <3", "uno dos tres", xml_escribir(n)])
+test_igual("en una línea", xml_escribir(xml_nodo("a", {}, [xml_nodo("b"), xml_nodo("c")]), sangria: 0, cabecera: falso), "<a><b/><c/></a>")
+test_igual("sin letras prohibidas", xml_leer(xml_escribir(xml_nodo("a", {}, "x" + caracter(1) + "y"))).texto(), "xy")
+test_falla("nombre inventado", \() => xml_nodo("a><script"), "no sirve como nombre")
+test_falla("atributo inventado", \() => xml_escribir(xml_nodo("a", { "x=\"1\" y": 2 })), "no sirve como nombre")
+
+# ---------- Datos ----------
+fijo datos = { titulo: "X", autor: ["A", "B"], precio: { moneda: "CLP", valor: 1990 }, "año 1": nulo, "1": "uno" }
+test_igual("desde un mapa", xml_escribir(xml_de_datos("libro", datos), 0, falso), "<libro><titulo>X</titulo><autor>A</autor><autor>B</autor><precio><moneda>CLP</moneda><valor>1990</valor></precio><año_1/><_1>uno</_1></libro>")
+test_igual("hacia un mapa", xml_a_datos(xml_leer("<a id='1'><b>1</b><b>2</b><c x='y'>t</c><d/></a>")), { "@id": "1", b: ["1", "2"], c: { "@x": "y", "#texto": "t" }, d: "" })
+
+# ---------- Malas intenciones ----------
+test_falla("archivos ajenos", \() => xml_leer("<!DOCTYPE a [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><a>&x;</a>"), "no se conoce '&x;'")
+test_falla("mil millones de risas", \() => xml_leer("<!DOCTYPE a [<!ENTITY b \"jaja\"><!ENTITY c \"&b;&b;&b;\">]><a>&c;</a>"), "no se conoce '&c;'")
+test_falla("demasiados niveles", \() => xml_leer(join(map(0..5000, \_i => "<a>"), "")), "más de 500 niveles")
+test_falla("cruzadas", \() => xml_leer("<a><b></a></b>"), "<b> se cierra con </a>")
+test_falla("sin cerrar", \() => xml_leer("<a><b/>"), "falta cerrar <a>")
+test_falla("dos principales", \() => xml_leer("<a/><b/>"), "más de una etiqueta principal")
+test_falla("texto afuera", \() => xml_leer("<a/>hola"), "texto fuera")
+test_falla("línea del error", \() => xml_leer("<a>\n<b x=1/></a>"), "línea 2")
+test_falla("vacío", \() => xml_leer(""), "ninguna etiqueta")
+fijo ciclo = xml_nodo("a")
+push(ciclo.hijos, ciclo)
+test_falla("se contiene a sí misma", \() => xml_escribir(ciclo), "se contiene a sí misma")
+
+test_resumen()

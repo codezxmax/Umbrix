@@ -320,6 +320,11 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
         })()),
         "fs.write_bytes" => Some((|| {
             let path = text_arg(args, 0, "fs.write_bytes", span)?;
+            if let Some(Value::Bytes(data)) = args.get(1) {
+                return fs::write(&path, &*data.borrow()).map(|_| Value::Void).map_err(|e| {
+                    runtime_error(format!("fs.write_bytes('{}') falló: {}", path, e), span)
+                });
+            }
             let Some(Value::List(list)) = args.get(1) else {
                 return Err(Diagnostic::new(
                     DiagnosticKind::RuntimeError,
@@ -998,6 +1003,10 @@ fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Re
         | Value::Task(_)
         | Value::Channel(_) => out.push_str("null"),
         Value::Text(s) => quote_json(s, out),
+        Value::Bytes(b) => {
+            let items: Vec<String> = b.borrow().iter().map(u8::to_string).collect();
+            out.push_str(&format!("[{}]", items.join(",")));
+        }
         Value::Tensor(t) => write_json(&crate::tensor::to_list(t), out, parents)?,
         Value::Variant(v) if v.values.is_empty() => quote_json(&v.info.name, out),
         // `Circulo(radio: 2)` is {"tipo":"Circulo","radio":2}.

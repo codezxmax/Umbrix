@@ -1,0 +1,74 @@
+# std/datos: cada formato se lee y se escribe, y vuelve igual.
+usar "std/test"
+usar "std/datos"
+
+fijo carpeta = "tests/.datos ñ {crypto.random_hex(4)}"
+fs.mkdir(carpeta)
+accion lugar(n: text) -> text => path.join(carpeta, n)
+
+fijo filas = [
+    { nombre: "Ana Ñandú", edad: 30, nota: 6.5, codigo: "007", detalle: "uno; \"dos\", tres | cuatro" },
+    { nombre: "<b>Leo</b> & co.", edad: 41, nota: 7.0, codigo: "012", detalle: "= 1 + 1" },
+    { nombre: "Eva 😀", edad: nulo, nota: nulo, codigo: "100", detalle: "x" }
+]
+bucle f en ["csv", "tsv", "json", "jsonl", "yaml", "xml", "xlsx", "sqlite", "md", "html"] {
+    datos_escribir(lugar("a." + f), filas)
+    test_igual("{f} va y vuelve", datos_leer(lugar("a." + f)), filas)
+}
+# TOML no tiene nulos: esas claves no están.
+datos_escribir(lugar("a.toml"), filas)
+test_igual("toml", datos_leer(lugar("a.toml"))[2], { nombre: "Eva 😀", codigo: "100", detalle: "x" })
+
+# ---------- CSV de todas partes ----------
+accion csv_en(contenido: text, codificacion: text) -> [map] {
+    bytes.escribir(lugar("x.csv"), bytes.de_texto(contenido, codificacion))
+    dar datos_leer(lugar("x.csv"))
+}
+bucle c en ["utf-8", "utf-16", "windows-1252"] { test_igual("csv en {c}", csv_en("año;precio\r\nñ;1\r\nú;2", c), [{ "año": "ñ", precio: 1 }, { "año": "ú", precio: 2 }]) }
+test_igual("separadores", map([",", ";", "\t", "|"], \s => datos_separador(join(["a", "b", "c"], s) + "\n" + join(["1,5", "x;y", "z"], s))), [",", ";", "\t", "|"])
+test_igual("cifras que no son cantidades", csv_en("a,b,c,d,e\n007,+569,1,1.5,12345678901234567890\n8,2,2,3,1", "utf-8")[0], { a: "007", b: "+569", c: 1, d: 1.5, e: "12345678901234567890" })
+test_igual("columnas repetidas y vacías", claves(csv_en("a,a,,\n1,2,3,4", "utf-8")[0]), ["a", "a_2", "columna_3", "columna_4"])
+test_igual("comillas y saltos", csv_en("a,b\n\"x\ny\",\"di \"\"hola\"\"\"\n", "utf-8"), [{ a: "x\ny", b: "di \"hola\"" }])
+
+# ---------- Convertir ----------
+test_igual("convertir", datos_convertir(lugar("a.csv"), lugar("b.sqlite"), { tabla: "gente" }), { filas: 3, de: "csv", a: "sqlite" })
+test_igual("desde una tabla", len(datos_leer(lugar("b.sqlite"), { tabla: "gente" })), 3)
+test_falla("no reemplaza sin permiso", \() => datos_convertir(lugar("a.csv"), lugar("a.json")), "Ya existe")
+test_igual("reemplaza si se pide", datos_convertir(lugar("a.csv"), lugar("a.json"), { reemplazar: verdadero }).filas, 3)
+test_igual("sin cabecera y como textos", datos_leer(lugar("x.csv"), { sin_cabecera: verdadero, textos: verdadero })[0], { columna_1: "a", columna_2: "b" })
+fs.write(lugar("c.json"), "\{\"servidor\": \{\"puerto\": 80, \"hosts\": [\"a\", \"b\"]\}, \"activo\": true\}")
+bucle par en [["c.json", "c.yaml"], ["c.yaml", "c.toml"], ["c.toml", "c.xml"], ["c.xml", "d.json"]] { datos_convertir(lugar(par[0]), lugar(par[1])) }
+test_igual("una configuración da toda la vuelta", json.parse(fs.read(lugar("d.json"))), { servidor: { puerto: 80, hosts: ["a", "b"] }, activo: verdadero })
+fs.write(lugar("p.html"), "<table><tr><td>1</table><table><tr><th>a<th>b<tr><td>1<td>x</table>")
+test_igual("la segunda tabla de una página", datos_leer(lugar("p.html"), { tabla: "2" }), [{ a: 1, b: "x" }])
+
+# Un archivo grande se lee por partes: las filas con saltos de línea no se cortan.
+fijo grande = lugar("g.csv")
+fijo grupo = join(map(0..5000, \i => "{i},\"línea uno\nlínea {i}, dos\",{i * 2}"), "\n") + "\n"
+fs.write(grande, "id,texto,doble\n")
+bucle 40 { fs.append(grande, grupo) }
+test_verdad("pasa de un trozo", fs.stat(grande).size > 4_500_000)
+test_igual("grande", datos_convertir(grande, lugar("g.jsonl")).filas, 200_000)
+fijo vuelta = datos_convertir(lugar("g.jsonl"), lugar("g2.csv"))
+test_igual("grande, de vuelta", [vuelta.filas, bytes.leer(lugar("g2.csv")) == bytes.leer(grande)], [200_000, verdadero])
+
+# ---------- Errores ----------
+test_falla("formato", \() => datos_convertir(lugar("a.csv"), lugar("a.docx")), "No conozco el formato 'docx'")
+test_falla("no existe", \() => datos_leer(lugar("nada.csv")), "No existe")
+test_falla("opción", \() => datos_leer(lugar("a.csv"), { separadro: ";" }), "No existe la opción 'separadro'")
+test_falla("jsonl malo", \() {
+    fs.write(lugar("m.jsonl"), "\{\"a\":1\}\n\{mal\}\n")
+    datos_leer(lugar("m.jsonl"))
+}, "línea 2")
+test_falla("si falla no deja nada a medias", \() => datos_convertir(lugar("m.jsonl"), lugar("m.csv")), "línea 2")
+test_igual("ni restos", len(filter(fs.list(carpeta), \x => ends_with(x.name, ".tmp") || x.name == "m.csv")), 0)
+fs.write(lugar("vacio.csv"), "")
+test_igual("vacío", [datos_leer(lugar("vacio.csv")), datos_convertir(lugar("vacio.csv"), lugar("vacio.xlsx")).filas], [[], 0])
+fijo mala = "a\"; DROP TABLE x; --"
+fijo rara = {}
+rara[mala] = "'); DROP TABLE x; --"
+datos_escribir(lugar("s.sqlite"), [rara], { tabla: "t\" (" })
+test_igual("nombres hostiles en SQL", datos_leer(lugar("s.sqlite"), { tabla: "t\" (" }), [rara])
+
+fs.remove_dir(carpeta, verdadero)
+test_resumen()

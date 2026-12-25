@@ -1,0 +1,160 @@
+###
+  std/unidades.urx — Convertir medidas y monedas
+
+    usar "std/unidades"
+    decir convertir_unidad(5, "km", "millas")              # 3.106855961186669
+    decir convertir_unidad(100, "°F", "°C", decimales: 1)  # 37.8
+    decir medida_nueva("1.5 km") + medida_nueva("300 m")               # 1.8 km
+    decir medida_nueva(70, "kg").a("libras")
+
+  Hay longitud, masa, volumen, tiempo, area, velocidad, temperatura, presion, energia, potencia,
+  fuerza, datos, angulo y consumo. unidades_de("longitud") da los nombres de cada una. Se aceptan
+  el símbolo ("km"), el singular y el plural ("kilómetro", "kilómetros"), con tildes o sin ellas.
+  "m" es metro y "min", minuto; "MB" son megabytes y "Mb", megabits; el galón es el de Estados
+  Unidos.
+
+  Las monedas necesitan las tasas del día, que las das tú:
+
+    fijo m = monedas_nuevas("USD", { CLP: "950.5", EUR: "0.92", MXN: "17.05" })   # cuánto vale 1 USD
+    decir m.convertir("100", "EUR", "CLP")                 # 103315, con decimales exactos
+###
+
+usar "std/decimal"
+
+# Por magnitud: "símbolo nombre nombre...": cuánto vale en la unidad base. Los valores son
+# exactos por definición, salvo las unidades astronómicas.
+fijo _TABLAS = {
+    longitud: { "m metro metros": 1.0, "km kilometro kilometros": 1000.0, "cm centimetro centimetros": 0.01, "mm milimetro milimetros": 0.001, "µm um micrometro micrometros micras": 0.000001, "nm nanometro nanometros": 0.000000001,
+        "in pulgada pulgadas \"": 0.0254, "ft pie pies '": 0.3048, "yd yarda yardas": 0.9144, "mi milla millas": 1609.344, "nmi milla_nautica millas_nauticas": 1852.0, "ua unidad_astronomica": 149597870700.0, "al ano_luz anos_luz": 9460730472580800.0 },
+    masa: { "g gramo gramos": 0.001, "kg kilo kilos kilogramo kilogramos": 1.0, "mg miligramo miligramos": 0.000001, "µg ug microgramo microgramos": 0.000000001, "t tonelada toneladas": 1000.0, "q quintal quintales": 100.0,
+        "lb libra libras": 0.45359237, "oz onza onzas": 0.028349523125, "st stone": 6.35029318, "ct quilate quilates": 0.0002, "ton_us tonelada_corta": 907.18474 },
+    volumen: { "l L litro litros": 1.0, "ml mL mililitro mililitros": 0.001, "cl cL centilitro centilitros": 0.01, "dl dL decilitro decilitros": 0.1, "m3 m³ metro_cubico metros_cubicos": 1000.0, "cm3 cm³ cc centimetro_cubico centimetros_cubicos": 0.001,
+        "gal galon galones": 3.785411784, "gal_uk galon_ingles": 4.54609, "qt cuarto_galon": 0.946352946, "pt pinta pintas": 0.473176473, "fl_oz onza_liquida onzas_liquidas": 0.0295735295625, "taza tazas": 0.25, "cucharada cucharadas": 0.015, "cucharadita cucharaditas": 0.005, "bbl barril barriles": 158.987294928, "ft3 ft³ pie_cubico pies_cubicos": 28.316846592 },
+    tiempo: { "s seg segundo segundos": 1.0, "ms milisegundo milisegundos": 0.001, "min minuto minutos": 60.0, "h hora horas": 3600.0, "d dia dias": 86400.0, "sem semana semanas": 604800.0, "ano anos": 31557600.0 },
+    area: { "m2 m² metro_cuadrado metros_cuadrados": 1.0, "km2 km² kilometro_cuadrado kilometros_cuadrados": 1000000.0, "cm2 cm² centimetro_cuadrado centimetros_cuadrados": 0.0001, "ha hectarea hectareas": 10000.0, "acre acres": 4046.8564224,
+        "ft2 ft² pie_cuadrado pies_cuadrados": 0.09290304, "in2 in² pulgada_cuadrada pulgadas_cuadradas": 0.00064516, "mi2 mi² milla_cuadrada millas_cuadradas": 2589988.110336 },
+    velocidad: { "m/s": 1.0, "km/h kph": 0.2777777777777778, "mph mi/h": 0.44704, "kn nudo nudos": 0.5144444444444445, "ft/s": 0.3048, "c": 299792458.0 },
+    presion: { "Pa pascal pascales": 1.0, "hPa": 100.0, "kPa": 1000.0, "MPa": 1000000.0, "bar bares": 100000.0, "mbar milibar milibares": 100.0, "atm atmosfera atmosferas": 101325.0, "psi": 6894.757293168361, "mmHg": 133.322387415, "torr": 133.32236842105263 },
+    energia: { "J julio julios joule joules": 1.0, "kJ": 1000.0, "MJ": 1000000.0, "cal caloria calorias": 4.184, "kcal kilocaloria kilocalorias": 4184.0, "Wh": 3600.0, "kWh": 3600000.0, "BTU": 1055.05585262, "eV": 0.0000000000000000001602176634 },
+    potencia: { "W vatio vatios watt watts": 1.0, "kW": 1000.0, "MW": 1000000.0, "hp": 745.6998715822702, "cv caballo caballos": 735.49875 },
+    fuerza: { "N newton newtons": 1.0, "kN": 1000.0, "kgf": 9.80665, "lbf": 4.4482216152605 },
+    datos: { "B byte bytes": 1.0, "bit bits b": 0.125, "kB KB kilobyte kilobytes": 1000.0, "MB megabyte megabytes": 1000000.0, "GB gigabyte gigabytes": 1000000000.0, "TB terabyte terabytes": 1000000000000.0, "KiB": 1024.0, "MiB": 1048576.0, "GiB": 1073741824.0, "TiB": 1099511627776.0,
+        "kb Kb kilobit kilobits": 125.0, "Mb megabit megabits": 125000.0, "Gb gigabit gigabits": 125000000.0 },
+    angulo: { "rad radian radianes": 1.0, "° grado grados deg": 0.017453292519943295, "vuelta vueltas": 6.283185307179586, "gon": 0.015707963267948967 },
+    # Los que no son una simple multiplicación se calculan aparte.
+    temperatura: { "°C C celsius": 1.0, "°F F fahrenheit": 1.0, "K kelvin": 1.0 },
+    consumo: { "km/l kml": 1.0, "l/100km L/100km": 1.0, "mpg": 0.42514370743027 }
+}
+
+# Cada nombre lleva a { magnitud, simbolo, factor }.
+fijo _UNIDADES = _indice()
+
+accion _indice() -> map {
+    fijo r = {}
+    bucle magnitud, tabla en _TABLAS {
+        bucle nombres, factor en tabla {
+            fijo lista = split(nombres, " ")
+            bucle n en lista { r[n] = { magnitud: magnitud, simbolo: lista[0], factor: factor } }
+        }
+    }
+    dar r
+}
+
+accion _unidad(nombre: text) -> map {
+    fijo t = trim(nombre)
+    si contains(_UNIDADES, t) => dar _UNIDADES[t]
+    # "Kilómetros" o "millas náuticas": sin mayúsculas, tildes ni espacios.
+    fijo simple = reducir([["á", "a"], ["é", "e"], ["í", "i"], ["ó", "o"], ["ú", "u"], ["ñ", "n"], [" ", "_"]], lower(t), \s, par => replace(s, par[0], par[1]))
+    si contains(_UNIDADES, simple) && len(simple) > 2 => dar _UNIDADES[simple]
+    dar fallar("No conozco la unidad '{nombre}'. Mira las que hay con unidades_de(\"longitud\") y las demás magnitudes")
+}
+
+# Los nombres de una magnitud, por su símbolo.
+accion unidades_de(magnitud: text) -> [text] =>
+    map(claves(_TABLAS[lower(magnitud)] ?? fallar("No conozco la magnitud '{magnitud}'. Hay: {join(claves(_TABLAS), ", ")}")), \n => split(n, " ")[0])
+
+accion convertir_unidad(valor: any, de: text, a: text, decimales: int? = nulo) -> float {
+    fijo [desde, hasta] = [_unidad(de), _unidad(a)]
+    si desde.magnitud != hasta.magnitud => fallar("No se puede pasar de '{de}' ({desde.magnitud}) a '{a}' ({hasta.magnitud})")
+    fijo x = float(valor)
+    fijo r = si desde.simbolo == hasta.simbolo { x } sino si desde.magnitud == "temperatura" {
+        _desde_celsius(_a_celsius(x, desde.simbolo), hasta.simbolo)
+    } sino si desde.magnitud == "consumo" {
+        _desde_km_l(_a_km_l(x, desde), hasta)
+    } sino { x * desde.factor / hasta.factor }
+    dar si decimales == nulo { r } sino { math.round(r, decimales) }
+}
+
+accion _a_celsius(x: float, u: text) -> float => segun u { "°F" => (x - 32.0) * 5.0 / 9.0, "K" => x - 273.15, _ => x }
+accion _desde_celsius(x: float, u: text) -> float => segun u { "°F" => x * 9.0 / 5.0 + 32.0, "K" => x + 273.15, _ => x }
+accion _a_km_l(x: float, u: map) -> float => si u.simbolo == "l/100km" { 100.0 / x } sino { x * u.factor }
+accion _desde_km_l(x: float, u: map) -> float => si u.simbolo == "l/100km" { 100.0 / x } sino { x / u.factor }
+
+# ---------- Medidas ----------
+
+# Un número con su unidad. Se suman, restan y comparan entre sí aunque tengan unidades distintas;
+# el resultado queda en la de la primera.
+estructura Medida {
+    valor: float
+    unidad: text
+
+    accion a(self, unidad: text) -> Medida => Medida { valor: convertir_unidad(self.valor, self.unidad, unidad), unidad: unidad }
+    accion mas(self, otra: Medida) -> Medida => Medida { valor: self.valor + convertir_unidad(otra.valor, otra.unidad, self.unidad), unidad: self.unidad }
+    accion menos(self, otra: Medida) -> Medida => Medida { valor: self.valor - convertir_unidad(otra.valor, otra.unidad, self.unidad), unidad: self.unidad }
+    accion por(self, n: any) -> Medida => Medida { valor: self.valor * float(n), unidad: self.unidad }
+    # Entre un número es otra medida; entre otra medida, cuántas veces cabe.
+    accion entre(self, n: any) => si type_of(n) == "Medida" { self.valor / convertir_unidad(n.valor, n.unidad, self.unidad) } sino { Medida { valor: self.valor / float(n), unidad: self.unidad } }
+    accion comparar(self, otra: Medida) -> int {
+        fijo x = convertir_unidad(otra.valor, otra.unidad, self.unidad)
+        dar si self.valor < x { -1 } sino si self.valor > x { 1 } sino { 0 }
+    }
+    accion igual(self, otra: any) -> bool => type_of(otra) == "Medida" && _unidad(self.unidad).magnitud == _unidad(otra.unidad).magnitud && self.comparar(otra) == 0
+    accion a_texto(self) -> text => "{math.round(self.valor, 10)} {self.unidad}"
+    accion con_formato(self, formato: text) -> text => "{formatear(self.valor, formato)} {self.unidad}"
+}
+
+# medida_nueva(5, "km") o medida_nueva("5 km").
+accion medida_nueva(valor: any, unidad: text = "") -> Medida {
+    si unidad != "" {
+        _unidad(unidad)
+        dar Medida { valor: float(valor), unidad: unidad }
+    }
+    fijo m = regex.search("^\\s*(-?[0-9]+(?:[.,][0-9]+)?)\\s*(\\S.*?)\\s*$", text(valor))
+    si m == nulo => fallar("'{valor}' no es una medida: escribe algo como \"5 km\"")
+    _unidad(m.grupos[1])
+    dar Medida { valor: float(replace(m.grupos[0], ",", ".")), unidad: m.grupos[1] }
+}
+
+# ---------- Monedas ----------
+
+# Las que no usan centavos, y las que usan tres decimales.
+fijo _SIN_CENTAVOS = ["CLP", "PYG", "JPY", "KRW", "VND", "CLF", "ISK", "UGX", "XAF", "XOF", "XPF", "KMF", "RWF", "BIF", "DJF", "GNF", "VUV"]
+
+estructura Monedas {
+    base: text
+    # Cuánto de cada moneda vale una unidad de la base.
+    tasas: map
+
+    accion _tasa(self, moneda: text) -> Decimal => self.tasas[upper(moneda)] ?? fallar("Falta la tasa de '{moneda}'. Hay: {join(claves(self.tasas), ", ")}")
+
+    # Redondea a los centavos de la moneda, o a los decimales que digas.
+    accion convertir(self, monto: any, de: text, a: text, decimales: int? = nulo) -> Decimal {
+        fijo cuantos = decimales ?? (si contains(_SIN_CENTAVOS, upper(a)) { 0 } sino { 2 })
+        # Se multiplica antes de dividir, para redondear una sola vez.
+        dar (decimal(monto) * self._tasa(a)).dividir(self._tasa(de), cuantos)
+    }
+
+    accion tasa(self, de: text, a: text, decimales: int = 6) -> Decimal => self._tasa(a).dividir(self._tasa(de), decimales)
+}
+
+# Escribe las tasas entre comillas: "950.5".
+accion monedas_nuevas(base: text, tasas: map) -> Monedas {
+    fijo todas = {}
+    todas[upper(base)] = decimal(1)
+    bucle k, v en tasas {
+        fijo t = decimal(si type_of(v) == "float" { text(v) } sino { v })
+        si t <= decimal(0) => fallar("La tasa de {k} debe ser mayor que cero")
+        todas[upper(k)] = t
+    }
+    dar Monedas { base: upper(base), tasas: todas }
+}

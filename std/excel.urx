@@ -1,23 +1,712 @@
 ###
-  std/excel.urx — Exportación de hojas Excel (.xlsx, o CSV si no está openpyxl) desde Umbrix (.urx)
+  std/excel.urx — Crear y leer libros de Excel (.xlsx), sin instalar nada
+
+  Lo más corto: una hoja con los datos de una lista de mapas.
+
+    usar "std/excel"
+    excel_exportar(["producto", "precio"], filas, "precios.xlsx")
+    bucle f en excel_leer("precios.xlsx") { decir "{f.producto}: {f.precio}" }
+
+  Con varias hojas, formatos y anchos:
+
+    fijo libro = excel_libro()
+    fijo h = libro.hoja("Ventas")
+    h.cabeceras(["Producto", "Precio", "Fecha"])          # en negrita y siempre a la vista
+    h.formato("B", "dinero")                              # toda la columna
+    h.fila(["Pan", 1990, excel_fecha("2026-03-01")])
+    h.fila(["Leche", 1290, excel_fecha("2026-03-02")])
+    h.fila(["Total", excel_formula("SUM(B2:B3)")])
+    h.ancho("A", 20)
+    h.poner("E1", excel_celda("Revisar", negrita: verdadero, fondo: "#FFEB3B"))
+    libro.guardar("ventas.xlsx")
+
+  y para leer cualquier hoja tal como está:
+
+    fijo l = excel_abrir("ventas.xlsx")
+    decir l.nombres
+    decir l.matriz("Ventas")[1]                           # [Pan, 1990, 2026-03-01]
+
+  Un texto que empieza con "=" queda como texto: si lo escribió otra persona, Excel no debe
+  ejecutarlo. Las fórmulas se piden con excel_formula(). Las fechas se leen como "2026-03-01" o
+  "2026-03-01 10:30:00", y de una fórmula se lee su último resultado.
+
+  Formatos con nombre: entero, decimal, dinero, dinero_decimal, euros, porcentaje, fecha,
+  fecha_hora, hora y texto. También sirve cualquiera de Excel, como "0.000" o "dd-mm-yy".
 ###
 
-usar "std/interop"
 usar "std/csv"
+usar "std/zip"
 
-# Un texto que empieza con "=" queda como texto: si lo escribió otra persona, Excel no debe
-# ejecutarlo. Con formulas: verdadero esos textos son fórmulas. Da "OK", o "CSV_FALLBACK:" y el
-# nombre del CSV si no se pudo hacer el .xlsx.
+fijo _FORMATOS = {
+    general: "General", entero: "#,##0", decimal: "#,##0.00", dinero: "\"$\"#,##0", dinero_decimal: "\"$\"#,##0.00",
+    euros: "#,##0.00\\ \"€\"", porcentaje: "0.0%", fecha: "dd/mm/yyyy", fecha_hora: "dd/mm/yyyy hh:mm", hora: "hh:mm:ss", texto: "@"
+}
+# Los límites de Excel.
+fijo _MAX_FILAS = 1_048_576
+fijo _MAX_COLUMNAS = 16_384
+fijo _MAX_LETRAS = 32_767
+
+# ---------- Celdas ----------
+
+# Un valor con su aspecto. Créalo con excel_celda().
+estructura ExcelCelda {
+    valor: any
+    formato: text = ""
+    negrita: bool = falso
+    cursiva: bool = falso
+    # Colores como "#1565C0".
+    color: text = ""
+    fondo: text = ""
+    # "izquierda", "centro" o "derecha"
+    alinear: text = ""
+    # Que el texto largo siga abajo dentro de la celda.
+    ajustar: bool = falso
+    borde: bool = falso
+    es_formula: bool = falso
+}
+
+accion excel_celda(valor: any, formato: text = "", negrita: bool = falso, cursiva: bool = falso, color: text = "", fondo: text = "", alinear: text = "", ajustar: bool = falso, borde: bool = falso) -> ExcelCelda =>
+    ExcelCelda {
+        valor: valor, formato: formato, negrita: negrita, cursiva: cursiva, color: color, fondo: fondo,
+        alinear: alinear, ajustar: ajustar, borde: borde
+    }
+
+# Una fórmula, en inglés y con comas como las guarda Excel: excel_formula("SUM(A1:A9)"). No la
+# armes con datos de otras personas.
+accion excel_formula(formula: text, formato: text = "") -> ExcelCelda =>
+    ExcelCelda { valor: _quitar_igual(formula), formato: formato, es_formula: verdadero }
+
+accion _quitar_igual(formula: text) -> text => si starts_with(formula, "=") { cortar(formula, 1) } sino { formula }
+
+# Una fecha de verdad, que Excel puede ordenar y restar. Recibe "2026-03-01", con hora si quieres.
+accion excel_fecha(fecha: text, formato: text = "") -> ExcelCelda {
+    fijo corta = trim(fecha)
+    fijo con_hora = len(corta) > 10
+    fijo ms = time.parse(si con_hora { corta } sino { corta + "T00:00:00Z" })
+    # Excel cuenta días. La hora escrita es la que se ve, sin zonas horarias.
+    fijo visible = si con_hora { time.make(time.parts(ms), verdadero) } sino { ms }
+    si visible < -2203891200000 => fallar("Excel no conoce fechas anteriores a marzo de 1900: guarda '{fecha}' como texto")
+    fijo dias = 25569 + visible / 86400000
+    fijo resto = visible - visible / 86400000 * 86400000
+    dar ExcelCelda {
+        valor: si resto == 0 { dias } sino { float(dias) + float(resto) / 86400000.0 },
+        formato: si formato != "" { formato } sino si con_hora { "fecha_hora" } sino { "fecha" }
+    }
+}
+
+# 0 es "A", 25 es "Z" y 26 es "AA".
+accion excel_columna(numero: int) -> text {
+    si numero < 0 => fallar("No hay una columna {numero}")
+    dar (si numero >= 26 { excel_columna(numero / 26 - 1) } sino { "" }) + caracter(65 + numero % 26)
+}
+
+# La fila y la columna de "B5", desde cero: [4, 1].
+accion excel_posicion(lugar: text) -> [int] {
+    fijo m = regex.matches("^\\$?([A-Za-z]\{1,3\})\\$?([0-9]\{1,7\})$", trim(lugar))
+    si len(m) == 0 => fallar("'{lugar}' no es una celda: escribe algo como \"B5\"")
+    fijo [letras, fila] = m[0].grupos
+    dar [int(fila) - 1, _numero_columna(letras)]
+}
+
+accion _numero_columna(letras: text) -> int => reducir(split(upper(letras), ""), 0, \n, c => n * 26 + codigo(c) - 64) - 1
+
+# Una columna escrita como "B" o como número desde cero.
+accion _columna(cual: any) -> int => si type_of(cual) == "text" { _numero_columna(cual) } sino { cual }
+
+# ---------- Escribir ----------
+
+estructura ExcelHoja {
+    nombre: text
+    libro: any
+    celdas: [any] = []
+    anchos: map = {}
+    formatos: map = {}
+    unidas: [text] = []
+    # Cuántas filas quedan a la vista al bajar.
+    fijas: int = 0
+    con_filtro: bool = falso
+
+    # Agrega una fila al final. Cada valor es un número, texto, bool, nulo o ExcelCelda.
+    accion fila(self, valores: any) -> ExcelHoja {
+        si len(self.celdas) >= _MAX_FILAS => fallar("Una hoja de Excel admite {_MAX_FILAS} filas: usa otra hoja")
+        si len(valores) > _MAX_COLUMNAS => fallar("Una hoja de Excel admite {_MAX_COLUMNAS} columnas")
+        push(self.celdas, valores)
+        dar self
+    }
+
+    # La fila de títulos: en negrita y siempre a la vista, y con filtros si los pides.
+    accion cabeceras(self, titulos: any, filtro: bool = falso) -> ExcelHoja {
+        self.fila(map(titulos, \t => excel_celda(t, negrita: verdadero, fondo: "#E8EDF5")))
+        self.fijas = len(self.celdas)
+        self.con_filtro = filtro
+        dar self
+    }
+
+    # Escribe en una celda cualquiera, como "B5".
+    accion poner(self, lugar: text, valor: any) -> ExcelHoja {
+        fijo [f, c] = excel_posicion(lugar)
+        si f < 0 || f >= _MAX_FILAS || c >= _MAX_COLUMNAS => fallar("La celda '{lugar}' no existe en Excel")
+        bucle mientras len(self.celdas) <= f { push(self.celdas, []) }
+        bucle mientras len(self.celdas[f]) <= c { push(self.celdas[f], nulo) }
+        self.celdas[f][c] = valor
+        dar self
+    }
+
+    # El formato de una columna, para las celdas que no traen el suyo.
+    accion formato(self, columna: any, formato: text) -> ExcelHoja {
+        self.formatos[text(_columna(columna))] = formato
+        dar self
+    }
+
+    # El ancho de una columna en letras. Las demás se ajustan a lo que contienen.
+    accion ancho(self, columna: any, letras: any) -> ExcelHoja {
+        self.anchos[text(_columna(columna))] = float(letras)
+        dar self
+    }
+
+    # Une celdas en una sola: unir("A1:D1").
+    accion unir(self, rango: text) -> ExcelHoja {
+        si len(map(split(rango, ":"), \x => excel_posicion(x))) != 2 => fallar("Escribe el rango como \"A1:D1\"")
+        push(self.unidas, upper(rango))
+        dar self
+    }
+}
+
+estructura ExcelLibro {
+    hojas: [ExcelHoja] = []
+    # Cada aspecto distinto se guarda una sola vez, y lo mismo cada texto.
+    _estilos: map = {}
+    _textos: map = {}
+    _usados: int = 0
+
+    accion hoja(self, nombre: text) -> ExcelHoja {
+        si trim(nombre) == "" || len(nombre) > 31 || regex.is_match("[\\[\\]:*?/\\\\]|^'|'$", nombre) {
+            fallar("'{nombre}' no sirve como nombre de hoja: hasta 31 letras y sin [ ] : * ? / \\, ni un apóstrofo en las puntas")
+        }
+        si len(filter(self.hojas, \h => lower(h.nombre) == lower(nombre))) > 0 => fallar("Ya hay una hoja llamada '{nombre}'")
+        fijo nueva = ExcelHoja { nombre: nombre, libro: self }
+        push(self.hojas, nueva)
+        dar nueva
+    }
+
+    accion guardar(self, ruta: text) => bytes.escribir(ruta, self.a_bytes())
+
+    accion a_bytes(self) -> bytes {
+        si len(self.hojas) == 0 => fallar("El libro no tiene hojas: agrega una con libro.hoja(\"Datos\")")
+        self._estilos = { "": 0 }
+        self._textos = {}
+        self._usados = 0
+        fijo z = zip_nuevo()
+        fijo numeros = 1..=len(self.hojas)
+        fijo hojas = map(self.hojas, \h => _hoja_xml(self, h))
+        z.agregar("[Content_Types].xml", _XML + "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"{_TIPO}.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"{_TIPO}.styles+xml\"/><Override PartName=\"/xl/sharedStrings.xml\" ContentType=\"{_TIPO}.sharedStrings+xml\"/>" + join(map(numeros, \n => "<Override PartName=\"/xl/worksheets/sheet{n}.xml\" ContentType=\"{_TIPO}.worksheet+xml\"/>"), "") + "</Types>")
+        z.agregar("_rels/.rels", _XML + "<Relationships xmlns=\"{_RELS}\"><Relationship Id=\"rId1\" Type=\"{_DOC}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")
+        z.agregar("xl/workbook.xml", _XML + "<workbook xmlns=\"{_MAIN}\" xmlns:r=\"{_DOC}\"><sheets>" + join(map(numeros, \n => "<sheet name=\"{_xml(self.hojas[n - 1].nombre)}\" sheetId=\"{n}\" r:id=\"rId{n}\"/>"), "") + "</sheets>" + self._nombres_filtros() + "<calcPr calcId=\"0\" fullCalcOnLoad=\"1\"/></workbook>")
+        fijo despues = len(self.hojas) + 1
+        z.agregar("xl/_rels/workbook.xml.rels", _XML + "<Relationships xmlns=\"{_RELS}\">" + join(map(numeros, \n => "<Relationship Id=\"rId{n}\" Type=\"{_DOC}/worksheet\" Target=\"worksheets/sheet{n}.xml\"/>"), "") + "<Relationship Id=\"rId{despues}\" Type=\"{_DOC}/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId{despues + 1}\" Type=\"{_DOC}/sharedStrings\" Target=\"sharedStrings.xml\"/></Relationships>")
+        z.agregar("xl/styles.xml", _estilos_xml(self))
+        z.agregar("xl/sharedStrings.xml", _textos_xml(self))
+        bucle i, x en hojas { z.agregar("xl/worksheets/sheet{i + 1}.xml", x) }
+        dar z.a_bytes()
+    }
+
+    # Excel guarda los filtros también como un nombre oculto del libro.
+    accion _nombres_filtros(self) -> text {
+        fijo partes = []
+        bucle i, h en self.hojas {
+            si h.con_filtro => push(partes, "<definedName name=\"_xlnm._FilterDatabase\" localSheetId=\"{i}\" hidden=\"1\">'{replace(_xml(h.nombre), "&#39;", "&#39;&#39;")}'!{_rango_filtro(h, "$")}</definedName>")
+        }
+        dar si len(partes) == 0 { "" } sino { "<definedNames>{join(partes, "")}</definedNames>" }
+    }
+
+    accion _estilo(self, clave: text) -> int {
+        fijo ya = self._estilos[clave] ?? -1
+        si ya >= 0 => dar ya
+        fijo nuevo = len(self._estilos)
+        si nuevo > 60000 => fallar("El libro usa demasiados aspectos distintos")
+        self._estilos[clave] = nuevo
+        dar nuevo
+    }
+
+    accion _texto(self, t: text) -> int {
+        self._usados += 1
+        si contains(self._textos, t) => dar self._textos[t]
+        si len(t) > _MAX_LETRAS => fallar("Una celda de Excel admite {_MAX_LETRAS} letras y un texto tiene {len(t)}")
+        fijo nuevo = len(self._textos)
+        self._textos[t] = nuevo
+        dar nuevo
+    }
+}
+
+accion excel_libro() -> ExcelLibro => ExcelLibro {}
+
+fijo _XML = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+fijo _TIPO = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+fijo _RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
+fijo _DOC = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+fijo _MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+# Las letras de control que un XML no puede llevar.
+fijo _PROHIBIDAS = "[" + caracter(0) + "-" + caracter(8) + caracter(11) + caracter(12) + caracter(14) + "-" + caracter(31) + caracter(0xFFFE) + caracter(0xFFFF) + "]"
+
+# Un texto listo para ir dentro del XML. Excel escribe las letras de control como _x0007_.
+accion _xml(t: text) -> text {
+    si regex.is_match(_PROHIBIDAS, t) {
+        dar web.escape(join(map(split(t, ""), \c => si regex.is_match(_PROHIBIDAS, c) { "_x{upper("{codigo(c):04x}")}_" } sino { c }), ""))
+    }
+    dar web.escape(t)
+}
+
+# Un texto que ya decía _x0007_ debe seguir diciéndolo.
+accion _sin_codigos(t: text) -> text {
+    si !contains(t, "_x") => dar t
+    dar join(map(split(t, "_x"), \p => si regex.is_match("^[0-9a-fA-F]\{4\}_", p) { "005F_x" + p } sino { p }), "_x")
+}
+
+accion _hoja_xml(libro: ExcelLibro, h: ExcelHoja) -> text {
+    fijo partes = [_XML + "<worksheet xmlns=\"{_MAIN}\"><sheetViews><sheetView workbookViewId=\"0\">"]
+    si h.fijas > 0 => push(partes, "<pane ySplit=\"{h.fijas}\" topLeftCell=\"A{h.fijas + 1}\" activePane=\"bottomLeft\" state=\"frozen\"/><selection pane=\"bottomLeft\"/>")
+    push(partes, "</sheetView></sheetViews>")
+    fijo columnas = reducir(h.celdas, 0, \mayor, f => si len(f) > mayor { len(f) } sino { mayor })
+    push(partes, _columnas_xml(h, columnas))
+    push(partes, "<sheetData>")
+    fijo letras = map(0..columnas, \c => excel_columna(c))
+    # El aspecto de las celdas que solo tienen el formato de su columna.
+    fijo de_columna = map(0..columnas, \c => {
+        numero: _estilo_simple(libro, h.formatos[text(c)] ?? "", falso),
+        igual: _estilo_simple(libro, h.formatos[text(c)] ?? "", verdadero),
+        formato: h.formatos[text(c)] ?? ""
+    })
+    bucle f, valores en h.celdas {
+        push(partes, "<row r=\"{f + 1}\">")
+        bucle c, v en valores {
+            si v != nulo => push(partes, _celda_xml(libro, "{letras[c]}{f + 1}", v, de_columna[c]))
+        }
+        push(partes, "</row>")
+    }
+    push(partes, "</sheetData>")
+    si h.con_filtro => push(partes, "<autoFilter ref=\"{_rango_filtro(h, "")}\"/>")
+    si len(h.unidas) > 0 => push(partes, "<mergeCells count=\"{len(h.unidas)}\">" + join(map(h.unidas, \u => "<mergeCell ref=\"{u}\"/>"), "") + "</mergeCells>")
+    push(partes, "</worksheet>")
+    dar join(partes, "")
+}
+
+accion _rango_filtro(h: ExcelHoja, signo: text) -> text {
+    fijo ancho = math.max(1, len(h.celdas[h.fijas - 1]))
+    dar "{signo}A{signo}{h.fijas}:{signo}{excel_columna(ancho - 1)}{signo}{len(h.celdas)}"
+}
+
+accion _celda_xml(libro: ExcelLibro, lugar: text, v: any, columna: map) -> text {
+    dato valor = v
+    dato estilo: int = columna.numero
+    dato es_formula = falso
+    si type_of(v) == "ExcelCelda" {
+        valor = v.valor
+        es_formula = v.es_formula
+        estilo = libro._estilo(_clave(si v.formato == "" { columna.formato } sino { v.formato }, v))
+        si type_of(valor) == "text" && !es_formula && starts_with(valor, "=") {
+            estilo = libro._estilo(_clave(si v.formato == "" { columna.formato } sino { v.formato }, v) + "|igual")
+        }
+    } sino si type_of(v) == "text" && starts_with(v, "=") {
+        estilo = columna.igual
+    }
+    fijo inicio = si estilo == 0 { "<c r=\"{lugar}\"" } sino { "<c r=\"{lugar}\" s=\"{estilo}\"" }
+    si es_formula => dar "{inicio}><f>{_xml(valor)}</f></c>"
+    dar segun type_of(valor) {
+        # Excel redondea los enteros de más de 15 cifras: como texto no se pierde ninguna.
+        "int" => si valor < 1000000000000000 && valor > -1000000000000000 { "{inicio}><v>{valor}</v></c>" } sino { "{inicio} t=\"s\"><v>{libro._texto(text(valor))}</v></c>" }
+        "float" => si valor - valor == 0.0 { "{inicio}><v>{valor}</v></c>" } sino { "{inicio} t=\"e\"><v>#NUM!</v></c>" }
+        "text" => si valor == "" { "{inicio}/>" } sino { "{inicio} t=\"s\"><v>{libro._texto(valor)}</v></c>" }
+        "bool" => "{inicio} t=\"b\"><v>{int(valor)}</v></c>"
+        "void" => "{inicio}/>"
+        # Los decimales exactos de std/decimal son números.
+        "Decimal" => "{inicio}><v>{valor}</v></c>"
+        _ => "{inicio} t=\"s\"><v>{libro._texto(text(valor))}</v></c>"
+    }
+}
+
+# Los anchos pedidos, y para las demás columnas el de lo más largo de las primeras filas.
+accion _columnas_xml(h: ExcelHoja, columnas: int) -> text {
+    si columnas == 0 => dar ""
+    fijo largos = map(0..columnas, \_c => 0)
+    bucle fila en cortar(h.celdas, 0, 500) {
+        bucle c, v en fila {
+            fijo valor = si type_of(v) == "ExcelCelda" { si v.es_formula { "123456789" } sino si contains(v.formato, "fecha") { "00/00/0000" + (si contains(v.formato, "hora") { " 00:00" } sino { "" }) } sino { v.valor } } sino { v }
+            fijo primera = si type_of(valor) == "text" { split(valor, "\n")[0] } sino si valor == nulo { "" } sino { "{text(valor)}  " }
+            si len(primera) > largos[c] { largos[c] = len(primera) }
+        }
+    }
+    fijo cols = map(0..columnas, \c => "<col min=\"{c + 1}\" max=\"{c + 1}\" width=\"{h.anchos[text(c)] ?? math.min(60, math.max(9, largos[c] + 2))}\" customWidth=\"1\"/>")
+    dar "<cols>{join(cols, "")}</cols>"
+}
+
+# Un aspecto se escribe como un texto: formato|negrita|cursiva|color|fondo|alinear|ajustar|borde
+accion _clave(formato: text, c: ExcelCelda) -> text {
+    fijo clave = "{_FORMATOS[formato] ?? formato}\n{c.negrita}\n{c.cursiva}\n{_color(c.color)}\n{_color(c.fondo)}\n{c.alinear}\n{c.ajustar}\n{c.borde}"
+    dar si clave == "\nfalse\nfalse\n\n\n\nfalse\nfalse" { "" } sino { clave }
+}
+
+accion _estilo_simple(libro: ExcelLibro, formato: text, igual: bool) -> int =>
+    libro._estilo(_clave(formato, ExcelCelda { valor: nulo }) + (si igual { "|igual" } sino { "" }))
+
+accion _color(c: text) -> text {
+    si c == "" => dar ""
+    fijo m = regex.matches("^#?([0-9a-fA-F]\{6\})$", c)
+    dar si len(m) == 0 { fallar("Un color de Excel se escribe como \"#1565C0\", no '{c}'") } sino { "FF" + upper(m[0].grupos[0]) }
+}
+
+accion _estilos_xml(libro: ExcelLibro) -> text {
+    fijo [formatos, fuentes, fondos] = [{}, { "<font><sz val=\"11\"/><name val=\"Calibri\"/><family val=\"2\"/></font>": 0 }, { "<fill><patternFill patternType=\"none\"/></fill>": 0, "<fill><patternFill patternType=\"gray125\"/></fill>": 1 }]
+    accion numero(donde: map, que: text) -> int {
+        si !contains(donde, que) { donde[que] = len(donde) }
+        dar donde[que]
+    }
+    fijo xfs = []
+    bucle clave en claves(libro._estilos) {
+        fijo igual = ends_with(clave, "|igual")
+        fijo limpia = si igual { cortar(clave, 0, -6) } sino { clave }
+        fijo p = split(si limpia == "" { "\nfalse\nfalse\n\n\n\nfalse\nfalse" } sino { limpia }, "\n")
+        fijo formato = si p[0] == "" || p[0] == "General" { 0 } sino { 164 + numero(formatos, p[0]) }
+        fijo fuente = "<font>" + (si p[1] == "true" { "<b/>" } sino { "" }) + (si p[2] == "true" { "<i/>" } sino { "" }) + "<sz val=\"11\"/>" + (si p[3] == "" { "" } sino { "<color rgb=\"{p[3]}\"/>" }) + "<name val=\"Calibri\"/><family val=\"2\"/></font>"
+        fijo fondo = si p[4] == "" { "<fill><patternFill patternType=\"none\"/></fill>" } sino { "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{p[4]}\"/><bgColor indexed=\"64\"/></patternFill></fill>" }
+        fijo lado = { izquierda: "left", centro: "center", derecha: "right" }[p[5]] ?? ""
+        fijo alineado = si lado == "" && p[6] == "false" { "" } sino {
+            "<alignment" + (si lado == "" { "" } sino { " horizontal=\"{lado}\"" }) + (si p[6] == "true" { " vertical=\"top\" wrapText=\"1\"" } sino { "" }) + "/>"
+        }
+        fijo marcas = (si formato != 0 { " applyNumberFormat=\"1\"" } sino { "" }) + (si alineado != "" { " applyAlignment=\"1\"" } sino { "" }) + (si igual { " quotePrefix=\"1\"" } sino { "" })
+        push(xfs, "<xf numFmtId=\"{formato}\" fontId=\"{numero(fuentes, fuente)}\" fillId=\"{numero(fondos, fondo)}\" borderId=\"{si p[7] == "true" { 1 } sino { 0 }}\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\"{marcas}>{alineado}</xf>")
+    }
+    fijo linea = "style=\"thin\"><color rgb=\"FF9E9E9E\"/>"
+    dar _XML + "<styleSheet xmlns=\"{_MAIN}\">"
+        + (si len(formatos) == 0 { "" } sino { "<numFmts count=\"{len(formatos)}\">" + join(map(claves(formatos), \f => "<numFmt numFmtId=\"{164 + formatos[f]}\" formatCode=\"{_xml(f)}\"/>"), "") + "</numFmts>" })
+        + "<fonts count=\"{len(fuentes)}\">{join(claves(fuentes), "")}</fonts><fills count=\"{len(fondos)}\">{join(claves(fondos), "")}</fills>"
+        + "<borders count=\"2\"><border><left/><right/><top/><bottom/><diagonal/></border><border><left {linea}</left><right {linea}</right><top {linea}</top><bottom {linea}</bottom><diagonal/></border></borders>"
+        + "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
+        + "<cellXfs count=\"{len(xfs)}\">{join(xfs, "")}</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>"
+}
+
+accion _textos_xml(libro: ExcelLibro) -> text =>
+    _XML + "<sst xmlns=\"{_MAIN}\" count=\"{libro._usados}\" uniqueCount=\"{len(libro._textos)}\">"
+    + join(map(claves(libro._textos), \t => "<si><t xml:space=\"preserve\">{_xml(_sin_codigos(t))}</t></si>"), "") + "</sst>"
+
+# Guarda filas con una columna por cabecera. Cada fila es un mapa, del que se toman esas
+# claves, o una lista en el mismo orden. Con formulas: verdadero, los textos que empiezan con
+# "=" son fórmulas: úsalo solo si los datos son tuyos.
 accion excel_exportar(cabeceras: any, filas: any, salida_xlsx: text, formulas: bool = falso) -> text {
-    fijo c_j = py_valor(cabeceras)
-    fijo f_j = py_valor(filas)
-    fijo s_j = py_valor(salida_xlsx)
-    fijo como_texto = si formulas { "" } sino { "\nfor c in [c for f in ws.iter_rows() for c in f if c.data_type == 'f']: c.data_type = 's'; c.quotePrefix = True" }
-    fijo script = "import json, openpyxl; wb = openpyxl.Workbook(); ws = wb.active; cols = " + c_j + "; ws.append(cols); [ws.append([r.get(k, '') for k in cols]) for r in " + f_j + "]" + como_texto + "\nwb.save(" + s_j + "); print('OK')"
-    fijo res = py_aislado(script)
-    si res == "OK" => dar "OK"
-    # Respaldo automático en CSV compatible con Excel si openpyxl no está instalado
-    fijo csv_path = replace(salida_xlsx, ".xlsx", ".csv")
-    fs.write(csv_path, csv_stringify(cabeceras, filas, ",", !formulas))
-    dar "CSV_FALLBACK:" + csv_path
+    fijo libro = excel_libro()
+    fijo h = libro.hoja("Datos")
+    h.cabeceras(cabeceras)
+    bucle f en filas {
+        h.fila(map(csv_valores(cabeceras, f), \v {
+            dar si formulas && type_of(v) == "text" && starts_with(v, "=") { excel_formula(v) } sino { v }
+        }))
+    }
+    libro.guardar(salida_xlsx)
+    dar "OK"
+}
+
+# ---------- Leer ----------
+
+# Lo que puede tener una hoja, contando las celdas vacías que hay que rellenar.
+fijo _MAX_CELDAS = 20_000_000
+# Lo que puede ocupar cada parte del libro al descomprimirse.
+fijo _MAX_PARTE = 1_000_000_000
+
+estructura ExcelLeido {
+    nombres: [text]
+    _zip: ZipAbierto
+    _rutas: [text]
+    _textos: [text]
+    # Por cada aspecto, si muestra "fecha", "hora", "ambas" o nada.
+    _fechas: [text]
+    # Los libros de los Mac antiguos cuentan los días desde 1904.
+    _desde_1904: bool
+
+    # Todas las filas de una hoja, por nombre o por número desde 0, como listas del mismo largo.
+    # Una celda vacía es nulo.
+    accion matriz(self, hoja: any = 0) -> [[any]] {
+        fijo cual = si type_of(hoja) == "int" { hoja } sino { posicion(self.nombres, hoja) }
+        si cual < 0 || cual >= len(self.nombres) => fallar("El libro no tiene la hoja '{hoja}'. Tiene: {join(self.nombres, ", ")}")
+        si self._rutas[cual] == "" => fallar("'{hoja}' no es una hoja con celdas")
+        dar _leer_hoja(self, _parte(self._zip, self._rutas[cual]))
+    }
+
+    # Las filas como mapas: las claves son los textos de la primera fila.
+    accion filas(self, hoja: any = 0) -> [map] {
+        fijo m = self.matriz(hoja)
+        si len(m) == 0 => dar []
+        fijo titulos = _titulos(m[0])
+        dar map(filter(cortar(m, 1), \f => len(filter(f, \v => v != nulo)) > 0), \f {
+            fijo mapa = {}
+            bucle i, t en titulos { si t != "" { mapa[t] = f[i] } }
+            dar mapa
+        })
+    }
+}
+
+# Una columna sin título se salta, salvo que tenga uno repetido: "precio" y "precio_2".
+accion _titulos(primera: [any]) -> [text] {
+    fijo vistos = {}
+    dar map(primera, \v {
+        fijo t = si v == nulo { "" } sino { trim(text(v)) }
+        si t == "" => dar ""
+        vistos[t] = (vistos[t] ?? 0) + 1
+        dar si vistos[t] == 1 { t } sino { "{t}_{vistos[t]}" }
+    })
+}
+
+# Abre un libro desde una ruta o desde bytes, para leer sus hojas.
+accion excel_abrir(origen: any) -> ExcelLeido {
+    fijo z = zip_abrir(origen)
+    si !z.tiene("[Content_Types].xml") => fallar("No es un libro .xlsx. Si es un .xls antiguo, ábrelo y guárdalo como .xlsx")
+    fijo principal = filter(_relaciones(z, ""), \r => ends_with(r.tipo, "/officeDocument"))
+    si len(principal) == 0 => fallar("El .xlsx no dice cuál es su libro")
+    fijo ruta = principal[0].destino
+    fijo relaciones = _relaciones(z, ruta)
+    fijo [nombres, rutas] = [[], []]
+    dato desde_1904 = falso
+    _recorrer(_parte(z, ruta), \etiqueta, datos, _texto {
+        si etiqueta == "workbookPr" { desde_1904 = contains(["1", "true"], datos["date1904"] ?? "") }
+        si etiqueta == "sheet" {
+            push(nombres, datos["name"] ?? "")
+            fijo id = filter(claves(datos), \k => k == "id" || ends_with(k, ":id"))
+            fijo suya = filter(relaciones, \r => len(id) > 0 && r.id == datos[id[0]] && ends_with(r.tipo, "/worksheet"))
+            push(rutas, si len(suya) > 0 { suya[0].destino } sino { "" })
+        }
+    })
+    accion otra(tipo: text) -> text {
+        fijo r = filter(relaciones, \r => ends_with(r.tipo, "/" + tipo))
+        dar si len(r) > 0 && z.tiene(r[0].destino) { _parte(z, r[0].destino) } sino { "" }
+    }
+    dar ExcelLeido {
+        nombres: nombres, _zip: z, _rutas: rutas, _textos: _leer_textos(otra("sharedStrings")),
+        _fechas: _leer_aspectos(otra("styles")), _desde_1904: desde_1904
+    }
+}
+
+# Las filas de una hoja como mapas. Sin decir cuál, la primera.
+accion excel_leer(origen: any, hoja: any = 0) -> [map] => excel_abrir(origen).filas(hoja)
+
+accion _parte(z: ZipAbierto, nombre: text) -> text {
+    fijo b = z.leer(nombre, _MAX_PARTE)
+    dar bytes.a_texto(b, bytes.codificacion(cortar(b, 0, 100)))
+}
+
+# Lo que apunta a otras partes del libro: { id, tipo, destino }.
+accion _relaciones(z: ZipAbierto, de: text) -> [map] {
+    fijo carpeta = path.parent(de)
+    fijo nombre = path.join(path.join(carpeta, "_rels"), path.name(de) + ".rels")
+    fijo hechas = []
+    si !z.tiene(nombre) => dar hechas
+    _recorrer(_parte(z, nombre), \etiqueta, datos, _texto {
+        si etiqueta == "Relationship" && (datos["TargetMode"] ?? "") != "External" {
+            fijo destino = datos["Target"] ?? ""
+            fijo entero = si starts_with(destino, "/") { cortar(destino, 1) } sino { _simplificar(path.join(carpeta, destino)) }
+            push(hechas, { id: datos["Id"] ?? "", tipo: datos["Type"] ?? "", destino: entero })
+        }
+    })
+    dar hechas
+}
+
+# "xl/worksheets/../a.xml" es "xl/a.xml".
+accion _simplificar(ruta: text) -> text {
+    fijo partes = []
+    bucle p en split(ruta, "/") {
+        si p == ".." { si len(partes) > 0 => pop(partes) } sino si p != "." && p != "" { push(partes, p) }
+    }
+    dar join(partes, "/")
+}
+
+accion _sin_prefijo(nombre: text) -> text => si contains(nombre, ":") { cortar(nombre, posicion(nombre, ":") + 1) } sino { nombre }
+
+# Llama a 'ver' con cada etiqueta que se abre y, con el nombre "/etiqueta", con cada una que se
+# cierra y el último texto que contenía.
+accion _recorrer(xml_texto: text, ver: any) {
+    dato desde = 0
+    dato ultimo = ""
+    bucle mientras desde >= 0 {
+        fijo [trozos, sigue] = xml.trocear(xml_texto, desde, 20000)
+        bucle t en trozos {
+            si type_of(t) == "text" {
+                ultimo = t
+            } sino si len(t) == 2 {
+                ultimo = ""
+                ver(_sin_prefijo(t[0]), t[1], "")
+            } sino {
+                ver("/" + _sin_prefijo(t[0]), {}, ultimo)
+                ultimo = ""
+            }
+        }
+        desde = sigue
+    }
+}
+
+accion _con_codigos(t: text) -> text {
+    si !contains(t, "_x") => dar t
+    fijo partes = []
+    dato desde = 0
+    bucle m en regex.matches("_x([0-9a-fA-F]\{4\})_", t) {
+        push(partes, cortar(t, desde, m.inicio))
+        push(partes, caracter(bytes.entero(bytes.de_hex(m.grupos[0]), 0, 2, verdadero)) ?? m.texto)
+        desde = m.fin
+    }
+    push(partes, cortar(t, desde))
+    dar join(partes, "")
+}
+
+accion _leer_textos(origen: text) -> [text] {
+    fijo hechos = []
+    # Un texto con varios colores viene en partes; la pronunciación japonesa (rPh) no es parte de él.
+    dato partes = []
+    dato fuera = falso
+    _recorrer(origen, \etiqueta, _datos, texto {
+        segun etiqueta {
+            "/t" => { si !fuera => push(partes, texto) }
+            "si" => partes = []
+            "rPh" => fuera = verdadero
+            "/rPh" => fuera = falso
+            "/si" => push(hechos, _con_codigos(join(partes, "")))
+            _ => {}
+        }
+    })
+    dar hechos
+}
+
+accion _leer_aspectos(origen: text) -> [text] {
+    fijo propios = {}
+    fijo hechos = []
+    dato en_celdas = falso
+    _recorrer(origen, \etiqueta, datos, _texto {
+        segun etiqueta {
+            "numFmt" => propios[datos["numFmtId"] ?? ""] = datos["formatCode"] ?? ""
+            "cellXfs" => en_celdas = verdadero
+            "/cellXfs" => en_celdas = falso
+            "xf" => { si en_celdas => push(hechos, _clase_formato(datos["numFmtId"] ?? "0", propios)) }
+            _ => {}
+        }
+    })
+    dar hechos
+}
+
+accion _clase_formato(numero: text, propios: map) -> text {
+    si !contains(propios, numero) {
+        fijo n = int(numero) ?? 0
+        dar si (n >= 14 && n <= 17) || (n >= 27 && n <= 31) || (n >= 50 && n <= 58) { "fecha" } sino si (n >= 18 && n <= 21) || n == 45 || n == 47 { "hora" } sino si n == 22 { "ambas" } sino { "" }
+    }
+    # Lo que va entre comillas, entre corchetes o tras una barra es adorno, salvo [h].
+    fijo f = regex.replace("\"[^\"]*\"|\\\\.|_.|\\[[^hHmMsS\\]][^\\]]*\\]", "", lower(propios[numero]))
+    fijo [fecha, hora] = [regex.is_match("[yd]", f) || regex.is_match("^m+$", f), regex.is_match("[hs]", f)]
+    dar si contains(f, "general") { "" } sino si fecha && hora { "ambas" } sino si fecha { "fecha" } sino si hora { "hora" } sino { "" }
+}
+
+accion _leer_hoja(libro: ExcelLeido, origen: text) -> [[any]] {
+    fijo filas: [[any]] = []
+    dato fila: [any] = []
+    dato [numero, columna, tipo, aspecto, valor] = [-1, -1, "", 0, ""]
+    dato [ancho, celdas] = [0, 0]
+    dato partes = []
+    dato desde = 0
+    dato con_prefijo = falso
+    fijo fechas = libro._fechas
+    fijo hay_fechas = len(filter(fechas, \f => f != "")) > 0
+    # Las letras de las columnas ya vistas.
+    fijo columnas = {}
+    # Es el bucle más usado: por eso no llama a otras acciones si no hace falta.
+    bucle mientras desde >= 0 {
+        fijo [trozos, sigue] = xml.trocear(origen, desde, 20000)
+        desde = sigue
+        bucle t en trozos {
+            si type_of(t) == "text" {
+                valor = t
+                seguir
+            }
+            dato etiqueta: text = t[0]
+            si con_prefijo || contains(etiqueta, ":") {
+                con_prefijo = verdadero
+                etiqueta = _sin_prefijo(etiqueta)
+            }
+            si len(t) == 2 {
+                valor = ""
+                si etiqueta == "c" {
+                    fijo datos = t[1]
+                    tipo = datos["t"] ?? "n"
+                    aspecto = si hay_fechas { int(datos["s"] ?? "0") ?? 0 } sino { 0 }
+                    partes = []
+                    fijo lugar: text = datos["r"] ?? ""
+                    si lugar == "" {
+                        columna += 1
+                    } sino {
+                        fijo letras = replace(lugar, text(numero + 1), "")
+                        dato c = columnas[letras] ?? -1
+                        si c < 0 {
+                            c = excel_posicion(lugar)[1]
+                            si c >= _MAX_COLUMNAS => fallar("La celda '{lugar}' no existe en Excel: el libro está dañado")
+                            columnas[letras] = c
+                        }
+                        columna = c
+                    }
+                } sino si etiqueta == "row" {
+                    fijo dice = int(t[1]["r"] ?? text(numero + 2)) ?? 0
+                    si dice < numero + 2 || dice > _MAX_FILAS => fallar("Las filas del libro están desordenadas: está dañado")
+                    bucle mientras numero < dice - 1 {
+                        fila = []
+                        push(filas, fila)
+                        numero += 1
+                    }
+                    columna = -1
+                }
+            } sino si etiqueta == "v" {
+                partes = [valor]
+            } sino si etiqueta == "t" && tipo == "inlineStr" {
+                push(partes, valor)
+            } sino si etiqueta == "c" && len(partes) > 0 && numero >= 0 {
+                celdas += math.max(1, columna - len(fila) + 1)
+                si celdas > _MAX_CELDAS => fallar("La hoja tiene más de {_MAX_CELDAS} celdas")
+                bucle mientras len(fila) < columna { push(fila, nulo) }
+                fijo crudo: text = si len(partes) == 1 { partes[0] } sino { join(partes, "") }
+                fijo leido = si tipo == "n" {
+                    _numero(crudo, si aspecto > 0 && aspecto < len(fechas) { fechas[aspecto] } sino { "" }, libro._desde_1904)
+                } sino si tipo == "s" {
+                    libro._textos[int(crudo)]
+                } sino si tipo == "b" {
+                    crudo == "1"
+                } sino si tipo == "d" {
+                    replace(_quitar_z(crudo), "T", " ")
+                } sino {
+                    _con_codigos(crudo)
+                }
+                si columna < len(fila) { fila[columna] = leido } sino { push(fila, leido) }
+                si len(fila) > ancho { ancho = len(fila) }
+                partes = []
+            } sino si etiqueta == "sheetData" {
+                desde = -1
+                parar
+            }
+        }
+    }
+    # Las filas vacías del final suelen ser solo formato.
+    bucle mientras len(filas) > 0 && len(filas[len(filas) - 1]) == 0 { pop(filas) }
+    si len(filas) * ancho > _MAX_CELDAS => fallar("La hoja tiene más de {_MAX_CELDAS} celdas")
+    bucle f en filas { bucle mientras len(f) < ancho { push(f, nulo) } }
+    dar filas
+}
+
+accion _quitar_z(t: text) -> text => si ends_with(t, "Z") { cortar(t, 0, -1) } sino { t }
+
+accion _numero(crudo: text, clase: text, desde_1904: bool) {
+    si clase != "" {
+        fijo dias = float(crudo) + (si desde_1904 { 1462.0 } sino { 0.0 })
+        # El día 60 de Excel es el 29 de febrero de 1900, que no existió.
+        fijo corregido = si dias < 60.0 && dias >= 1.0 { dias + 1.0 } sino { dias }
+        si corregido >= 0.0 && corregido < 2958466.0 {
+            fijo ms = math.round((corregido - 25569.0) * 86400.0) * 1000
+            dar si clase == "hora" || corregido < 1.0 { time.format(ms, "HH:mm:ss", verdadero) } sino si clase == "fecha" && ms % 86400000 == 0 { time.format(ms, "YYYY-MM-DD", verdadero) } sino { time.format(ms, "YYYY-MM-DD HH:mm:ss", verdadero) }
+        }
+    }
+    si contains(crudo, ".") || contains(crudo, "E") || contains(crudo, "e") {
+        fijo n = float(crudo)
+        # Excel escribe 1E+15 para un entero grande.
+        dar si contains(crudo, "E+") && math.abs(n) < 9007199254740992.0 && n == math.floor(n) { int(n) } sino { n }
+    }
+    dar int(crudo) ?? float(crudo)
 }

@@ -1,5 +1,5 @@
 ###
-  std/config.urx — Lee archivos de configuración: TOML, INI, .env y JSON
+  std/config.urx — Lee archivos de configuración: TOML, INI, .env, YAML y JSON
 
     usar "std/config"
     fijo config = config_abrir("app.toml", { puerto: 8080, base: { ruta: "datos.sqlite" } })
@@ -10,9 +10,10 @@
   qué línea.
 ###
 
+usar "std/yaml"
 usar "std/text"
 
-# El formato lo decide la extensión: .toml, .ini, .cfg, .env o .json.
+# El formato lo decide la extensión: .toml, .ini, .cfg, .env, .yaml o .json.
 accion config_abrir(ruta: text, defecto: map = {}) -> map {
     si !fs.exists(ruta) => dar config_combinar({}, defecto)
     fijo contenido = fs.read(ruta)
@@ -22,7 +23,8 @@ accion config_abrir(ruta: text, defecto: map = {}) -> map {
         "ini" | "cfg" | "conf" => ini_leer(contenido)
         "env" => env_leer(contenido)
         "json" => json.parse(contenido)
-        _ => fallar("No se reconoce el formato: usa .toml, .ini, .env o .json")
+        "yaml" | "yml" => yaml_leer(contenido)
+        _ => fallar("No se reconoce el formato: usa .toml, .ini, .env, .yaml o .json")
     })
     si !intento.ok => fallar("{ruta}: {intento.error}")
     si type_of(intento.valor) != "map" => fallar("{ruta}: se esperaba un mapa de opciones")
@@ -90,6 +92,53 @@ accion _sin_comillas(valor: text) -> text {
 }
 
 # ---------- TOML ----------
+
+# Un mapa como TOML, para que toml_leer lo lea igual. TOML no tiene nulos: esas claves no se
+# escriben, y dentro de una lista son un error.
+accion toml_escribir(valor: map) -> text {
+    fijo partes = []
+    _escribir_tabla(valor, "", partes, 0)
+    dar trim(join(partes, "")) + "\n"
+}
+
+accion _es_lista_de_tablas(v: any) -> bool => type_of(v) == "list" && len(v) > 0 && len(filter(v, \x => type_of(x) != "map")) == 0
+
+accion _escribir_tabla(m: map, camino: text, partes: [text], nivel: int) {
+    si nivel > 100 => fallar("El valor tiene demasiados niveles, o se contiene a sí mismo")
+    # Lo simple va primero: después de [seccion] todo le pertenece a ella.
+    bucle k, v en m {
+        si v != nulo && type_of(v) != "map" && !_es_lista_de_tablas(v) => push(partes, "{_clave_toml(k)} = {_valor_toml(v, 0)}\n")
+    }
+    bucle k, v en m {
+        fijo suyo = (si camino == "" { "" } sino { camino + "." }) + _clave_toml(k)
+        si type_of(v) == "map" {
+            push(partes, "\n[{suyo}]\n")
+            _escribir_tabla(v, suyo, partes, nivel + 1)
+        } sino si _es_lista_de_tablas(v) {
+            bucle x en v {
+                push(partes, "\n[[{suyo}]]\n")
+                _escribir_tabla(x, suyo, partes, nivel + 1)
+            }
+        }
+    }
+}
+
+accion _clave_toml(k: text) -> text => si regex.is_match("^[A-Za-z0-9_-]+$", k) { k } sino { _texto_toml(k) }
+
+# Las comillas de JSON sirven igual, salvo por una letra invisible.
+accion _texto_toml(t: text) -> text => replace(json.stringify(t), caracter(127), "\\u007f")
+
+accion _valor_toml(v: any, nivel: int) -> text {
+    si nivel > 100 => fallar("El valor tiene demasiados niveles, o se contiene a sí mismo")
+    dar segun type_of(v) {
+        "int" | "bool" => text(v)
+        "float" => si v != v { "nan" } sino si v - v != 0.0 { si v > 0.0 { "inf" } sino { "-inf" } } sino si contains(text(v), ".") { text(v) } sino { "{v}.0" }
+        "list" => "[{join(map(v, \x => _valor_toml(x, nivel + 1)), ", ")}]"
+        "map" => "\{ {join(map(filter(claves(v), \k => v[k] != nulo), \k => "{_clave_toml(k)} = {_valor_toml(v[k], nivel + 1)}"), ", ")} \}"
+        "void" => fallar("TOML no puede guardar una lista con nulos")
+        _ => _texto_toml(text(v))
+    }
+}
 
 # Todo TOML 1.0. Las fechas y horas quedan como texto, listas para time.parse().
 accion toml_leer(contenido: text) -> map {

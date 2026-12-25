@@ -1,0 +1,1020 @@
+###
+  std/pdf_lectura.urx — Leer los archivos PDF por dentro: páginas, texto y datos
+
+  Es la parte de std/pdf que abre archivos. Sirve sola para mirar un documento página por página:
+
+    usar "std/pdf_lectura"
+    fijo d = pdf_abrir("informe.pdf")
+    decir "{d.cantidad()} páginas, título: {d.datos()["Title"] ?? "sin título"}"
+    decir d.texto_pagina(1)
+
+  Lee archivos normales y los que guardan sus partes comprimidas, y repara los que perdieron su
+  índice. El texto sale en el orden en que fue escrito, con un salto por renglón. No lee archivos
+  con contraseña ni protegidos, ni el texto de los que son fotos de hojas (para eso, std/ocr).
+###
+
+# Lo que puede ocupar una parte del archivo al descomprimirse.
+fijo _MAX_PARTE = 200_000_000
+fijo _MAX_PAGINAS = 100_000
+
+# Una referencia a otra parte del archivo: "12 0 R".
+estructura RefPdf { numero: int }
+# Una parte con datos: una página, una imagen, una letra...
+estructura FlujoPdf {
+    ficha: map
+    crudo: bytes
+}
+
+# ---------- Leer valores ----------
+
+# Qué es cada byte: 0 una letra cualquiera, 1 un espacio y 2 un signo que separa.
+fijo _CLASES = map(0..256, \b => si contains([0, 9, 10, 12, 13, 32], b) { 1 } sino si contains([40, 41, 60, 62, 91, 93, 123, 125, 47, 37], b) { 2 } sino { 0 })
+# Lo que devuelve el lector cuando no queda nada.
+fijo _FIN = "\n"
+
+# Los nombres se leen como "/Nombre", los textos como bytes, las órdenes como texto y los
+# diccionarios como mapas sin las barras.
+estructura _Lector {
+    d: bytes
+    pos: int = 0
+    # En una página no hay referencias, y buscarlas costaría tiempo.
+    con_referencias: bool = verdadero
+
+    accion saltar_espacios(self) {
+        fijo d = self.d
+        fijo fin = len(d)
+        dato p = self.pos
+        bucle mientras p < fin {
+            fijo b = d[p]
+            si _CLASES[b] == 1 {
+                p += 1
+            } sino si b == 37 {
+                # Un comentario llega hasta el final de la línea.
+                bucle mientras p < fin && d[p] != 10 && d[p] != 13 { p += 1 }
+            } sino {
+                parar
+            }
+        }
+        self.pos = p
+    }
+
+    # Hasta donde sigue la misma palabra.
+    accion _palabra(self, desde: int) -> text {
+        fijo d = self.d
+        fijo fin = len(d)
+        dato p = desde
+        bucle mientras p < fin && _CLASES[d[p]] == 0 { p += 1 }
+        self.pos = p
+        dar bytes.a_texto(cortar(d, desde, p), "latin-1")
+    }
+
+    accion valor(self, nivel: int = 0) {
+        si nivel > 100 => fallar("El PDF está dañado: demasiados niveles")
+        self.saltar_espacios()
+        fijo d = self.d
+        si self.pos >= len(d) => dar _FIN
+        fijo inicio = self.pos
+        fijo b = d[inicio]
+        si b == 47 {
+            fijo nombre = self._palabra(inicio + 1)
+            dar "/" + (si contains(nombre, "#") { _sin_numeral(nombre) } sino { nombre })
+        }
+        si b == 40 => dar self._texto()
+        si b == 60 {
+            si inicio + 1 < len(d) && d[inicio + 1] == 60 {
+                self.pos += 2
+                dar self._diccionario(nivel)
+            }
+            fijo cierre = bytes.buscar(d, [62], inicio)
+            fijo fin = si cierre < 0 { len(d) } sino { cierre }
+            self.pos = math.min(fin + 1, len(d))
+            fijo cifras = regex.replace("[^0-9a-fA-F]", "", bytes.a_texto(cortar(d, inicio + 1, fin), "latin-1"))
+            dar bytes.de_hex(si len(cifras) % 2 == 0 { cifras } sino { cifras + "0" })
+        }
+        si b == 91 {
+            self.pos += 1
+            fijo lista = []
+            bucle mientras verdadero {
+                fijo v = self.valor(nivel + 1)
+                si type_of(v) == "text" && (v == "]" || v == _FIN) => dar lista
+                push(lista, v)
+            }
+        }
+        si _CLASES[b] == 2 {
+            # Un cierre suelto: ']', '}' o '>>'.
+            self.pos += si b == 62 && inicio + 1 < len(d) && d[inicio + 1] == 62 { 2 } sino { 1 }
+            dar si self.pos - inicio == 2 { ">>" } sino { caracter(b) }
+        }
+        fijo palabra = self._palabra(inicio)
+        si (b >= 48 && b <= 57) || b == 45 || b == 43 || b == 46 {
+            fijo n = int(palabra) ?? float(palabra) ?? _numero_raro(palabra)
+            si self.con_referencias && type_of(n) == "int" && n >= 0 => dar self._referencia(n)
+            dar n
+        }
+        dar segun palabra { "true" => verdadero, "false" => falso, "null" => nulo, _ => palabra }
+    }
+
+    # "12 0 R" son tres palabras: hay que mirar las que siguen.
+    accion _referencia(self, n: int) {
+        fijo vuelta = self.pos
+        fijo d = self.d
+        dato p = vuelta
+        fijo fin = math.min(len(d), vuelta + 20)
+        bucle mientras p < fin && _CLASES[d[p]] == 1 { p += 1 }
+        fijo cifras = p
+        bucle mientras p < fin && d[p] >= 48 && d[p] <= 57 { p += 1 }
+        si p == cifras || p >= fin || _CLASES[d[p]] != 1 => dar n
+        bucle mientras p < fin && _CLASES[d[p]] == 1 { p += 1 }
+        si p < fin && d[p] == 82 && (p + 1 >= len(d) || _CLASES[d[p + 1]] != 0) {
+            self.pos = p + 1
+            dar RefPdf { numero: n }
+        }
+        dar n
+    }
+
+    accion _diccionario(self, nivel: int) -> map {
+        fijo m = {}
+        bucle mientras verdadero {
+            fijo clave = self.valor(nivel + 1)
+            si type_of(clave) == "text" {
+                si clave == ">>" || clave == _FIN => dar m
+                si starts_with(clave, "/") {
+                    fijo v = self.valor(nivel + 1)
+                    si type_of(v) == "text" && (v == ">>" || v == _FIN) => dar m
+                    m[cortar(clave, 1)] = v
+                }
+            }
+        }
+    }
+
+    # "(hola \(ya\) \361)": paréntesis que se anidan y signos tras una barra.
+    accion _texto(self) -> bytes {
+        fijo d = self.d
+        fijo fin = len(d)
+        fijo hecho = bytes.nuevo()
+        dato nivel = 1
+        dato p = self.pos + 1
+        bucle mientras p < fin {
+            dato b = d[p]
+            p += 1
+            si b == 92 {
+                si p >= fin => parar
+                b = d[p]
+                p += 1
+                si b >= 48 && b <= 55 {
+                    dato n = b - 48
+                    bucle 2 {
+                        si p < fin && d[p] >= 48 && d[p] <= 55 {
+                            n = n * 8 + d[p] - 48
+                            p += 1
+                        }
+                    }
+                    b = n % 256
+                } sino si b == 13 || b == 10 {
+                    si b == 13 && p < fin && d[p] == 10 { p += 1 }
+                    seguir
+                } sino {
+                    b = segun b { 110 => 10, 114 => 13, 116 => 9, 98 => 8, 102 => 12, _ => b }
+                }
+            } sino si b == 40 {
+                nivel += 1
+            } sino si b == 41 {
+                nivel -= 1
+                si nivel == 0 => parar
+            }
+            push(hecho, b)
+        }
+        self.pos = p
+        dar hecho
+    }
+}
+
+accion _sin_numeral(nombre: text) -> text {
+    fijo partes = split(nombre, "#")
+    dar partes[0] + join(map(cortar(partes, 1), \p => (bytes.a_texto(bytes.de_hex(cortar(p, 0, 2)), "latin-1") ?? "#") + cortar(p, 2)), "")
+}
+
+# Algunos programas escriben "--5" o "1.2.3".
+accion _numero_raro(palabra: text) {
+    fijo m = regex.find_all("-?[0-9]*[.]?[0-9]+", palabra)
+    dar si len(m) == 0 { palabra } sino { float(m[0]) }
+}
+
+# ---------- El archivo ----------
+
+estructura DocumentoPdf {
+    d: bytes
+    # Dónde está cada parte: [1, posición] o [2, contenedor, orden].
+    _lugares: map
+    _final: map
+    _leidos: map = {}
+    _contenedores: map = {}
+    _paginas: any = nulo
+    _letras: map = {}
+    _en_curso: map = {}
+
+    accion objeto(self, n: int) {
+        fijo clave = text(n)
+        si contains(self._leidos, clave) => dar self._leidos[clave]
+        si !contains(self._lugares, clave) || contains(self._en_curso, clave) => dar nulo
+        self._en_curso[clave] = verdadero
+        fijo lugar = self._lugares[clave]
+        fijo leido = intentar(\() => si lugar[0] == 1 { self._leer_objeto(lugar[1], n) } sino { self._de_contenedor(lugar[1], n) })
+        quitar(self._en_curso, clave)
+        self._leidos[clave] = leido.valor
+        dar leido.valor
+    }
+
+    # Lo que hay detrás de una referencia, o el mismo valor si no lo es.
+    accion ver(self, v: any) {
+        dato actual = v
+        bucle 20 {
+            si type_of(actual) != "RefPdf" => dar actual
+            actual = self.objeto(actual.numero)
+        }
+        dar nulo
+    }
+
+    accion campo(self, m: any, nombre: text) {
+        fijo ficha = si type_of(m) == "FlujoPdf" { m.ficha } sino { m }
+        si type_of(ficha) != "map" => dar nulo
+        dar self.ver(ficha[nombre] ?? nulo)
+    }
+
+    accion _leer_objeto(self, desde: int, n: int) {
+        fijo l = _Lector { d: self.d, pos: desde }
+        fijo cual = l.valor()
+        l.valor()
+        si l.valor() != "obj" || cual != n => fallar("El PDF está dañado: la parte {n} no está donde dice")
+        fijo v = l.valor()
+        si type_of(v) != "map" => dar v
+        l.saltar_espacios()
+        fijo d = self.d
+        si l.pos + 6 > len(d) || bytes.buscar(cortar(d, l.pos, l.pos + 6), "stream") != 0 => dar v
+        dato inicio = l.pos + 6
+        si inicio < len(d) && d[inicio] == 13 { inicio += 1 }
+        si inicio < len(d) && d[inicio] == 10 { inicio += 1 }
+        fijo dice = self.ver(v["Length"] ?? nulo)
+        fijo largo = si type_of(dice) == "int" { dice } sino { -1 }
+        # El largo puede ser mentira: después de los datos debe decir "endstream".
+        si largo >= 0 && inicio + largo <= len(d) && bytes.buscar(cortar(d, inicio + largo, inicio + largo + 14), "endstream") >= 0 {
+            dar FlujoPdf { ficha: v, crudo: cortar(d, inicio, inicio + largo) }
+        }
+        fijo final = bytes.buscar(d, "endstream", inicio)
+        dar FlujoPdf { ficha: v, crudo: cortar(d, inicio, si final < 0 { len(d) } sino { final }) }
+    }
+
+    # Varias partes pequeñas pueden ir juntas y comprimidas dentro de otra.
+    accion _de_contenedor(self, cual: int, n: int) {
+        fijo clave = text(cual)
+        si !contains(self._contenedores, clave) {
+            fijo f = self.objeto(cual)
+            fijo cuerpo = self.descomprimir(f)
+            fijo l = _Lector { d: cuerpo }
+            fijo donde = {}
+            bucle math.min(self.campo(f, "N"), 1_000_000) {
+                fijo numero = l.valor()
+                donde[text(numero)] = self.campo(f, "First") + l.valor()
+            }
+            self._contenedores[clave] = [cuerpo, donde]
+        }
+        fijo [cuerpo, donde] = self._contenedores[clave]
+        dar _Lector { d: cuerpo, pos: donde[text(n)] }.valor()
+    }
+
+    # Los datos de una parte, sin sus compresiones. Las de imágenes quedan como están.
+    accion descomprimir(self, f: any) -> bytes {
+        si type_of(f) != "FlujoPdf" => dar bytes.nuevo()
+        fijo filtros = _en_lista(self.campo(f, "Filter") ?? self.campo(f, "F"))
+        fijo ajustes = _en_lista(self.campo(f, "DecodeParms") ?? self.campo(f, "DP"))
+        si len(filtros) > 10 => fallar("El PDF está dañado: demasiadas compresiones")
+        dato d = f.crudo
+        bucle i, filtro en filtros {
+            fijo a = self.ver(ajustes[i] ?? nulo)
+            fijo ajuste = \nombre, normal => self.campo(a, nombre) ?? normal
+            d = segun self.ver(filtro) {
+                "/FlateDecode" | "/Fl" => _con_filas(_inflar(d), ajuste)
+                "/LZWDecode" | "/LZW" => _con_filas(_lzw(d, ajuste("EarlyChange", 1)), ajuste)
+                "/ASCIIHexDecode" | "/AHx" => _Lector { d: bytes.unir(["<", d]) }.valor()
+                "/ASCII85Decode" | "/A85" => _ascii85(d)
+                "/RunLengthDecode" | "/RL" => _repeticiones(d)
+                _ => d
+            }
+        }
+        dar d
+    }
+
+    # ---------- Páginas ----------
+
+    # Las fichas de todas las páginas, con lo que heredan de sus grupos.
+    accion paginas(self) -> [map] {
+        si self._paginas != nulo => dar self._paginas
+        fijo hechas = []
+        fijo vistas = {}
+        accion bajar(nodo: any, heredado: map, nivel: int) {
+            si nivel > 50 || len(hechas) >= _MAX_PAGINAS => dar nulo
+            si type_of(nodo) == "RefPdf" {
+                si contains(vistas, text(nodo.numero)) => dar nulo
+                vistas[text(nodo.numero)] = verdadero
+            }
+            fijo ficha = self.ver(nodo)
+            si type_of(ficha) != "map" => dar nulo
+            fijo suyo = { ...heredado }
+            bucle k en ["Resources", "MediaBox", "CropBox", "Rotate"] { si contains(ficha, k) { suyo[k] = ficha[k] } }
+            fijo hijos = self.ver(ficha["Kids"] ?? nulo)
+            si type_of(hijos) == "list" {
+                bucle h en hijos { bajar(h, suyo, nivel + 1) }
+            } sino {
+                push(hechas, { ...ficha, ...suyo, _numero: si type_of(nodo) == "RefPdf" { nodo.numero } sino { -1 } })
+            }
+        }
+        bajar((self.ver(self._final["Root"] ?? nulo) ?? {})["Pages"] ?? nulo, {}, 0)
+        si len(hechas) == 0 => fallar("El PDF no tiene páginas, o está demasiado dañado")
+        self._paginas = hechas
+        dar hechas
+    }
+
+    accion cantidad(self) -> int => len(self.paginas())
+
+    accion _pagina(self, numero: int) -> map {
+        si numero < 1 || numero > self.cantidad() => fallar("El PDF tiene {self.cantidad()} página(s): no hay una {numero}")
+        dar self.paginas()[numero - 1]
+    }
+
+    # El ancho y el alto de una página, en puntos.
+    accion medidas(self, numero: int = 1) -> [float] {
+        fijo caja = map(self.ver(self._pagina(numero)["MediaBox"]) ?? [0, 0, 612, 792], \x => float(self.ver(x)))
+        dar [math.abs(caja[2] - caja[0]), math.abs(caja[3] - caja[1])]
+    }
+
+    # Los datos del documento: Title, Author, Producer, CreationDate...
+    accion datos(self) -> map {
+        fijo ficha = self.ver(self._final["Info"] ?? nulo)
+        fijo hechos = {}
+        si type_of(ficha) == "map" {
+            bucle k, v en ficha {
+                fijo valor = self.ver(v)
+                si type_of(valor) == "bytes" { hechos[k] = _texto_de_ficha(valor) }
+            }
+        }
+        dar hechos
+    }
+
+    accion textos(self) -> [text] => map(1..=self.cantidad(), \n => self.texto_pagina(n))
+
+    # El texto de una página, desde la 1.
+    accion texto_pagina(self, numero: int) -> text {
+        fijo p = self._pagina(numero)
+        fijo cuerpo = self.ver(p["Contents"] ?? nulo)
+        fijo partes = map(_en_lista(cuerpo), \x => self.descomprimir(self.ver(x)) ?? bytes.nuevo())
+        fijo e = _Escriba {}
+        _leer_pagina(self, _unir_con_saltos(partes), self.ver(p["Resources"] ?? nulo) ?? {}, e, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 0)
+        dar trim(e.todo())
+    }
+
+    accion _letra(self, recursos: any, nombre: text) -> _Letra {
+        fijo ref = (self.campo(recursos, "Font") ?? {})[cortar(nombre, 1)] ?? nulo
+        si type_of(ref) != "RefPdf" => dar _leer_letra(self, self.ver(ref)) ?? _Letra {}
+        fijo clave = text(ref.numero)
+        si !contains(self._letras, clave) { self._letras[clave] = _leer_letra(self, self.ver(ref)) ?? _Letra {} }
+        dar self._letras[clave]
+    }
+}
+
+accion _en_lista(v: any) -> [any] => si v == nulo { [] } sino si type_of(v) == "list" { v } sino { [v] }
+
+accion _unir_con_saltos(partes: [any]) -> bytes {
+    fijo hecho = bytes.nuevo()
+    bucle p en partes {
+        bytes.agregar(hecho, p)
+        push(hecho, 10)
+    }
+    dar hecho
+}
+
+accion _texto_de_ficha(v: bytes) -> text {
+    si len(v) >= 2 && ((v[0] == 254 && v[1] == 255) || (v[0] == 255 && v[1] == 254)) => dar bytes.a_texto(v, "utf-16") ?? ""
+    dar bytes.a_texto(v, si len(v) >= 3 && v[0] == 239 && v[1] == 187 { "utf-8" } sino { "windows-1252" }) ?? ""
+}
+
+# Abre un PDF desde una ruta o desde bytes.
+accion pdf_abrir(origen: any) -> DocumentoPdf {
+    fijo d = si type_of(origen) == "text" { bytes.leer(origen) } sino { bytes.unir([origen]) }
+    si bytes.buscar(cortar(d, 0, 1100), "%PDF-") < 0 => fallar("No es un archivo PDF")
+    dato doc = DocumentoPdf { d: d, _lugares: {}, _final: {} }
+    fijo normal = intentar(\() {
+        _leer_indice(doc)
+        doc.cantidad()
+    })
+    si !normal.ok && !contains(doc._final, "Encrypt") {
+        # Sin índice, o con uno equivocado, se buscan todas las partes a mano.
+        doc = _reparar(d)
+    }
+    si contains(doc._final, "Encrypt") => fallar("El PDF está protegido, y Umbrix no abre los que tienen contraseña o permisos: guárdalo sin protección")
+    dar doc
+}
+
+accion _leer_indice(doc: DocumentoPdf) {
+    fijo d = doc.d
+    fijo desde_cola = math.max(0, len(d) - 2048)
+    dato marca = -1
+    dato p = bytes.buscar(d, "startxref", desde_cola)
+    bucle mientras p >= 0 {
+        marca = p
+        p = bytes.buscar(d, "startxref", p + 1)
+    }
+    si marca < 0 => fallar("sin índice")
+    dato pendientes = [_Lector { d: d, pos: marca + 9 }.valor()]
+    fijo vistos = []
+    bucle mientras len(pendientes) > 0 && len(vistos) < 1000 {
+        fijo lugar = pendientes[0]
+        pendientes = cortar(pendientes, 1)
+        si !contains(vistos, lugar) {
+            push(vistos, lugar)
+            fijo final = _leer_tabla(doc, lugar)
+            bucle k, v en final { si !contains(doc._final, k) { doc._final[k] = v } }
+            # Un archivo cambiado conserva los índices anteriores.
+            bucle k en ["XRefStm", "Prev"] { si contains(final, k) => push(pendientes, final[k]) }
+        }
+    }
+}
+
+accion _leer_tabla(doc: DocumentoPdf, lugar: any) -> map {
+    fijo l = _Lector { d: doc.d, pos: lugar }
+    fijo inicio = l.valor()
+    si inicio != "xref" {
+        # El índice moderno es una parte comprimida.
+        si type_of(inicio) != "int" => fallar("El PDF está dañado: no se encuentra su índice")
+        fijo f = doc._leer_objeto(lugar, inicio)
+        fijo cuerpo = doc.descomprimir(f)
+        fijo [a, b, c] = map(doc.campo(f, "W"), \x => doc.ver(x))
+        fijo grupos = doc.campo(f, "Index") ?? [0, doc.campo(f, "Size")]
+        si a < 0 || b < 1 || c < 0 || a > 8 || b > 8 || c > 8 => fallar("El PDF está dañado: su índice no cuadra")
+        dato p = 0
+        bucle g en 0..len(grupos) / 2 {
+            bucle n en grupos[g * 2]..grupos[g * 2] + grupos[g * 2 + 1] {
+                si p + a + b + c > len(cuerpo) => parar
+                fijo tipo = si a == 0 { 1 } sino { bytes.entero(cuerpo, p, a, verdadero) }
+                fijo donde = bytes.entero(cuerpo, p + a, b, verdadero)
+                fijo clave = text(n)
+                si tipo > 0 && !contains(doc._lugares, clave) { doc._lugares[clave] = si tipo == 1 { [1, donde] } sino { [2, donde] } }
+                p += a + b + c
+            }
+        }
+        dar f.ficha
+    }
+    bucle mientras verdadero {
+        fijo primero = l.valor()
+        si primero == "trailer" => parar
+        fijo cuantos = l.valor()
+        si type_of(primero) != "int" || type_of(cuantos) != "int" => fallar("El PDF está dañado: su índice no se entiende")
+        bucle n en primero..primero + cuantos {
+            fijo donde = l.valor()
+            l.valor()
+            fijo clase = l.valor()
+            si clase != "n" && clase != "f" => fallar("El PDF está dañado: su índice no se entiende")
+            si clase == "n" && !contains(doc._lugares, text(n)) { doc._lugares[text(n)] = [1, donde] }
+        }
+    }
+    dar l.valor()
+}
+
+# Encuentra las partes por su forma, "12 0 obj". La última con cada número es la que vale.
+accion _reparar(d: bytes) -> DocumentoPdf {
+    fijo doc = DocumentoPdf { d: d, _lugares: {}, _final: {} }
+    dato p = bytes.buscar(d, " obj")
+    fijo contenedores = []
+    bucle mientras p >= 0 {
+        dato i = p - 1
+        bucle mientras i >= 0 && d[i] >= 48 && d[i] <= 57 { i -= 1 }
+        si i >= 0 && i < p - 1 && _CLASES[d[i]] == 1 {
+            fijo fin = i
+            i -= 1
+            bucle mientras i >= 0 && d[i] >= 48 && d[i] <= 57 { i -= 1 }
+            si fin - i > 1 && fin - i < 12 { doc._lugares[bytes.a_texto(cortar(d, i + 1, fin))] = [1, i + 1] }
+        }
+        p = bytes.buscar(d, " obj", p + 4)
+    }
+    bucle n en claves(doc._lugares) {
+        fijo v = doc.objeto(int(n))
+        fijo tipo = (si type_of(v) == "FlujoPdf" { v.ficha } sino si type_of(v) == "map" { v } sino { {} })["Type"] ?? ""
+        si tipo == "/ObjStm" => push(contenedores, int(n))
+        si tipo == "/Catalog" { doc._final["Root"] = RefPdf { numero: int(n) } }
+        si tipo == "/XRef" && contains(v.ficha, "Encrypt") { doc._final["Encrypt"] = verdadero }
+    }
+    bucle c en contenedores {
+        intentar(\() => doc._de_contenedor(c, -1))
+        fijo donde = (doc._contenedores[text(c)] ?? [nulo, {}])[1]
+        bucle n en claves(donde) {
+            si !contains(doc._lugares, n) { doc._lugares[n] = [2, c] }
+            fijo v = doc.objeto(int(n))
+            si type_of(v) == "map" && (v["Type"] ?? "") == "/Catalog" { doc._final["Root"] = RefPdf { numero: int(n) } }
+        }
+    }
+    dato t = bytes.buscar(d, "trailer")
+    bucle mientras t >= 0 {
+        fijo final = _Lector { d: d, pos: t + 7 }.valor() ?? nulo
+        si type_of(final) == "map" { bucle k, v en final { doc._final[k] = v } }
+        t = bytes.buscar(d, "trailer", t + 7)
+    }
+    doc.cantidad()
+    dar doc
+}
+
+# ---------- Compresiones ----------
+
+accion _inflar(d: bytes) -> bytes {
+    fijo normal = intentar(\() => bytes.descomprimir(d, "zlib", _MAX_PARTE))
+    si normal.ok => dar normal.valor
+    # Algunos programas escriben mal la suma de control del final.
+    dar bytes.descomprimir(cortar(d, 2), "deflate", _MAX_PARTE)
+}
+
+# Los datos por filas suelen guardarse como diferencias con la fila de arriba, como en PNG.
+accion _con_filas(d: bytes, ajuste: any) -> bytes {
+    fijo clase = ajuste("Predictor", 1)
+    si clase < 2 => dar d
+    fijo [colores, cifras, columnas] = [ajuste("Colors", 1), ajuste("BitsPerComponent", 8), ajuste("Columns", 1)]
+    si colores < 1 || colores > 32 || cifras < 1 || cifras > 16 || columnas < 1 || columnas > 1_000_000 => fallar("El PDF está dañado: filas imposibles")
+    fijo paso = math.max(1, (colores * cifras + 7) / 8)
+    fijo ancho = (colores * cifras * columnas + 7) / 8
+    fijo hecho = bytes.nuevo()
+    dato arriba = bytes.nuevo(ancho)
+    si clase == 2 {
+        bucle desde en 0..len(d) paso ancho {
+            fijo fila = cortar(d, desde, desde + ancho)
+            si cifras == 8 { bucle i en paso..len(fila) { fila[i] = (fila[i] + fila[i - paso]) % 256 } }
+            bytes.agregar(hecho, fila)
+        }
+        dar hecho
+    }
+    bucle desde en 0..len(d) paso ancho + 1 {
+        fijo filtro = d[desde]
+        fijo fila = cortar(d, desde + 1, desde + 1 + ancho)
+        bucle mientras len(fila) < ancho { push(fila, 0) }
+        si filtro == 2 {
+            bucle i en 0..ancho { fila[i] = (fila[i] + arriba[i]) % 256 }
+        } sino si filtro != 0 {
+            bucle i en 0..ancho {
+                fijo a = si i >= paso { fila[i - paso] } sino { 0 }
+                fijo c = si i >= paso { arriba[i - paso] } sino { 0 }
+                fijo b = arriba[i]
+                fijo espera = segun filtro {
+                    1 => a
+                    3 => (a + b) / 2
+                    _ => _vecino(a, b, c)
+                }
+                fila[i] = (fila[i] + espera) % 256
+            }
+        }
+        bytes.agregar(hecho, fila)
+        arriba = fila
+    }
+    dar hecho
+}
+
+accion _vecino(a: int, b: int, c: int) -> int {
+    fijo p = a + b - c
+    fijo [pa, pb, pc] = [math.abs(p - a), math.abs(p - b), math.abs(p - c)]
+    dar si pa <= pb && pa <= pc { a } sino si pb <= pc { b } sino { c }
+}
+
+accion _lzw(d: bytes, adelanto: int) -> bytes {
+    fijo hecho = bytes.nuevo()
+    fijo base = map(0..258, \i => si i < 256 { bytes.de_lista([i]) } sino { bytes.nuevo() })
+    dato tabla = cortar(base, 0)
+    dato [caja, hay, ancho] = [0, 0, 9]
+    dato antes: any = nulo
+    bucle b en d {
+        caja = caja * 256 + b
+        hay += 8
+        si hay >= ancho {
+            hay -= ancho
+            fijo corte = bits.izquierda(1, hay)
+            fijo codigo_leido = caja / corte
+            caja = caja % corte
+            si codigo_leido == 257 => parar
+            si codigo_leido == 256 {
+                tabla = cortar(base, 0)
+                ancho = 9
+                antes = nulo
+            } sino {
+                fijo parte = si codigo_leido < len(tabla) { tabla[codigo_leido] } sino si antes != nulo && codigo_leido == len(tabla) { antes + cortar(antes, 0, 1) } sino { fallar("El PDF está dañado: compresión LZW") }
+                bytes.agregar(hecho, parte)
+                si len(hecho) > _MAX_PARTE => fallar("Una parte del PDF es demasiado grande")
+                si antes != nulo && len(tabla) < 4096 => push(tabla, antes + cortar(parte, 0, 1))
+                antes = parte
+                fijo cuantos = len(tabla) + adelanto
+                ancho = si cuantos >= 2048 { 12 } sino si cuantos >= 1024 { 11 } sino si cuantos >= 512 { 10 } sino { 9 }
+            }
+        }
+    }
+    dar hecho
+}
+
+accion _ascii85(d: bytes) -> bytes {
+    fijo hecho = bytes.nuevo()
+    dato [grupo, cuantos] = [0, 0]
+    bucle b en d {
+        si b == 126 => parar
+        si b == 122 && cuantos == 0 {
+            bytes.agregar(hecho, [0, 0, 0, 0])
+        } sino si b >= 33 && b <= 117 {
+            grupo = grupo * 85 + b - 33
+            cuantos += 1
+            si cuantos == 5 {
+                bytes.agregar_entero(hecho, grupo % 4294967296, 4, verdadero)
+                grupo = 0
+                cuantos = 0
+            }
+        }
+    }
+    si cuantos > 1 {
+        bucle 5 - cuantos { grupo = grupo * 85 + 84 }
+        fijo ultimo = bytes.nuevo()
+        bytes.agregar_entero(ultimo, grupo % 4294967296, 4, verdadero)
+        bytes.agregar(hecho, cortar(ultimo, 0, cuantos - 1))
+    }
+    dar hecho
+}
+
+accion _repeticiones(d: bytes) -> bytes {
+    fijo hecho = bytes.nuevo()
+    dato p = 0
+    bucle mientras p < len(d) && d[p] != 128 {
+        fijo n = d[p]
+        si n < 128 { bytes.agregar(hecho, cortar(d, p + 1, p + 2 + n)) } sino si p + 1 < len(d) { bytes.agregar(hecho, bytes.nuevo(257 - n, d[p + 1])) }
+        p += si n < 128 { n + 2 } sino { 2 }
+        si len(hecho) > _MAX_PARTE => fallar("Una parte del PDF es demasiado grande")
+    }
+    dar hecho
+}
+
+# ---------- Letras ----------
+
+estructura _Letra {
+    # Cuántos bytes ocupa cada letra en el texto.
+    paso: int = 1
+    # El texto y el ancho de cada código.
+    tabla: map = {}
+    anchos: map = {}
+    normal: float = 0.5
+}
+
+# Los nombres de los signos de Windows-1252, desde el 32. Un "-" es que no tiene.
+fijo _NOMBRES = split("space exclam quotedbl numbersign dollar percent ampersand quotesingle parenleft parenright asterisk plus comma hyphen period slash zero one two three four five six seven eight nine colon semicolon less equal greater question at A B C D E F G H I J K L M N O P Q R S T U V W X Y Z bracketleft backslash bracketright asciicircum underscore grave a b c d e f g h i j k l m n o p q r s t u v w x y z braceleft bar braceright asciitilde - Euro - quotesinglbase florin quotedblbase ellipsis dagger daggerdbl circumflex perthousand Scaron guilsinglleft OE - Zcaron - - quoteleft quoteright quotedblleft quotedblright bullet endash emdash tilde trademark scaron guilsinglright oe - zcaron Ydieresis - exclamdown cent sterling currency yen brokenbar section dieresis copyright ordfeminine guillemotleft logicalnot - registered macron degree plusminus twosuperior threesuperior acute mu paragraph periodcentered cedilla onesuperior ordmasculine guillemotright onequarter onehalf threequarters questiondown Agrave Aacute Acircumflex Atilde Adieresis Aring AE Ccedilla Egrave Eacute Ecircumflex Edieresis Igrave Iacute Icircumflex Idieresis Eth Ntilde Ograve Oacute Ocircumflex Otilde Odieresis multiply Oslash Ugrave Uacute Ucircumflex Udieresis Yacute Thorn germandbls agrave aacute acircumflex atilde adieresis aring ae ccedilla egrave eacute ecircumflex edieresis igrave iacute icircumflex idieresis eth ntilde ograve oacute ocircumflex otilde odieresis divide oslash ugrave uacute ucircumflex udieresis yacute thorn ydieresis", " ")
+fijo _MAC = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\t ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\tÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ"
+fijo _OTROS_NOMBRES = { fi: "fi", fl: "fl", ff: "ff", ffi: "ffi", ffl: "ffl", nbspace: " ", sfthyphen: "-", minus: "−", fraction: "⁄", dotlessi: "ı", arrowright: "→", arrowleft: "←", lessequal: "≤", greaterequal: "≥", notequal: "≠", infinity: "∞", summation: "∑", pi: "π", checkmark: "✓", lozenge: "◊" }
+
+accion _signo(nombre: text) -> text {
+    fijo i = si nombre == "-" { -1 } sino { posicion(_NOMBRES, nombre) }
+    si i >= 0 => dar bytes.a_texto(bytes.de_lista([i + 32]), "windows-1252")
+    si contains(_OTROS_NOMBRES, nombre) => dar _OTROS_NOMBRES[nombre]
+    # "uni00F1" y "u1F600" dicen su código; "a.alt" es otra forma de la "a".
+    fijo m = regex.matches("^u(?:ni)?([0-9A-F]\{4,6\})", nombre)
+    si len(m) > 0 => dar caracter(_hexa(m[0].grupos[0])) ?? ""
+    dar si contains(nombre, ".") && !starts_with(nombre, ".") { _signo(split(nombre, ".")[0]) } sino { "" }
+}
+
+accion _hexa(cifras: text) -> int => reducir(split(lower(cifras), ""), 0, \n, c => n * 16 + posicion("0123456789abcdef", c))
+
+accion _leer_letra(doc: DocumentoPdf, f: any) -> _Letra {
+    fijo l = _Letra {}
+    si type_of(f) != "map" => dar l
+    fijo compuesta = doc.campo(f, "Subtype") == "/Type0"
+    si compuesta {
+        l.paso = 2
+        fijo hija = doc.ver((doc.campo(f, "DescendantFonts") ?? [nulo])[0]) ?? {}
+        l.normal = _decimal(doc.campo(hija, "DW") ?? 1000) / 1000.0
+        # Los anchos vienen como "código [a b c]" o "desde hasta ancho".
+        fijo w = doc.campo(hija, "W") ?? []
+        dato [i, puestos] = [0, 0]
+        bucle mientras i + 1 < len(w) && puestos < 200_000 {
+            fijo [desde, sigue] = [doc.ver(w[i]), doc.ver(w[i + 1])]
+            si type_of(sigue) == "list" {
+                bucle k, x en sigue { l.anchos[text(desde + k)] = _decimal(doc.ver(x)) / 1000.0 }
+                i += 2
+            } sino {
+                si i + 2 >= len(w) || sigue - desde > 65535 => parar
+                puestos += sigue - desde
+                bucle c en desde..=sigue { l.anchos[text(c)] = _decimal(doc.ver(w[i + 2])) / 1000.0 }
+                i += 3
+            }
+        }
+    } sino {
+        fijo primero = doc.campo(f, "FirstChar") ?? 0
+        bucle k, x en doc.campo(f, "Widths") ?? [] { l.anchos[text(primero + k)] = _decimal(doc.ver(x)) / 1000.0 }
+        fijo codificacion = doc.campo(f, "Encoding")
+        fijo base = si type_of(codificacion) == "map" { doc.campo(codificacion, "BaseEncoding") } sino { codificacion }
+        bucle c en 32..256 {
+            fijo t = si base == "/MacRomanEncoding" && c >= 128 { _MAC[c - 128] } sino { bytes.a_texto(bytes.de_lista([c]), "windows-1252") }
+            l.tabla[text(c)] = t
+        }
+        dato c = 0
+        bucle x en doc.campo(codificacion, "Differences") ?? [] {
+            fijo v = doc.ver(x)
+            si type_of(v) == "int" {
+                c = v
+            } sino si type_of(v) == "text" {
+                fijo s = _signo(cortar(v, 1))
+                si s != "" { l.tabla[text(c)] = s }
+                c += 1
+            }
+        }
+    }
+    fijo a_unicode = doc.campo(f, "ToUnicode")
+    si type_of(a_unicode) == "FlujoPdf" => _leer_tabla_unicode(l, doc.descomprimir(a_unicode) ?? bytes.nuevo())
+    dar l
+}
+
+accion _decimal(v: any) -> float => float(v) ?? 0.0
+
+# La tabla que dice qué letra es cada código: "<0041> <00F1>" o "<0041> <0045> <0061>".
+accion _leer_tabla_unicode(l: _Letra, d: bytes) {
+    fijo lector = _Lector { d: d, con_referencias: falso }
+    dato pila = []
+    dato total = 0
+    accion letra(v: any) -> text => bytes.a_texto(v, "utf-16be") ?? ""
+    accion numero(v: any) -> int => reducir(v, 0, \n, b => n * 256 + b)
+    bucle mientras total < 200_000 {
+        fijo v = lector.valor()
+        si type_of(v) == "text" && !starts_with(v, "/") {
+            si v == _FIN => parar
+            si v == "endbfchar" {
+                bucle i en 0..len(pila) / 2 {
+                    l.tabla[text(numero(pila[i * 2]))] = letra(pila[i * 2 + 1])
+                    total += 1
+                }
+            } sino si v == "endbfrange" {
+                bucle i en 0..len(pila) / 3 {
+                    fijo [desde, hasta] = [numero(pila[i * 3]), numero(pila[i * 3 + 1])]
+                    fijo destino = pila[i * 3 + 2]
+                    si hasta - desde > 65535 => fallar("tabla imposible")
+                    bucle k en 0..=hasta - desde {
+                        total += 1
+                        si type_of(destino) == "list" {
+                            si k < len(destino) { l.tabla[text(desde + k)] = letra(destino[k]) }
+                        } sino si len(destino) >= 2 {
+                            # Solo cambia la última letra.
+                            fijo suya = cortar(destino, 0)
+                            bytes.poner_entero(suya, len(suya) - 2, (bytes.entero(suya, len(suya) - 2, 2, verdadero) + k) % 65536, 2, verdadero)
+                            l.tabla[text(desde + k)] = letra(suya)
+                        }
+                    }
+                }
+            } sino si v == "endcodespacerange" && len(pila) > 0 && type_of(pila[0]) == "bytes" && l.paso == 2 && len(pila[0]) == 1 {
+                l.paso = 1
+            }
+            pila = []
+        } sino {
+            push(pila, v)
+        }
+    }
+}
+
+# ---------- El texto de una página ----------
+
+# Va juntando lo escrito y decide dónde hay un espacio o un renglón nuevo.
+estructura _Escriba {
+    partes: [text] = []
+    x: float = 0.0
+    y: float = 0.0
+    vacio: bool = verdadero
+    # Órdenes leídas en la página y en los dibujos que usa.
+    pasos: int = 0
+
+    accion poner(self, x: float, y: float, hasta: float, alto: float, contenido: text) {
+        si contenido == "" => dar nulo
+        si !self.vacio {
+            si math.abs(y - self.y) > alto * 0.45 {
+                # Un salto grande es otro párrafo.
+                push(self.partes, si math.abs(y - self.y) > alto * 2.2 { "\n\n" } sino { "\n" })
+            } sino si x - self.x > alto * 0.18 || x < self.x - alto {
+                push(self.partes, " ")
+            }
+        }
+        push(self.partes, contenido)
+        self.x = hasta
+        self.y = y
+        self.vacio = falso
+    }
+
+    accion todo(self) -> text => regex.replace(" *\n", "\n", regex.replace("[ \t]\{2,\}", " ", join(self.partes, "")))
+}
+
+accion _por(a: [float], b: [float]) -> [float] => [
+    a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3],
+    a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]
+]
+
+accion _leer_pagina(doc: DocumentoPdf, d: bytes, recursos: any, e: _Escriba, inicio: [float], nivel: int) {
+    si nivel > 8 => dar nulo
+    fijo lector = _Lector { d: d, con_referencias: falso }
+    dato pila: [any] = []
+    # Cómo se ve lo que se escribe: esto se guarda con q y se recupera con Q.
+    dato s = { ctm: inicio, letra: _Letra {}, tamano: 1.0, entre: 0.0, palabra: 0.0, ancho: 1.0, renglon: 0.0, sube: 0.0 }
+    fijo guardados = []
+    dato tm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    dato linea = tm
+
+    accion mostrar(t: any) {
+        si type_of(t) != "bytes" => dar nulo
+        fijo l: _Letra = s.letra
+        fijo m = _por([s.tamano * s.ancho, 0.0, 0.0, s.tamano, 0.0, s.sube], _por(tm, s.ctm))
+        dato avance = 0.0
+        fijo letras = []
+        bucle i en 0..len(t) / l.paso {
+            fijo c = si l.paso == 1 { t[i] } sino { t[i * 2] * 256 + t[i * 2 + 1] }
+            fijo clave = text(c)
+            push(letras, l.tabla[clave] ?? "")
+            avance += (l.anchos[clave] ?? l.normal) * s.tamano + s.entre + (si c == 32 && l.paso == 1 { s.palabra } sino { 0.0 })
+        }
+        avance = avance * s.ancho
+        fijo despues = _por([1.0, 0.0, 0.0, 1.0, avance, 0.0], tm)
+        fijo fin = _por([s.tamano, 0.0, 0.0, s.tamano, 0.0, s.sube], _por(despues, s.ctm))
+        fijo alto = math.sqrt(m[2] * m[2] + m[3] * m[3])
+        # En un texto de lado, lo que cambia a lo largo del renglón es la altura.
+        si math.abs(m[0]) >= math.abs(m[1]) { e.poner(m[4], m[5], fin[4], alto, join(letras, "")) } sino { e.poner(m[5], m[4], fin[5], alto, join(letras, "")) }
+        tm = despues
+    }
+    accion bajar(x: any, y: any) {
+        linea = _por([1.0, 0.0, 0.0, 1.0, _decimal(x), _decimal(y)], linea)
+        tm = linea
+    }
+
+    bucle mientras e.pasos < 5_000_000 {
+        e.pasos += 1
+        fijo v = lector.valor()
+        si type_of(v) != "text" || starts_with(v, "/") {
+            push(pila, v)
+            seguir
+        }
+        si v == _FIN => parar
+        fijo n = len(pila)
+        segun v {
+            "Tj" => { si n > 0 => mostrar(pila[n - 1]) }
+            "TJ" => {
+                si n > 0 && type_of(pila[n - 1]) == "list" {
+                    bucle x en pila[n - 1] {
+                        si type_of(x) == "bytes" { mostrar(x) } sino { tm = _por([1.0, 0.0, 0.0, 1.0, 0.0 - _decimal(x) / 1000.0 * s.tamano * s.ancho, 0.0], tm) }
+                    }
+                }
+            }
+            "Td" => { si n > 1 => bajar(pila[n - 2], pila[n - 1]) }
+            "TD" => {
+                si n > 1 {
+                    s.renglon = 0.0 - _decimal(pila[n - 1])
+                    bajar(pila[n - 2], pila[n - 1])
+                }
+            }
+            "Tm" => {
+                si n > 5 {
+                    linea = map(cortar(pila, n - 6), \x => _decimal(x))
+                    tm = linea
+                }
+            }
+            "T*" => bajar(0, 0.0 - s.renglon)
+            "'" => {
+                bajar(0, 0.0 - s.renglon)
+                si n > 0 => mostrar(pila[n - 1])
+            }
+            "\"" => {
+                si n > 2 {
+                    s.palabra = _decimal(pila[n - 3])
+                    s.entre = _decimal(pila[n - 2])
+                    bajar(0, 0.0 - s.renglon)
+                    mostrar(pila[n - 1])
+                }
+            }
+            "Tf" => {
+                si n > 1 && type_of(pila[n - 2]) == "text" {
+                    s.letra = doc._letra(recursos, pila[n - 2])
+                    s.tamano = _decimal(pila[n - 1])
+                }
+            }
+            "TL" => { si n > 0 { s.renglon = _decimal(pila[n - 1]) } }
+            "Tc" => { si n > 0 { s.entre = _decimal(pila[n - 1]) } }
+            "Tw" => { si n > 0 { s.palabra = _decimal(pila[n - 1]) } }
+            "Tz" => { si n > 0 { s.ancho = _decimal(pila[n - 1]) / 100.0 } }
+            "Ts" => { si n > 0 { s.sube = _decimal(pila[n - 1]) } }
+            "BT" => {
+                linea = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+                tm = linea
+            }
+            "cm" => { si n > 5 { s.ctm = _por(map(cortar(pila, n - 6), \x => _decimal(x)), s.ctm) } }
+            "q" => { si len(guardados) < 1000 => push(guardados, { ...s }) }
+            "Q" => { si len(guardados) > 0 { s = pop(guardados) } }
+            "Do" => {
+                fijo x = si n > 0 && type_of(pila[n - 1]) == "text" { doc.ver((doc.campo(recursos, "XObject") ?? {})[cortar(pila[n - 1], 1)] ?? nulo) } sino { nulo }
+                si type_of(x) == "FlujoPdf" && doc.campo(x, "Subtype") == "/Form" {
+                    # Un dibujo puede usarse a sí mismo muchas veces para no terminar nunca.
+                    e.pasos += 1000 + len(x.crudo) / 10
+                    fijo suya = map(doc.campo(x, "Matrix") ?? [1, 0, 0, 1, 0, 0], \k => _decimal(doc.ver(k)))
+                    _leer_pagina(doc, doc.descomprimir(x) ?? bytes.nuevo(), doc.campo(x, "Resources") ?? recursos, e, _por(suya, s.ctm), nivel + 1)
+                }
+            }
+            # Una imagen metida entre las órdenes: sus datos no son texto.
+            "ID" => {
+                dato fin = bytes.buscar(d, "EI", lector.pos)
+                bucle mientras fin >= 0 && !(_CLASES[d[fin - 1]] == 1 && (fin + 2 >= len(d) || _CLASES[d[fin + 2]] == 1)) { fin = bytes.buscar(d, "EI", fin + 1) }
+                lector.pos = si fin < 0 { len(d) } sino { fin + 2 }
+            }
+            _ => {}
+        }
+        si n > 0 { pila = [] }
+    }
+}
+
+# ---------- Escribir ----------
+
+# Un archivo completo a partir de sus partes (textos o bytes), que se numeran desde 1. 'raiz' y
+# 'datos' son los números del catálogo y de la ficha del documento, o 0 si no hay.
+accion pdf_armar(objetos: any, raiz: int, datos: int = 0) -> bytes {
+    fijo hecho = bytes.de_texto("%PDF-1.7\n%")
+    bytes.agregar(hecho, [0xE2, 0xE3, 0xCF, 0xD3, 10])
+    fijo lugares = []
+    bucle i, o en objetos {
+        push(lugares, len(hecho))
+        bytes.agregar(hecho, "{i + 1} 0 obj\n")
+        bytes.agregar(hecho, o)
+        bytes.agregar(hecho, "\nendobj\n")
+    }
+    fijo inicio = len(hecho)
+    fijo fin_linea = caracter(13) + caracter(10)
+    bytes.agregar(hecho, "xref\n0 {len(objetos) + 1}\n0000000000 65535 f{fin_linea}" + join(map(lugares, \l => "{l:010} 00000 n{fin_linea}"), ""))
+    bytes.agregar(hecho, "trailer\n<</Size {len(objetos) + 1}/Root {raiz} 0 R{si datos > 0 { "/Info {datos} 0 R" } sino { "" }}>>\nstartxref\n{inicio}\n%%EOF\n")
+    dar hecho
+}
+
+# Un solo archivo con páginas de varios: [{ pdf: DocumentoPdf, paginas: [1, 3] }, ...]. Con
+# paginas: nulo van todas. No conserva los índices de títulos ni los campos de formularios.
+accion pdf_juntar(partes: any) -> bytes {
+    fijo objetos: [any] = ["", ""]
+    fijo hojas = []
+    bucle parte en partes {
+        fijo doc: DocumentoPdf = parte.pdf
+        fijo elegidas = parte.paginas ?? 1..=doc.cantidad()
+        # El número nuevo de cada parte que ya se copió, y las que faltan por copiar.
+        fijo nuevos = {}
+        fijo pendientes = []
+        fijo paginas = map(elegidas, \n {
+            push(objetos, "")
+            push(hojas, len(objetos))
+            dar { ficha: doc._pagina(n), numero: len(objetos) }
+        })
+        bucle p en paginas { si p.ficha._numero >= 0 && !contains(nuevos, text(p.ficha._numero)) { nuevos[text(p.ficha._numero)] = p.numero } }
+        accion ref(r: RefPdf) -> text {
+            fijo clave = text(r.numero)
+            si !contains(nuevos, clave) {
+                fijo v = doc.objeto(r.numero)
+                # Un enlace a una página que no va en este archivo no lleva a ningún lado.
+                si v == nulo || (type_of(v) == "map" && contains(["/Page", "/Pages", "/Catalog"], v["Type"] ?? "")) {
+                    nuevos[clave] = 0
+                } sino {
+                    push(objetos, "")
+                    nuevos[clave] = len(objetos)
+                    push(pendientes, [len(objetos), v])
+                }
+            }
+            dar si nuevos[clave] == 0 { "null" } sino { "{nuevos[clave]} 0 R" }
+        }
+        bucle p en paginas {
+            fijo ficha = { ...p.ficha }
+            bucle k en ["_numero", "Parent", "StructParents", "B", "Metadata", "PieceInfo"] { si contains(ficha, k) => quitar(ficha, k) }
+            fijo escrita = _escribir_valor(ficha, ref, 0)
+            objetos[p.numero - 1] = "<</Parent 2 0 R" + cortar(escrita, 2)
+        }
+        dato hechas = 0
+        bucle mientras hechas < len(pendientes) {
+            fijo [numero, v] = pendientes[hechas]
+            objetos[numero - 1] = si type_of(v) == "FlujoPdf" {
+                bytes.unir([_escribir_valor({ ...v.ficha, Length: len(v.crudo) }, ref, 0), "\nstream\n", v.crudo, "\nendstream"])
+            } sino {
+                _escribir_valor(v, ref, 0)
+            }
+            hechas += 1
+        }
+    }
+    objetos[0] = "<</Type/Catalog/Pages 2 0 R>>"
+    objetos[1] = "<</Type/Pages/Count {len(hojas)}/Kids[{join(map(hojas, \n => "{n} 0 R"), " ")}]>>"
+    dar pdf_armar(objetos, 1)
+}
+
+accion _escribir_valor(v: any, ref: any, nivel: int) -> text {
+    si nivel > 100 => fallar("El PDF está dañado: demasiados niveles")
+    dar segun type_of(v) {
+        "void" => "null"
+        "bool" => text(v)
+        "int" => text(v)
+        "float" => "{v:.5}"
+        "bytes" => "<{bytes.hex(v)}>"
+        "text" => "/" + _nombre_escrito(cortar(v, 1))
+        "list" => "[" + join(map(v, \x => _escribir_valor(x, ref, nivel + 1)), " ") + "]"
+        "map" => "<<" + join(map(claves(v), \k => "/{_nombre_escrito(k)} {_escribir_valor(v[k], ref, nivel + 1)}"), "") + ">>"
+        "RefPdf" => ref(v)
+        _ => "null"
+    }
+}
+
+accion _nombre_escrito(n: text) -> text =>
+    si regex.is_match("^[A-Za-z0-9_.+-]*$", n) { n } sino { join(map(bytes.de_texto(n, "latin-1"), \b => si b > 32 && b < 127 && _CLASES[b] == 0 && b != 35 { caracter(b) } sino { "#{b:02x}" }), "") }

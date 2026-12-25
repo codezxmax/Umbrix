@@ -1,0 +1,54 @@
+# std/html_lectura y std/scrape. El árbol se comparó con html5lib en cientos de páginas.
+usar "std/test"
+usar "std/html_lectura"
+usar "std/scrape"
+
+fijo p = html_leer("""<!DOCTYPE html><html><head><title>Año &amp; más</title><style>p\{color:red\} a > b</style></head>
+<body class="uno dos"><!-- <p>no</p> -->
+<nav><a href="/x">Inicio<a href='https://b.c/?a=1&amp;b=2' class=externo>B &ntilde; &#241; &#x1F600; &copy2026</a></nav>
+<p>Uno<p>Dos <b>negrita <i>las dos</b> suelta</i>
+<ul id=lista><li>a<li class="x y">b<ul><li>c</ul><li>d</ul>
+<table class=precios><tr><th>Producto<th>Precio<tr><td>Pan</b><td>1.990<tr><td colspan=2>Total</table>
+<script>if (a < b && "</p>") \{ document.write("<p>no</p>") \}</script>
+<h2>Fin</h2><p>1 < 2 & 3 > 2<br>línea<img alt="foto" src=a.png><input disabled value="a>b">
+<textarea><b>tal cual</b></textarea>""")
+
+accion textos(selector: text) -> [text] => map(p.todos(selector), \n => n.texto())
+test_igual("título", p.buscar("title").texto(), "Año & más")
+test_igual("etiquetas sin cerrar", textos("body > p"), ["Uno", "Dos negrita las dos suelta", "1 < 2 & 3 > 2 líneafoto <b>tal cual</b>"])
+test_igual("listas anidadas", textos("#lista > li"), ["a", "b c", "d"])
+test_igual("enlaces", html_enlaces(p, "https://a.b/c/d.html"), [{ texto: "Inicio", url: "https://a.b/x" }, { texto: "B ñ ñ 😀 ©2026", url: "https://b.c/?a=1&b=2" }])
+test_igual("tabla", html_tabla(p.buscar("table.precios")), [["Producto", "Precio"], ["Pan", "1.990"], ["Total", "Total"]])
+test_igual("atributos raros", [p.buscar("input").atributo("VALUE"), p.buscar("input").atributo("disabled", "?"), p.buscar("input").atributo("nada", "?")], ["a>b", "", "?"])
+test_igual("clases", p.buscar("body").clases(), ["uno", "dos"])
+test_igual("lo de un script no es texto", contains(p.texto(), "document"), falso)
+test_igual("por líneas", html_leer("<h1>T</h1><p>a  b<br>c</p><pre>x  y</pre>").texto(lineas: verdadero), "T\na b\nc\nx y")
+
+# ---------- Selectores ----------
+bucle caso en [
+    ["li", 4], ["li.x", 1], [".x.y", 1], ["li:first-child", 2], ["li:last-child", 2], ["ul li ul li", 1], ["ul > li > ul > li", 1], ["a[href^=https]", 1], ["a[href*='?a']", 1], ["a[href$='x']", 1], ["[class~=y]", 1], ["a[href]:not(.externo)", 1],
+    ["h2 + p", 1], ["nav ~ p", 3], ["th, td", 5], ["tr:nth-child(2) td", 2], ["#lista > li:nth-child(odd)", 2], ["li:nth-child(2n)", 1], ["td:contains(Pan)", 1], ["nav, nav a", 3], ["*#lista", 1], ["p > p", 0], ["BODY", 1]
+] { test_igual("selector {caso[0]}", len(p.todos(caso[0])), caso[1]) }
+test_falla("selector malo", \() => p.todos("a["), "No entiendo el selector 'a['")
+test_falla("selector que no hay", \() => p.todos("a:hover"), "No conozco ':hover'")
+test_igual("nada", [p.buscar("video"), html_tabla(p.buscar("video"))], [nulo, []])
+
+# ---------- Direcciones ----------
+test_igual("direcciones", map(["e", "../e", "/e?x#y", "//z.w/q", "#t", "?q=1", "mailto:a@b", "./", "https://q.r"], \e => html_direccion("https://a.b/c/d/f?z=1", e)),
+    ["https://a.b/c/d/e", "https://a.b/c/e", "https://a.b/e?x#y", "https://z.w/q", "https://a.b/c/d/f?z=1#t", "https://a.b/c/d/f?q=1", "mailto:a@b", "https://a.b/c/d/", "https://q.r"])
+
+# ---------- Codificaciones y páginas rotas ----------
+test_igual("latin-1", html_leer(bytes.de_texto("<meta charset=iso-8859-1><p>ñandú", "latin-1")).texto(), "ñandú")
+test_igual("se escribe bien", html_leer("<p class=a title='x\"y'>1 < 2<br>").buscar("p").html(), "<p class=\"a\" title=\"x&quot;y\">1 &lt; 2<br></p>")
+bucle roto en ["", "<", "<a", "<a href=\"x", "</", "<!--", "<!-", "<a <b>", "<>", "</>", "&", "&#;", "&#99999999;", "<script>", "<table><td><table>", "<p/></p></p>", "<a b=c d='e' f=\"g\" h>x"] { html_leer(roto).texto() }
+test_igual("mal escrito", [html_leer("a < b").texto(), html_leer("<a b=c>x").buscar("a").atributo("b"), html_leer("&amp;lt;").texto()], ["a < b", "c", "&lt;"])
+fijo inicio = time.now()
+fijo muchas = \t => join(map(0..5000, \_i => t), "")
+bucle t en ["<div>", "<a", "<a b=\"", "<!--", "&", "<p>", "<li><ul>", "</b>", "<table>"] { html_leer(muchas(t)).texto() }
+test_verdad("repetidos no lo cuelgan", time.now() - inicio < 20000)
+
+# ---------- std/scrape ----------
+fijo h = "<title> T </title><a href=/a>1</a><a href='b'>2</a><p class=x>uno</p><p class=x>dos</p><table><tr><td>1</table>"
+test_igual("scrape", [scrape_titulo(h), scrape_enlaces(h), scrape_enlaces(h, "http://s.t/u"), scrape_todos(h, "p.x"), scrape_tablas(h)], ["T", ["/a", "b"], ["http://s.t/a", "http://s.t/b"], ["uno", "dos"], [[["1"]]]])
+
+test_resumen()

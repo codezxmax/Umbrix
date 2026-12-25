@@ -203,6 +203,7 @@ impl TypeChecker {
                 let source = self.expr(value);
                 let element = match &source {
                     Type::List(t) => (**t).clone(),
+                    Type::Bytes => Type::Int,
                     Type::Any => Type::Any,
                     other => {
                         self.error(
@@ -521,6 +522,8 @@ impl TypeChecker {
             Type::List(t) => ((**t).clone(), Type::Any),
             Type::Text if pairs => (Type::Int, Type::Text),
             Type::Text => (Type::Text, Type::Any),
+            Type::Bytes if pairs => (Type::Int, Type::Int),
+            Type::Bytes => (Type::Int, Type::Any),
             Type::Map(inner) if pairs => (Type::Text, (**inner).clone()),
             Type::Map(_) => (Type::Text, Type::Any),
             Type::Enum(name) => (Type::Text, Type::Shape(name.clone())),

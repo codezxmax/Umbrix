@@ -1,0 +1,625 @@
+###
+  std/qr.urx — Códigos QR y códigos de barras: EAN-13, EAN-8 y Code 128
+
+    usar "std/qr"
+    decir qr_crear("https://ejemplo.com")               # se ve en la terminal
+    qr_crear("https://ejemplo.com").guardar("web.png")  # o "web.svg"
+
+    fijo wifi = qr_crear(qr_wifi("Casa", "clave secreta"), nivel: "Q")
+    fs.write("pagina.html", "<h1>Mi wifi</h1>" + wifi.svg(200))
+
+    barras_ean13("780123456789").guardar("producto.png")  # el último dígito se calcula
+    barras_128("PEDIDO-00042").guardar("pedido.svg")
+
+  Un QR guarda hasta 7089 cifras o 2953 letras. El nivel dice cuánto se puede tapar o ensuciar
+  sin perderlo: "L" 7 %, "M" 15 %, "Q" 25 % y "H" 30 %. Usa "H" si le vas a poner un logo encima.
+
+  El margen claro es parte del código: no lo recortes ni lo pongas sobre un fondo oscuro.
+###
+
+# ---------- Tablas del estándar (ISO/IEC 18004) ----------
+
+fijo _NIVELES = ["L", "M", "Q", "H"]
+# Por nivel y versión: cuántos bytes de corrección lleva cada bloque, y cuántos bloques hay.
+fijo _CORRECCION = map([
+    "7 10 15 20 26 18 20 24 30 18 20 24 26 30 22 24 28 30 28 28 28 28 30 30 26 28 30 30 30 30 30 30 30 30 30 30 30 30 30 30",
+    "10 16 26 18 24 16 18 22 22 26 30 22 22 24 24 28 28 26 26 26 26 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28",
+    "13 22 18 26 18 24 18 22 20 24 28 26 24 20 30 24 28 28 26 30 28 30 30 30 30 28 30 30 30 30 30 30 30 30 30 30 30 30 30 30",
+    "17 28 22 16 22 28 26 26 24 28 24 28 22 24 24 30 28 28 26 28 30 24 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30"
+], \t => _numeros(t))
+fijo _BLOQUES = map([
+    "1 1 1 1 1 2 2 2 2 4 4 4 4 4 6 6 6 6 7 8 8 9 9 10 12 12 12 13 14 15 16 17 18 19 19 20 21 22 24 25",
+    "1 1 1 2 2 4 4 4 5 5 5 8 9 9 10 10 11 13 14 16 17 17 18 20 21 23 25 26 28 29 31 33 35 37 38 40 43 45 47 49",
+    "1 1 2 2 4 4 6 6 8 8 8 10 12 16 12 17 16 18 21 20 23 23 25 27 29 34 34 35 38 40 43 45 48 51 53 56 59 62 65 68",
+    "1 1 2 4 4 4 5 6 8 8 11 11 16 16 18 16 19 21 25 25 25 34 30 32 35 37 40 42 45 48 51 54 57 60 63 66 70 74 77 81"
+], \t => _numeros(t))
+fijo _ALFANUMERICO = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
+
+accion _numeros(t: text) -> [int] => map(split(t, " "), \x => int(x))
+
+# Cuántos puntos quedan para datos en una versión, sin contar las marcas fijas.
+accion _puntos_libres(version: int) -> int {
+    dato n = (16 * version + 128) * version + 64
+    si version >= 2 {
+        fijo guias = version / 7 + 2
+        n -= (25 * guias - 10) * guias - 55
+        si version >= 7 { n -= 36 }
+    }
+    dar n
+}
+
+accion _bytes_datos(version: int, nivel: int) -> int =>
+    _puntos_libres(version) / 8 - _CORRECCION[nivel][version - 1] * _BLOQUES[nivel][version - 1]
+
+# ---------- Aritmética de los bytes de corrección ----------
+
+# Potencias de 2 en el campo de 256 elementos que usa el QR, y sus logaritmos.
+fijo _POTENCIAS = _hacer_potencias()
+fijo _LOGARITMOS = _hacer_logaritmos()
+
+accion _hacer_potencias() -> [int] {
+    fijo p = []
+    dato x = 1
+    bucle 510 {
+        push(p, x)
+        x = x * 2
+        si x > 255 { x = bits.xor(x, 0x11D) }
+    }
+    dar p
+}
+
+accion _hacer_logaritmos() -> [int] {
+    fijo l = map(0..256, \_x => 0)
+    bucle i en 0..255 { l[_POTENCIAS[i]] = i }
+    dar l
+}
+
+accion _divisor(grado: int) -> [int] {
+    dato r = [...map(0..grado - 1, \_i => 0), 1]
+    dato raiz = 0
+    bucle grado {
+        r = map(0..grado, \i {
+            fijo por = si r[i] == 0 { 0 } sino { _POTENCIAS[_LOGARITMOS[r[i]] + raiz] }
+            dar si i + 1 < grado { bits.xor(por, r[i + 1]) } sino { por }
+        })
+        raiz += 1
+    }
+    dar r
+}
+
+accion _corregir(datos: [int], divisor: [int]) -> [int] {
+    fijo n = len(divisor)
+    fijo logs = map(divisor, \d => _LOGARITMOS[d])
+    dato resto = map(0..n, \_i => 0)
+    bucle b en datos {
+        fijo factor = bits.xor(b, resto[0])
+        fijo nuevo = cortar(resto, 1)
+        push(nuevo, 0)
+        si factor != 0 {
+            fijo suyo = _LOGARITMOS[factor]
+            bucle i en 0..n { nuevo[i] = bits.xor(nuevo[i], _POTENCIAS[logs[i] + suyo]) }
+        }
+        resto = nuevo
+    }
+    dar resto
+}
+
+# ---------- Código QR ----------
+
+estructura CodigoQr {
+    contenido: text
+    version: int
+    nivel: text
+    # Puntos por lado, sin el margen.
+    tamano: int
+    # Un byte por punto: 1 es oscuro.
+    puntos: bytes
+
+    accion oscuro(self, x: int, y: int) -> bool =>
+        x >= 0 && y >= 0 && x < self.tamano && y < self.tamano && self.puntos[y * self.tamano + x] == 1
+
+    accion a_texto(self) -> text => self.terminal()
+
+    # El código con letras, dos filas de puntos por renglón. Está hecho para terminales de fondo
+    # oscuro; con fondo_claro: verdadero, para las de fondo blanco.
+    accion terminal(self, fondo_claro: bool = falso) -> text {
+        fijo filas = []
+        bucle y en -2..self.tamano + 2 paso 2 {
+            push(filas, join(map(-2..self.tamano + 2, \x {
+                fijo [arriba, abajo] = [self.oscuro(x, y) == fondo_claro, self.oscuro(x, y + 1) == fondo_claro]
+                dar si arriba && abajo { "█" } sino si arriba { "▀" } sino si abajo { "▄" } sino { " " }
+            }), ""))
+        }
+        dar join(filas, "\n")
+    }
+
+    # Un dibujo para páginas web, que se ve bien de cualquier tamaño.
+    accion svg(self, lado: int = 256, color: text = "#000000", fondo: text = "#FFFFFF", margen: int = 4) -> text {
+        fijo trazos = []
+        bucle y en 0..self.tamano {
+            dato x = 0
+            bucle mientras x < self.tamano {
+                fijo inicio = x
+                bucle mientras self.oscuro(x, y) { x += 1 }
+                si x > inicio => push(trazos, "M{inicio + margen} {y + margen}h{x - inicio}v1h-{x - inicio}z")
+                x += 1
+            }
+        }
+        dar _svg(self.tamano + 2 * margen, self.tamano + 2 * margen, lado, lado, trazos, color, fondo, "Código QR")
+    }
+
+    # Los bytes de un archivo PNG. 'escala' son los puntos de imagen por cada punto del código.
+    accion png(self, escala: int = 8, margen: int = 4) -> bytes {
+        fijo lado = self.tamano + 2 * margen
+        dar _png(lado * escala, lado * escala, \fila => map(0..lado, \x => self.oscuro(x - margen, fila / escala - margen)), escala)
+    }
+
+    # En .svg o .png, según el nombre.
+    accion guardar(self, ruta: text, escala: int = 8) => _guardar(ruta, self.svg(self.tamano * escala), self.png(escala))
+}
+
+# 'version' va de 1 a 40 y decide el tamaño; con 0 se usa la menor que alcance.
+accion qr_crear(contenido: text, nivel: text = "M", version: int = 0) -> CodigoQr {
+    fijo cual = posicion(_NIVELES, upper(nivel))
+    si cual < 0 => fallar("El nivel de un QR es \"L\", \"M\", \"Q\" o \"H\", no \"{nivel}\"")
+    si version < 0 || version > 40 => fallar("La versión de un QR va de 1 a 40, no {version}")
+    si contenido == "" => fallar("Un QR necesita algún contenido")
+
+    # Las cifras ocupan menos que las mayúsculas, y ellas menos que cualquier otra letra.
+    fijo escrito = bytes.de_texto(contenido)
+    fijo modo = si regex.is_match("^[0-9]+$", contenido) { 0 } sino si regex.is_match("^[0-9A-Z $%*+./:-]+$", contenido) { 1 } sino { 2 }
+    fijo cuantos = si modo == 2 { len(escrito) } sino { len(contenido) }
+    fijo ocupa = segun modo {
+        0 => cuantos / 3 * 10 + [0, 4, 7][cuantos % 3]
+        1 => cuantos / 2 * 11 + cuantos % 2 * 6
+        _ => cuantos * 8
+    }
+    accion cifras_cuenta(v: int) -> int => [[10, 12, 14], [9, 11, 13], [8, 16, 16]][modo][si v < 10 { 0 } sino si v < 27 { 1 } sino { 2 }]
+    dato v = si version == 0 { 1 } sino { version }
+    bucle mientras _bytes_datos(v, cual) * 8 < 4 + cifras_cuenta(v) + ocupa {
+        si v == 40 || version > 0 {
+            fallar("El contenido no cabe en un QR {si version > 0 { "de versión {version} y " } sino { "de " }}nivel {_NIVELES[cual]}: acórtalo{si cual > 0 { " o usa un nivel menor" } sino { "" }}")
+        }
+        v += 1
+    }
+
+    # ---- Los datos, bit por bit ----
+    fijo escritos: [int] = []
+    dato [caja, hay] = [0, 0]
+    accion agregar(valor: int, n: int) {
+        caja = caja * bits.izquierda(1, n) + valor
+        hay += n
+        bucle mientras hay >= 8 {
+            hay -= 8
+            push(escritos, caja / bits.izquierda(1, hay))
+            caja = caja % bits.izquierda(1, hay)
+        }
+    }
+    agregar([1, 2, 4][modo], 4)
+    agregar(cuantos, cifras_cuenta(v))
+    si modo == 0 {
+        bucle i en 0..cuantos paso 3 {
+            fijo grupo = cortar(contenido, i, i + 3)
+            agregar(int(grupo), [0, 4, 7, 10][len(grupo)])
+        }
+    } sino si modo == 1 {
+        bucle i en 0..cuantos paso 2 {
+            fijo grupo = map(split(cortar(contenido, i, i + 2), ""), \c => posicion(_ALFANUMERICO, c))
+            si len(grupo) == 2 { agregar(grupo[0] * 45 + grupo[1], 11) } sino { agregar(grupo[0], 6) }
+        }
+    } sino {
+        bucle b en escrito { agregar(b, 8) }
+    }
+    # El final, y relleno hasta completar.
+    fijo total = _bytes_datos(v, cual)
+    agregar(0, math.min(4, total * 8 - len(escritos) * 8 - hay))
+    si hay > 0 => agregar(0, 8 - hay)
+    bucle i en 0..total - len(escritos) { push(escritos, si i % 2 == 0 { 0xEC } sino { 0x11 }) }
+
+    fijo c = CodigoQr { contenido: contenido, version: v, nivel: _NIVELES[cual], tamano: v * 4 + 17, puntos: bytes.nuevo((v * 4 + 17) * (v * 4 + 17)) }
+    _dibujar(c, _intercalar(escritos, v, cual), cual)
+    dar c
+}
+
+# Reparte los datos en bloques, le agrega a cada uno su corrección y los mezcla.
+accion _intercalar(datos: [int], v: int, nivel: int) -> [int] {
+    fijo [bloques, suma] = [_BLOQUES[nivel][v - 1], _CORRECCION[nivel][v - 1]]
+    fijo todos = _puntos_libres(v) / 8
+    fijo cortos = bloques - todos % bloques
+    fijo largo = todos / bloques - suma
+    fijo divisor = _divisor(suma)
+    fijo [partes, extras] = [[], []]
+    dato desde = 0
+    bucle i en 0..bloques {
+        fijo n = largo + (si i >= cortos { 1 } sino { 0 })
+        fijo parte = cortar(datos, desde, desde + n)
+        desde += n
+        push(partes, parte)
+        push(extras, _corregir(parte, divisor))
+    }
+    fijo mezcla = []
+    bucle k en 0..=largo { bucle p en partes { si k < len(p) => push(mezcla, p[k]) } }
+    bucle k en 0..suma { bucle p en extras { push(mezcla, p[k]) } }
+    dar mezcla
+}
+
+accion _dibujar(c: CodigoQr, datos: [int], nivel: int) {
+    fijo n = c.tamano
+    fijo puntos = c.puntos
+    # Los lugares de las marcas fijas, que no llevan datos.
+    fijo fijos = bytes.nuevo(n * n)
+    accion marcar(x: int, y: int, valor: bool) {
+        puntos[y * n + x] = int(valor)
+        fijos[y * n + x] = 1
+    }
+    # Las dos líneas de puntos alternados.
+    bucle i en 0..n {
+        marcar(6, i, i % 2 == 0)
+        marcar(i, 6, i % 2 == 0)
+    }
+    # Los tres cuadros grandes de las esquinas.
+    bucle esquina en [[3, 3], [n - 4, 3], [3, n - 4]] {
+        bucle dy en -4..=4 {
+            bucle dx en -4..=4 {
+                fijo [x, y] = [esquina[0] + dx, esquina[1] + dy]
+                si x >= 0 && y >= 0 && x < n && y < n {
+                    fijo d = int(math.max(math.abs(dx), math.abs(dy)))
+                    marcar(x, y, d != 2 && d != 4)
+                }
+            }
+        }
+    }
+    # Las guías pequeñas.
+    fijo lugares = _guias(c.version)
+    fijo ultimo = len(lugares) - 1
+    bucle i, a en lugares {
+        bucle j, b en lugares {
+            si !((i == 0 && j == 0) || (i == 0 && j == ultimo) || (i == ultimo && j == 0)) {
+                bucle dy en -2..=2 { bucle dx en -2..=2 { marcar(a + dx, b + dy, int(math.max(math.abs(dx), math.abs(dy))) != 1) } }
+            }
+        }
+    }
+    accion formato(mascara: int) {
+        # El nivel y la máscara, con su propia corrección, dos veces.
+        fijo dato_formato = [1, 0, 3, 2][nivel] * 8 + mascara
+        dato r = dato_formato
+        bucle 10 { r = bits.xor(r * 2, r / 512 * 0x537) }
+        fijo todo = bits.xor(dato_formato * 1024 + r, 0x5412)
+        fijo bit = \i => bits.derecha(todo, i) % 2 == 1
+        bucle i en 0..6 { marcar(8, i, bit(i)) }
+        marcar(8, 7, bit(6))
+        marcar(8, 8, bit(7))
+        marcar(7, 8, bit(8))
+        bucle i en 9..15 { marcar(14 - i, 8, bit(i)) }
+        bucle i en 0..8 { marcar(n - 1 - i, 8, bit(i)) }
+        bucle i en 8..15 { marcar(8, n - 15 + i, bit(i)) }
+        marcar(8, n - 8, verdadero)
+    }
+    formato(0)
+    si c.version >= 7 {
+        dato r = c.version
+        bucle 12 { r = bits.xor(r * 2, r / 2048 * 0x1F25) }
+        fijo todo = c.version * 4096 + r
+        bucle i en 0..18 {
+            fijo bit = bits.derecha(todo, i) % 2 == 1
+            marcar(n - 11 + i % 3, i / 3, bit)
+            marcar(i / 3, n - 11 + i % 3, bit)
+        }
+    }
+    # Los datos suben y bajan en zigzag, de a dos columnas, desde la esquina de abajo.
+    dato i = 0
+    fijo cuantos = len(datos) * 8
+    dato derecha = n - 1
+    dato subiendo = verdadero
+    bucle mientras derecha >= 1 {
+        si derecha == 6 { derecha = 5 }
+        bucle paso_y en 0..n {
+            fijo y = si subiendo { n - 1 - paso_y } sino { paso_y }
+            bucle x en [derecha, derecha - 1] {
+                si fijos[y * n + x] == 0 && i < cuantos {
+                    puntos[y * n + x] = bits.derecha(datos[i / 8], 7 - i % 8) % 2
+                    i += 1
+                }
+            }
+        }
+        subiendo = !subiendo
+        derecha -= 2
+    }
+    # Se prueba cada máscara y queda la que da menos figuras que confundan a la cámara.
+    fijo originales = cortar(puntos, 0)
+    dato [mejor, menos] = [0, -1]
+    bucle m en 0..8 {
+        bytes.poner(puntos, 0, originales)
+        _enmascarar(puntos, fijos, n, m)
+        formato(m)
+        fijo castigo = _castigo(puntos, n)
+        si menos < 0 || castigo < menos {
+            mejor = m
+            menos = castigo
+        }
+    }
+    bytes.poner(puntos, 0, originales)
+    _enmascarar(puntos, fijos, n, mejor)
+    formato(mejor)
+}
+
+accion _guias(version: int) -> [int] {
+    si version == 1 => dar []
+    fijo n = version / 7 + 2
+    fijo paso_guia = si version == 32 { 26 } sino { (version * 4 + n * 2 + 1) / (n * 2 - 2) * 2 }
+    fijo r = [6]
+    bucle i en n - 2..=0 paso -1 { push(r, version * 4 + 10 - i * paso_guia) }
+    dar r
+}
+
+accion _enmascarar(puntos: bytes, fijos: bytes, n: int, m: int) {
+    dato k = 0
+    bucle y en 0..n {
+        bucle x en 0..n {
+            si fijos[k] == 0 {
+                fijo cambia = segun m {
+                    0 => (x + y) % 2 == 0
+                    1 => y % 2 == 0
+                    2 => x % 3 == 0
+                    3 => (x + y) % 3 == 0
+                    4 => (x / 3 + y / 2) % 2 == 0
+                    5 => x * y % 2 + x * y % 3 == 0
+                    6 => (x * y % 2 + x * y % 3) % 2 == 0
+                    _ => ((x + y) % 2 + x * y % 3) % 2 == 0
+                }
+                si cambia { puntos[k] = 1 - puntos[k] }
+            }
+            k += 1
+        }
+    }
+}
+
+# Una figura parecida a las esquinas, con espacio claro a un lado.
+fijo _PARECIDA_1 = bytes.de_lista([1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0])
+fijo _PARECIDA_2 = bytes.de_lista([0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1])
+
+accion _castigo(puntos: bytes, n: int) -> int {
+    dato r = 0
+    # Las columnas como filas, para revisar las dos con lo mismo.
+    fijo girados = bytes.nuevo(n * n)
+    bucle y en 0..n { bucle x en 0..n { si puntos[y * n + x] == 1 { girados[x * n + y] = 1 } } }
+    bucle plano en [puntos, girados] {
+        bucle y en 0..n {
+            fijo fila = cortar(plano, y * n, y * n + n)
+            # Muchos puntos iguales seguidos.
+            dato [color, racha] = [fila[0], 0]
+            bucle p en fila {
+                si p == color {
+                    racha += 1
+                    si racha == 5 { r += 3 } sino si racha > 5 { r += 1 }
+                } sino {
+                    color = p
+                    racha = 1
+                }
+            }
+            bucle figura en [_PARECIDA_1, _PARECIDA_2] {
+                dato donde = bytes.buscar(fila, figura)
+                bucle mientras donde >= 0 {
+                    r += 40
+                    donde = bytes.buscar(fila, figura, donde + 1)
+                }
+            }
+        }
+    }
+    # Cuadros de 2 x 2 del mismo color.
+    bucle y en 0..n - 1 {
+        dato k = y * n
+        bucle n - 1 {
+            fijo c = puntos[k]
+            si c == puntos[k + 1] && c == puntos[k + n] && c == puntos[k + n + 1] { r += 3 }
+            k += 1
+        }
+    }
+    # Muchos más oscuros que claros, o al revés.
+    fijo total = n * n
+    fijo diferencia = math.abs(sum(puntos) * 20 - total * 10)
+    dar r + int(math.max(0, (diferencia + total - 1) / total - 1)) * 10
+}
+
+# ---------- Contenidos con significado ----------
+
+accion _escapar(t: text) -> text => reducir(["\\", ";", ",", ":", "\""], t, \s, c => replace(s, c, "\\" + c))
+
+# Al leerlo, el teléfono se conecta a la red. seguridad: "WPA", "WEP" o "nopass".
+accion qr_wifi(red: text, clave: text = "", seguridad: text = "WPA", oculta: bool = falso) -> text =>
+    "WIFI:T:{si clave == "" { "nopass" } sino { seguridad }};S:{_escapar(red)};{si clave == "" { "" } sino { "P:{_escapar(clave)};" }}{si oculta { "H:true;" } sino { "" }};"
+
+# Al leerlo, el teléfono ofrece guardar el contacto.
+accion qr_contacto(nombre: text, telefono: text = "", correo: text = "", empresa: text = "", web_contacto: text = "") -> text {
+    fijo campos = ["N:{_escapar(nombre)}"]
+    si telefono != "" => push(campos, "TEL:{_escapar(telefono)}")
+    si correo != "" => push(campos, "EMAIL:{_escapar(correo)}")
+    si empresa != "" => push(campos, "ORG:{_escapar(empresa)}")
+    si web_contacto != "" => push(campos, "URL:{_escapar(web_contacto)}")
+    dar "MECARD:{join(campos, ";")};;"
+}
+
+# ---------- Códigos de barras ----------
+
+estructura CodigoBarras {
+    # Lo que se lee, con su dígito verificador.
+    contenido: text
+    tipo: text
+    # Un byte por raya delgada: 1 es oscura.
+    rayas: bytes
+
+    accion a_texto(self) -> text => self.terminal()
+
+    accion terminal(self, alto: int = 5) -> text {
+        fijo fila = join(map(bytes.unir([bytes.nuevo(10), self.rayas, bytes.nuevo(10)]), \b => si b == 1 { " " } sino { "█" }), "")
+        dar join([...map(0..alto, \_i => fila), self.contenido], "\n")
+    }
+
+    accion svg(self, ancho: int = 300, alto: int = 120, color: text = "#000000", fondo: text = "#FFFFFF", con_texto: bool = verdadero) -> text {
+        fijo trazos = []
+        dato x = 0
+        fijo n = len(self.rayas)
+        bucle mientras x < n {
+            fijo inicio = x
+            bucle mientras x < n && self.rayas[x] == 1 { x += 1 }
+            si x > inicio => push(trazos, "M{inicio + 10} 4h{x - inicio}v{si con_texto { 38 } sino { 50 }}h-{x - inicio}z")
+            x += 1
+        }
+        fijo letrero = si con_texto { "<text x=\"{(n + 20) / 2}\" y=\"54\" font-family=\"monospace\" font-size=\"11\" text-anchor=\"middle\" fill=\"{web.escape(color)}\">{web.escape(self.contenido)}</text>" } sino { "" }
+        dar replace(_svg(n + 20, 58, ancho, alto, trazos, color, fondo, "Código de barras {self.contenido}"), "</svg>", letrero + "</svg>")
+    }
+
+    # Solo las rayas, sin el número escrito abajo.
+    accion png(self, escala: int = 3, alto: int = 120) -> bytes {
+        fijo fila = map(bytes.unir([bytes.nuevo(10), self.rayas, bytes.nuevo(10)]), \b => b == 1)
+        dar _png(len(fila) * escala, alto, \_fila => fila, escala)
+    }
+
+    accion guardar(self, ruta: text, escala: int = 3) => _guardar(ruta, self.svg(len(self.rayas) * escala), self.png(escala))
+}
+
+fijo _EAN_IZQUIERDA = ["0001101", "0011001", "0010011", "0111101", "0100011", "0110001", "0101111", "0111011", "0110111", "0001011"]
+fijo _EAN_PRIMERO = ["000000", "001011", "001101", "001110", "010011", "011001", "011100", "010101", "010110", "011010"]
+
+accion _rayas(t: text) -> bytes => bytes.de_lista(map(split(t, ""), \c => int(c)))
+accion _al_contrario(t: text) -> text => join(map(split(t, ""), \c => si c == "0" { "1" } sino { "0" }), "")
+
+# El dígito que verifica a los demás en EAN, UPC e ISBN-13.
+accion barras_digito(cifras: text) -> int {
+    fijo n = len(cifras)
+    dar (10 - sum(map(0..n, \i => int(cifras[i]) * (si (n - i) % 2 == 1 { 3 } sino { 1 }))) % 10) % 10
+}
+
+accion _con_digito(numero: text, largo: int, tipo: text) -> text {
+    fijo n = regex.replace("[ -]", "", numero)
+    si !regex.is_match("^[0-9]+$", n) || (len(n) != largo && len(n) != largo - 1) => fallar("Un {tipo} tiene {largo - 1} cifras más una que las verifica, no '{numero}'")
+    fijo debe = barras_digito(cortar(n, 0, largo - 1))
+    si len(n) == largo && int(n[largo - 1]) != debe => fallar("El último dígito de {numero} debería ser {debe}: revisa el número")
+    dar cortar(n, 0, largo - 1) + text(debe)
+}
+
+# El de los productos de supermercado y los libros. Con 12 cifras calcula la última; con 13, la
+# revisa.
+accion barras_ean13(numero: text) -> CodigoBarras {
+    fijo n = _con_digito(numero, 13, "EAN-13")
+    fijo formas = _EAN_PRIMERO[int(n[0])]
+    fijo izquierda = map(0..6, \i {
+        fijo forma = _EAN_IZQUIERDA[int(n[i + 1])]
+        dar si formas[i] == "0" { forma } sino { reverse(_al_contrario(forma)) }
+    })
+    fijo derecha = map(7..13, \i => _al_contrario(_EAN_IZQUIERDA[int(n[i])]))
+    dar CodigoBarras { contenido: n, tipo: "EAN-13", rayas: _rayas("101{join(izquierda, "")}01010{join(derecha, "")}101") }
+}
+
+accion barras_ean8(numero: text) -> CodigoBarras {
+    fijo n = _con_digito(numero, 8, "EAN-8")
+    fijo formas = map(0..8, \i => si i < 4 { _EAN_IZQUIERDA[int(n[i])] } sino { _al_contrario(_EAN_IZQUIERDA[int(n[i])]) })
+    dar CodigoBarras { contenido: n, tipo: "EAN-8", rayas: _rayas("101{join(cortar(formas, 0, 4), "")}01010{join(cortar(formas, 4), "")}101") }
+}
+
+# Anchos de las rayas de cada valor de Code 128, empezando por una oscura.
+fijo _C128 = split("212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 114131 311141 411131 211412 211214 211232 2331112", " ")
+
+# Para cualquier texto corto sin tildes: pedidos, series, envíos. Las cifras seguidas ocupan la
+# mitad.
+accion barras_128(contenido: text) -> CodigoBarras {
+    si !regex.is_match("^[ -~]+$", contenido) => fallar("Code 128 lleva letras sin tilde, cifras y signos, y al menos uno. Para otros textos usa qr_crear()")
+    si len(contenido) > 80 => fallar("Un código de barras de {len(contenido)} letras no se podría leer: usa qr_crear()")
+    fijo valores = []
+    # Cuántas cifras seguidas hay desde un lugar.
+    accion cifras(desde: int) -> int {
+        dato k = desde
+        bucle mientras k < len(contenido) && contains("0123456789", contenido[k]) { k += 1 }
+        dar k - desde
+    }
+    dato i = 0
+    dato pares = cifras(0) >= 4 || (len(contenido) == 2 && cifras(0) == 2)
+    push(valores, si pares { 105 } sino { 104 })
+    bucle mientras i < len(contenido) {
+        si pares {
+            si cifras(i) >= 2 {
+                push(valores, int(cortar(contenido, i, i + 2)))
+                i += 2
+            } sino {
+                push(valores, 100)
+                pares = falso
+            }
+        } sino {
+            fijo n = cifras(i)
+            # Cambiar de modo cuesta un símbolo: vale la pena desde 4 cifras al final o 6 en medio.
+            si n >= 6 && n % 2 == 0 || (n >= 4 && n % 2 == 0 && i + n == len(contenido)) {
+                push(valores, 99)
+                pares = verdadero
+            } sino {
+                push(valores, codigo(contenido[i]) - 32)
+                i += 1
+            }
+        }
+    }
+    dato suma = valores[0]
+    bucle k en 1..len(valores) { suma += k * valores[k] }
+    fijo anchos = join(map([...valores, suma % 103, 106], \v => _C128[v]), "")
+    fijo rayas = []
+    bucle k, a en split(anchos, "") { bucle int(a) { push(rayas, (k + 1) % 2) } }
+    dar CodigoBarras { contenido: contenido, tipo: "Code 128", rayas: bytes.de_lista(rayas) }
+}
+
+# ---------- Archivos ----------
+
+accion _svg(ancho: int, alto: int, w: int, h: int, trazos: [text], color: text, fondo: text, titulo: text) -> text =>
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {ancho} {alto}\" shape-rendering=\"crispEdges\" role=\"img\"><title>{web.escape(titulo)}</title><rect width=\"{ancho}\" height=\"{alto}\" fill=\"{web.escape(fondo)}\"/><path fill=\"{web.escape(color)}\" d=\"{join(trazos, "")}\"/></svg>"
+
+# Un PNG en blanco y negro, de un bit por punto. 'fila' dice qué cuadros son oscuros y cada uno
+# ocupa 'escala' puntos.
+accion _png(ancho: int, alto: int, fila: any, escala: int) -> bytes {
+    si escala < 1 || ancho > 20000 || alto > 20000 => fallar("La escala de la imagen va de 1 en adelante, sin pasar de 20000 puntos por lado")
+    fijo crudo = bytes.nuevo()
+    dato linea = bytes.nuevo()
+    bucle y en 0..alto {
+        si y % escala == 0 {
+            linea = bytes.nuevo((ancho + 7) / 8 + 1, 255)
+            linea[0] = 0
+            bucle i, oscuro en fila(y) {
+                si oscuro { bucle x en i * escala..(i + 1) * escala { linea[x / 8 + 1] = linea[x / 8 + 1] - bits.izquierda(1, 7 - x % 8) } }
+            }
+        }
+        bytes.agregar(crudo, linea)
+    }
+    fijo salida = bytes.de_lista([0x89, 0x50, 0x4E, 0x47, 13, 10, 26, 10])
+    accion trozo(nombre: text, datos: bytes) {
+        fijo cuerpo = bytes.unir([nombre, datos])
+        bytes.agregar_entero(salida, len(datos), 4, verdadero)
+        bytes.agregar(salida, cuerpo)
+        bytes.agregar_entero(salida, bytes.crc32(cuerpo), 4, verdadero)
+    }
+    fijo cabecera = bytes.nuevo()
+    bytes.agregar_entero(cabecera, ancho, 4, verdadero)
+    bytes.agregar_entero(cabecera, alto, 4, verdadero)
+    bytes.agregar(cabecera, [1, 0, 0, 0, 0])
+    trozo("IHDR", cabecera)
+    trozo("IDAT", bytes.comprimir(crudo) ?? _sin_comprimir(crudo))
+    trozo("IEND", bytes.nuevo())
+    dar salida
+}
+
+# El navegador no comprime de esta forma: los mismos datos, en bloques sin comprimir.
+accion _sin_comprimir(d: bytes) -> bytes {
+    fijo r = bytes.de_lista([0x78, 0x01])
+    bucle desde en 0..len(d) paso 65535 {
+        fijo parte = cortar(d, desde, desde + 65535)
+        push(r, si desde + 65535 >= len(d) { 1 } sino { 0 })
+        bytes.agregar_entero(r, len(parte), 2)
+        bytes.agregar_entero(r, 65535 - len(parte), 2)
+        bytes.agregar(r, parte)
+    }
+    bytes.agregar_entero(r, bytes.adler32(d), 4, verdadero)
+    dar r
+}
+
+accion _guardar(ruta: text, dibujo: text, foto: bytes) {
+    segun lower(path.ext(ruta)) {
+        "svg" => fs.write(ruta, dibujo)
+        "png" => bytes.escribir(ruta, foto)
+        _ => fallar("Un código se guarda como .png o .svg, no como '{ruta}'")
+    }
+}

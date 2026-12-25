@@ -1,0 +1,145 @@
+###
+  std/bytes.urx — Leer y escribir datos binarios paso a paso, y archivos .gz
+
+  Los bytes son un tipo de Umbrix, sin importar nada: cada uno es un número de 0 a 255 y se usan
+  como una lista (b[0], len(b), push(b, 7), cortar(b, 0, 4), bucle x en b), pero ocupan 16 veces
+  menos memoria.
+
+    fijo b = bytes.leer("foto.png")          # o bytes.de_texto("hola")
+    decir bytes.hex(cortar(b, 0, 8))
+    bytes.escribir("copia.png", b)
+
+  Este módulo agrega un lector y un escritor para formatos con varios campos seguidos:
+
+    usar "std/bytes"
+    fijo e = EscritorBytes {}
+    e.entero(2026, 2).texto("Ana").decimal(5.5)
+    fijo l = lector_bytes(e.datos)
+    decir [l.entero(2), l.texto(3), l.decimal()]       # [2026, Ana, 5.5]
+
+  y la compresión de archivos enteros:
+
+    gzip_comprimir("datos.csv", "datos.csv.gz")
+    gzip_descomprimir("datos.csv.gz", "copia.csv")
+
+  Los números van con el byte de menos peso primero, como en casi todos los archivos. Con
+  grande: verdadero es al revés, como en PNG, JPEG y las redes.
+###
+
+# Lee un campo tras otro. Pedir más bytes de los que quedan es un error.
+estructura LectorBytes {
+    datos: any
+    pos: int = 0
+    grande: bool = falso
+
+    accion quedan(self) -> int => len(self.datos) - self.pos
+    accion termino(self) -> bool => self.pos >= len(self.datos)
+
+    # Los próximos bytes, sin avanzar.
+    accion mirar(self, cuantos: int) -> bytes {
+        si cuantos < 0 || cuantos > self.quedan() {
+            fallar("Se necesitan {cuantos} byte(s) y quedan {self.quedan()}: el archivo está incompleto o dañado")
+        }
+        dar cortar(self.datos, self.pos, self.pos + cuantos)
+    }
+
+    accion tomar(self, cuantos: int) -> bytes {
+        fijo parte = self.mirar(cuantos)
+        self.pos += cuantos
+        dar parte
+    }
+
+    accion saltar(self, cuantos: int) {
+        self.mirar(cuantos)
+        self.pos += cuantos
+    }
+
+    accion entero(self, tamano: int = 4, con_signo: bool = falso) -> int {
+        fijo n = bytes.entero(self.datos, self.pos, tamano, self.grande, con_signo)
+        self.pos += tamano
+        dar n
+    }
+
+    accion decimal(self, tamano: int = 8) -> float {
+        fijo n = bytes.decimal(self.datos, self.pos, tamano, self.grande)
+        self.pos += tamano
+        dar n
+    }
+
+    accion texto(self, cuantos: int, codificacion: text = "utf-8") -> text =>
+        bytes.a_texto(self.tomar(cuantos), codificacion)
+
+    # Hasta el byte pedido, que no se incluye pero sí se salta. Sin decir cuál, hasta un cero.
+    accion hasta(self, final: int = 0) -> bytes {
+        fijo donde = bytes.buscar(self.datos, [final], self.pos)
+        si donde < 0 => fallar("No aparece el byte {final} que termina este campo")
+        fijo parte = self.tomar(donde - self.pos)
+        self.pos += 1
+        dar parte
+    }
+}
+
+accion lector_bytes(datos: any, grande: bool = falso) -> LectorBytes => LectorBytes { datos: datos, grande: grande }
+
+# Escribe un campo tras otro en 'datos'. Cada acción da el mismo escritor, para encadenarlas.
+estructura EscritorBytes {
+    datos: bytes = bytes.nuevo()
+    grande: bool = falso
+
+    accion entero(self, valor: int, tamano: int = 4) -> EscritorBytes {
+        bytes.agregar_entero(self.datos, valor, tamano, self.grande)
+        dar self
+    }
+
+    accion decimal(self, valor: any, tamano: int = 8) -> EscritorBytes {
+        bytes.agregar_decimal(self.datos, valor, tamano, self.grande)
+        dar self
+    }
+
+    # Bytes, una lista de números o un texto en UTF-8.
+    accion parte(self, valor: any) -> EscritorBytes {
+        bytes.agregar(self.datos, valor)
+        dar self
+    }
+
+    accion texto(self, valor: text, codificacion: text = "utf-8") -> EscritorBytes => self.parte(bytes.de_texto(valor, codificacion))
+
+    # Ceros hasta que el largo sea múltiplo de 'cada'.
+    accion alinear(self, cada: int) -> EscritorBytes {
+        fijo sobran = len(self.datos) % cada
+        dar si sobran == 0 { self } sino { self.parte(bytes.nuevo(cada - sobran)) }
+    }
+}
+
+# ---------- Archivos .gz ----------
+
+# Da el tamaño del archivo comprimido.
+accion gzip_comprimir(entrada: text, salida: text, nivel: int = 6) -> int {
+    fijo hecho = bytes.comprimir(bytes.leer(entrada), "gzip", nivel)
+    bytes.escribir(salida, hecho)
+    dar len(hecho)
+}
+
+# Da el tamaño del archivo descomprimido. Pasar del máximo es un error: un archivo pequeño puede
+# estar hecho para llenar el disco.
+accion gzip_descomprimir(entrada: text, salida: text, maximo: int = 1_000_000_000) -> int {
+    fijo hecho = bytes.descomprimir(bytes.leer(entrada), "gzip", maximo)
+    bytes.escribir(salida, hecho)
+    dar len(hecho)
+}
+
+# ---------- Mirar por dentro ----------
+
+# Los bytes en filas de 16, con su posición y las letras que se pueden leer.
+accion bytes_volcar(datos: any, maximo: int = 512) -> text {
+    fijo filas = []
+    fijo total = math.min(len(datos), maximo)
+    bucle inicio en 0..total paso 16 {
+        fijo fila = cortar(datos, inicio, math.min(inicio + 16, total))
+        fijo cifras = join(map(fila, \b => "{b:02x}"), " ")
+        fijo letras = join(map(fila, \b => si b >= 32 && b < 127 { caracter(b) } sino { "." }), "")
+        push(filas, "{inicio:08x}  {cifras:<47}  {letras}")
+    }
+    si len(datos) > maximo => push(filas, "... y {len(datos) - maximo} bytes más")
+    dar join(filas, "\n")
+}

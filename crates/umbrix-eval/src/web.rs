@@ -502,11 +502,11 @@ fn build_response(m: &ValueMap) -> Response {
             content_type = "text/plain; charset=utf-8".to_string();
             b"404 Archivo no disponible".to_vec()
         }),
-        None => m
-            .get("body")
-            .map(|v| v.to_string())
-            .unwrap_or_default()
-            .into_bytes(),
+        None => match m.get("body") {
+            // A PDF or an image made on the spot.
+            Some(Value::Bytes(b)) => b.borrow().clone(),
+            other => other.map(|v| v.to_string()).unwrap_or_default().into_bytes(),
+        },
     };
     let mut headers = Vec::new();
     if let Some(Value::Map(extra)) = m.get("headers") {

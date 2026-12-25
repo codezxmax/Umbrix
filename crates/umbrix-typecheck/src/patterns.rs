@@ -187,6 +187,7 @@ impl TypeChecker {
         if let Some(longest) = longest.max() {
             let element = match ty {
                 Type::List(t) => (**t).clone(),
+                Type::Bytes => Type::Int,
                 _ => Type::Any,
             };
             // Every list longer than any pattern is taken by the same ones.
@@ -366,6 +367,7 @@ impl TypeChecker {
             MatchPattern::List { items, rest, span } => {
                 let element = match subject {
                     Type::List(t) => (**t).clone(),
+                    Type::Bytes => Type::Int,
                     _ => Type::Any,
                 };
                 for p in items {

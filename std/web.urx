@@ -123,6 +123,40 @@ accion ruta_segura(carpeta: text, ruta: text) -> text? {
 # afuera: router_get(rutas, "/publico/*", carpeta_publica("publico"))
 accion carpeta_publica(carpeta: text) => \req => _archivo(carpeta, req.params["*"] ?? "")
 
+# Manda un archivo hecho en el momento, sin guardarlo en el disco. Los datos son bytes o texto:
+#
+#   "GET /factura": \req => enviar_archivo("factura.pdf", factura(req.query["id"]).a_bytes())
+#
+# Con ver: verdadero el navegador lo muestra en vez de descargarlo. No lo uses con algo que subió
+# otra persona: una página o un SVG podrían traer código.
+accion enviar_archivo(nombre: text, datos: any, ver: bool = falso) {
+    fijo limpio = replace(replace(path.name(nombre), "\r", ""), "\n", "")
+    fijo tipo = _TIPOS[lower(path.ext(limpio))] ?? "application/octet-stream"
+    # El nombre va dos veces: con letras simples, y completo para los navegadores de hoy.
+    dato simple = ""
+    dato completo = ""
+    bucle b en bytes.a_lista(bytes.de_texto(limpio)) {
+        fijo c = si b < 128 { caracter(b) } sino { "?" }
+        fijo comun = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || contains("-._", c)
+        simple = simple + (si comun || c == " " { c } sino { "_" })
+        completo = completo + (si comun { c } sino { "%" + upper(bytes.hex([b])) })
+    }
+    fijo modo = si ver { "inline" } sino { "attachment" }
+    fijo respuesta = web.status(200, "")
+    respuesta.body = datos
+    con_cabecera(respuesta, "Content-Type", tipo)
+    con_cabecera(respuesta, "X-Content-Type-Options", "nosniff")
+    dar con_cabecera(respuesta, "Content-Disposition", "{modo}; filename=\"{simple}\"; filename*=UTF-8''{completo}")
+}
+
+fijo _TIPOS = {
+    pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", bmp: "image/bmp",
+    svg: "image/svg+xml", zip: "application/zip", wav: "audio/wav", json: "application/json; charset=utf-8",
+    csv: "text/csv; charset=utf-8", txt: "text/plain; charset=utf-8", html: "text/html; charset=utf-8",
+    xml: "application/xml; charset=utf-8", yaml: "application/yaml; charset=utf-8", ics: "text/calendar; charset=utf-8",
+    vcf: "text/vcard; charset=utf-8", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+}
+
 accion _archivo(carpeta: text, pedida: text) {
     fijo entera = si pedida == "" || ends_with(pedida, "/") { pedida + "index.html" } sino { pedida }
     fijo ruta = ruta_segura(carpeta, entera)

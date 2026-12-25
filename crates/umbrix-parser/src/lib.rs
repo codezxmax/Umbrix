@@ -1137,6 +1137,7 @@ impl Parser {
                     "float" => Ok(Type::Float),
                     "bool" => Ok(Type::Bool),
                     "text" => Ok(Type::Text),
+                    "bytes" => Ok(Type::Bytes),
                     "void" => Ok(Type::Void),
                     "map" => self.parse_map_type(),
                     "tensor" => Ok(Type::Tensor),

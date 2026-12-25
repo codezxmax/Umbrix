@@ -592,6 +592,11 @@ fn native_result(name: &str, args: &[Type]) -> Option<Type> {
     Some(match (name, args) {
         ("map", [_, Type::Act { ret, .. }]) => Type::List(ret.clone()),
         (
+            "reverse" | "slice" | "cortar",
+            [Type::Bytes, ..],
+        ) => Type::Bytes,
+        ("pop" | "remove" | "quitar", [Type::Bytes, ..]) => Type::Int,
+        (
             "filter" | "sort" | "ordenar" | "sort_by" | "ordenar_por" | "reverse" | "slice"
             | "cortar",
             [same @ (Type::List(_) | Type::Text), ..],

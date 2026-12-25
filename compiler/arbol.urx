@@ -130,7 +130,7 @@ opciones Tipo {
 }
 
 accion es_tipo_basico(nombre: text) -> bool =>
-    contains(["int", "float", "bool", "text", "void", "map", "tensor", "any"], nombre)
+    contains(["int", "float", "bool", "text", "bytes", "void", "map", "tensor", "any"], nombre)
 
 # ---------- Recorrido ----------
 

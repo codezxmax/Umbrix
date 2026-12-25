@@ -1,0 +1,180 @@
+###
+  std/geometria.urx — Puntos, distancias, áreas y figuras en el plano, y distancias en la Tierra
+
+    usar "std/geometria"
+    decir geo_distancia([0, 0], [3, 4])                       # 5
+    decir geo_area([[0, 0], [4, 0], [4, 3]])                  # 6
+    decir geo_dentro([1, 1], [[0, 0], [4, 0], [4, 3]])        # verdadero
+    decir geo_tierra(-33.45, -70.66, -35.43, -71.65)          # 238.2 km de Santiago a Talca
+
+  Un punto es una lista [x, y], y un polígono, la lista de sus esquinas en orden, sin repetir la
+  primera al final. Los ángulos van en grados.
+###
+
+accion _x(p: any) -> float => float(p[0])
+accion _y(p: any) -> float => float(p[1])
+
+# Positivo si al ir de a a b el punto c queda a la izquierda, negativo si a la derecha y cero si
+# los tres están en línea. Es el doble del área del triángulo.
+accion geo_giro(a: any, b: any, c: any) -> float => (_x(b) - _x(a)) * (_y(c) - _y(a)) - (_y(b) - _y(a)) * (_x(c) - _x(a))
+
+accion geo_distancia(a: any, b: any) -> float {
+    fijo [dx, dy] = [_x(b) - _x(a), _y(b) - _y(a)]
+    dar math.sqrt(dx * dx + dy * dy)
+}
+
+accion geo_medio(a: any, b: any) -> [float] => [(_x(a) + _x(b)) / 2.0, (_y(a) + _y(b)) / 2.0]
+
+accion _arcotangente(y: float, x: float) -> float {
+    # Se acerca con el seno y el coseno, que son exactos: en pocas vueltas no queda error.
+    si x == 0.0 && y == 0.0 => dar 0.0
+    fijo r = math.sqrt(x * x + y * y)
+    fijo [c, s] = [x / r, y / r]
+    fijo z = math.abs(s) / (math.abs(c) + 0.000000000000000000001)
+    dato a = si z > 1.0 { math.pi / 2.0 - 1.0 / (z + 0.28 / z) } sino { z / (1.0 + 0.28 * z * z) }
+    si c < 0.0 { a = math.pi - a }
+    si s < 0.0 { a = -a }
+    bucle 4 { a = a + s * math.cos(a) - c * math.sin(a) }
+    dar a
+}
+
+# Hacia dónde queda b desde a: 0 es a la derecha y 90, hacia arriba. Va de -180 a 180.
+accion geo_angulo(a: any, b: any) -> float => _arcotangente(_y(b) - _y(a), _x(b) - _x(a)) * 180.0 / math.pi
+
+# El ángulo que se forma en b al ir de a a c, de 0 a 180.
+accion geo_angulo_entre(a: any, b: any, c: any) -> float {
+    fijo d = math.abs(geo_angulo(b, a) - geo_angulo(b, c))
+    dar si d > 180.0 { 360.0 - d } sino { d }
+}
+
+# ---------- Mover figuras: un punto o una lista de puntos ----------
+
+accion _cada(figura: any, accion_punto: any) => si type_of(figura[0]) == "list" { map(figura, accion_punto) } sino { accion_punto(figura) }
+
+accion geo_mover(figura: any, dx: any, dy: any) => _cada(figura, \p => [_x(p) + float(dx), _y(p) + float(dy)])
+
+# Gira en contra del reloj, alrededor de un punto.
+accion geo_girar(figura: any, grados: any, centro: any = nulo) {
+    fijo [cx, cy] = si centro == nulo { [0.0, 0.0] } sino { [_x(centro), _y(centro)] }
+    fijo r = float(grados) * math.pi / 180.0
+    fijo [s, c] = [math.sin(r), math.cos(r)]
+    dar _cada(figura, \p => [cx + (_x(p) - cx) * c - (_y(p) - cy) * s, cy + (_x(p) - cx) * s + (_y(p) - cy) * c])
+}
+
+accion geo_escalar(figura: any, veces: any, centro: any = nulo) {
+    fijo [cx, cy, k] = si centro == nulo { [0.0, 0.0, float(veces)] } sino { [_x(centro), _y(centro), float(veces)] }
+    dar _cada(figura, \p => [cx + (_x(p) - cx) * k, cy + (_y(p) - cy) * k])
+}
+
+# ---------- Rectas ----------
+
+# El punto del segmento a-b más cercano a p.
+accion geo_mas_cercano(p: any, a: any, b: any) -> [float] {
+    fijo [dx, dy] = [_x(b) - _x(a), _y(b) - _y(a)]
+    fijo largo = dx * dx + dy * dy
+    si largo == 0.0 => dar [_x(a), _y(a)]
+    fijo t = math.max(0.0, math.min(1.0, ((_x(p) - _x(a)) * dx + (_y(p) - _y(a)) * dy) / largo))
+    dar [_x(a) + t * dx, _y(a) + t * dy]
+}
+
+accion geo_distancia_segmento(p: any, a: any, b: any) -> float => geo_distancia(p, geo_mas_cercano(p, a, b))
+
+# Dónde se cruzan los segmentos a-b y c-d, o nulo. Con rectas: verdadero siguen sin fin.
+accion geo_cruce(a: any, b: any, c: any, d: any, rectas: bool = falso) {
+    fijo [rx, ry, sx, sy] = [_x(b) - _x(a), _y(b) - _y(a), _x(d) - _x(c), _y(d) - _y(c)]
+    fijo cruz = rx * sy - ry * sx
+    # Paralelas.
+    si cruz == 0.0 => dar nulo
+    fijo t = ((_x(c) - _x(a)) * sy - (_y(c) - _y(a)) * sx) / cruz
+    fijo u = ((_x(c) - _x(a)) * ry - (_y(c) - _y(a)) * rx) / cruz
+    # Tocarse justo en una punta también es cruzarse, aunque falte una millonésima.
+    fijo casi = 0.000000001
+    si !rectas && (t < -casi || t > 1.0 + casi || u < -casi || u > 1.0 + casi) => dar nulo
+    dar [_x(a) + t * rx, _y(a) + t * ry]
+}
+
+# ---------- Polígonos ----------
+
+accion _lados(p: [any]) -> [any] {
+    si len(p) < 3 => fallar("Un polígono tiene al menos tres esquinas")
+    dar map(0..len(p), \i => [p[i], p[(i + 1) % len(p)]])
+}
+
+accion geo_perimetro(poligono: [any]) -> float => sum(map(_lados(poligono), \l => geo_distancia(l[0], l[1])))
+
+# Positiva si las esquinas van en contra del reloj.
+accion _area_con_signo(p: [any]) -> float => sum(map(_lados(p), \l => geo_giro(p[0], l[0], l[1]))) / 2.0
+
+accion geo_area(poligono: [any]) -> float => math.abs(_area_con_signo(poligono))
+
+# El centro de gravedad: donde se sostendría en equilibrio.
+accion geo_centro(poligono: [any]) -> [float] {
+    fijo o = poligono[0]
+    dato [area, cx, cy] = [0.0, 0.0, 0.0]
+    bucle l en _lados(poligono) {
+        fijo g = geo_giro(o, l[0], l[1])
+        area += g
+        cx += g * (_x(l[0]) + _x(l[1]) - 2.0 * _x(o))
+        cy += g * (_y(l[0]) + _y(l[1]) - 2.0 * _y(o))
+    }
+    si area == 0.0 => fallar("Este polígono no tiene área")
+    dar [_x(o) + cx / (3.0 * area), _y(o) + cy / (3.0 * area)]
+}
+
+# Si un punto está dentro. Los del borde cuentan como dentro.
+accion geo_dentro(p: any, poligono: [any]) -> bool {
+    dato adentro = falso
+    bucle l en _lados(poligono) {
+        fijo [a, b] = l
+        si geo_giro(a, b, p) == 0.0 && _x(p) >= math.min(_x(a), _x(b)) && _x(p) <= math.max(_x(a), _x(b)) && _y(p) >= math.min(_y(a), _y(b)) && _y(p) <= math.max(_y(a), _y(b)) => dar verdadero
+        # Una raya hacia la derecha cruza los lados una cantidad impar de veces solo desde adentro.
+        si (_y(a) > _y(p)) != (_y(b) > _y(p)) && _x(p) < (_x(b) - _x(a)) * (_y(p) - _y(a)) / (_y(b) - _y(a)) + _x(a) { adentro = !adentro }
+    }
+    dar adentro
+}
+
+# El polígono más chico que contiene a todos los puntos, como un elástico alrededor de ellos.
+accion geo_envoltura(puntos: [any]) -> [any] {
+    fijo orden = ordenar_por(ordenar_por(puntos, \p => _y(p)), \p => _x(p))
+    fijo unicos = []
+    bucle p en orden { si len(unicos) == 0 || unicos[len(unicos) - 1] != p => push(unicos, p) }
+    si len(unicos) < 3 => dar unicos
+    accion mitad(ps: [any]) -> [any] {
+        fijo r = []
+        bucle p en ps {
+            bucle mientras len(r) > 1 && geo_giro(r[len(r) - 2], r[len(r) - 1], p) <= 0.0 { pop(r) }
+            push(r, p)
+        }
+        dar cortar(r, 0, -1)
+    }
+    dar [...mitad(unicos), ...mitad(reverse(unicos))]
+}
+
+# La caja que lo contiene: { x, y, ancho, alto }.
+accion geo_caja(puntos: [any]) -> map {
+    fijo [xs, ys] = [ordenar(map(puntos, \p => _x(p))), ordenar(map(puntos, \p => _y(p)))]
+    fijo n = len(puntos) - 1
+    dar { x: xs[0], y: ys[0], ancho: xs[n] - xs[0], alto: ys[n] - ys[0] }
+}
+
+# La circunferencia que pasa por tres puntos: { centro, radio }.
+accion geo_circunferencia(a: any, b: any, c: any) -> map {
+    fijo d = 2.0 * geo_giro(a, b, c)
+    si d == 0.0 => fallar("Tres puntos en línea no forman una circunferencia")
+    fijo [bx, by, cx, cy] = [_x(b) - _x(a), _y(b) - _y(a), _x(c) - _x(a), _y(c) - _y(a)]
+    fijo [b2, c2] = [bx * bx + by * by, cx * cx + cy * cy]
+    fijo [ux, uy] = [(cy * b2 - by * c2) / d, (bx * c2 - cx * b2) / d]
+    dar { centro: [_x(a) + ux, _y(a) + uy], radio: math.sqrt(ux * ux + uy * uy) }
+}
+
+# ---------- La Tierra ----------
+
+# Los kilómetros en línea recta entre dos lugares, por su latitud y longitud. Toma la Tierra como
+# una esfera: se equivoca en menos de un 0,5 %.
+accion geo_tierra(lat1: any, lon1: any, lat2: any, lon2: any) -> float {
+    bucle l en [lat1, lat2] { si math.abs(float(l)) > 90.0 => fallar("Una latitud va de -90 a 90, no {l}: ¿están al revés?") }
+    fijo r = \g => float(g) * math.pi / 180.0
+    fijo [s1, s2] = [math.sin(r(float(lat2) - float(lat1)) / 2.0), math.sin(r(float(lon2) - float(lon1)) / 2.0)]
+    fijo a = math.min(1.0, s1 * s1 + math.cos(r(lat1)) * math.cos(r(lat2)) * s2 * s2)
+    dar 2.0 * 6371.0088 * _arcotangente(math.sqrt(a), math.sqrt(1.0 - a))
+}

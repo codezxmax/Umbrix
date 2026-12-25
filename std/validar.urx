@@ -1,0 +1,271 @@
+###
+  std/validar.urx — Números de identidad, tarjetas y cuentas de los países de habla hispana
+
+    usar "std/validar"
+    si !es_rut("12.345.678-5") { decir "Revisa el RUT" }
+    decir formatear_rut("123456785")              # 12.345.678-5
+    decir tarjeta_marca("4111 1111 1111 1111")    # Visa
+    fijo r = revisar_documento("curp", dato)      # { ok, valor, error }
+
+  Hay es_rut (Chile), es_cuit (Argentina, también CUIL), es_dni, es_nie y es_cif (España), es_curp
+  y es_rfc (México), es_nit (Colombia), es_ruc_pe (Perú), es_cedula_ec (Ecuador), es_cedula_uy
+  (Uruguay), es_cedula_do (República Dominicana), es_ruc_py (Paraguay), es_rif (Venezuela),
+  es_nit_gt (Guatemala), es_tarjeta, es_iban, es_clabe (México) y es_cbu (Argentina).
+
+  Todos aceptan puntos, guiones y espacios, y comprueban los dígitos verificadores: descubren un
+  número mal copiado. No dicen si existe ni de quién es: eso solo lo sabe cada registro.
+
+  Para correos, direcciones web y campos obligatorios está std/validate.
+###
+
+accion _limpio(t: any) -> text => upper(regex.replace("[\\s.,-]", "", text(t)))
+accion _cifras(t: text) -> [int] => map(split(t, ""), \c => int(c))
+accion _son(t: text, patron: text) -> bool => regex.is_match("^" + patron + "$", t)
+
+# Suma cada cifra por su peso.
+accion _pesada(t: text, pesos: [int]) -> int => sum(map(0..len(pesos), \i => int(t[i]) * pesos[i]))
+
+accion _fecha_real(anio: int, mes: int, dia: int) -> bool => intentar(\() => time.make({ anio: anio, mes: mes, dia: dia }, verdadero)).ok
+
+# ---------- Chile ----------
+
+# El dígito verificador de un RUT: rut_digito(12345678) es "5".
+accion rut_digito(numero: any) -> text {
+    dato [suma, peso] = [0, 2]
+    bucle c en reverse(_cifras(_limpio(numero))) {
+        suma += c * peso
+        peso = si peso == 7 { 2 } sino { peso + 1 }
+    }
+    fijo d = 11 - suma % 11
+    dar si d == 11 { "0" } sino si d == 10 { "K" } sino { text(d) }
+}
+
+accion es_rut(t: any) -> bool {
+    fijo n = _limpio(t)
+    dar _son(n, "[1-9][0-9]\{5,8\}[0-9K]") && rut_digito(cortar(n, 0, -1)) == n[len(n) - 1]
+}
+
+accion formatear_rut(t: any) -> text {
+    si !es_rut(t) => fallar("'{t}' no es un RUT válido")
+    fijo n = _limpio(t)
+    dar "{int(cortar(n, 0, -1)):miles}-{n[len(n) - 1]}"
+}
+
+# ---------- Argentina ----------
+
+accion es_cuit(t: any) -> bool {
+    fijo n = _limpio(t)
+    si !_son(n, "(20|23|24|25|26|27|30|33|34|50|51|55)[0-9]\{9\}") => dar falso
+    fijo d = 11 - _pesada(n, [5, 4, 3, 2, 7, 6, 5, 4, 3, 2]) % 11
+    dar int(n[10]) == (si d == 11 { 0 } sino si d == 10 { 9 } sino { d })
+}
+
+accion formatear_cuit(t: any) -> text {
+    si !es_cuit(t) => fallar("'{t}' no es un CUIT válido")
+    fijo n = _limpio(t)
+    dar "{cortar(n, 0, 2)}-{cortar(n, 2, 10)}-{n[10]}"
+}
+
+# La clave de una cuenta bancaria, de 22 cifras.
+accion es_cbu(t: any) -> bool {
+    fijo n = _limpio(t)
+    si !_son(n, "[0-9]\{22\}") => dar falso
+    fijo banco = (10 - _pesada(n, [7, 1, 3, 9, 7, 1, 3]) % 10) % 10
+    fijo cuenta = (10 - _pesada(cortar(n, 8), [3, 9, 7, 1, 3, 9, 7, 1, 3, 9, 7, 1, 3]) % 10) % 10
+    dar banco == int(n[7]) && cuenta == int(n[21])
+}
+
+# ---------- España ----------
+
+fijo _LETRAS_DNI = "TRWAGMYFPDXBNJZSQVHLCKE"
+
+accion es_dni(t: any) -> bool {
+    fijo n = _limpio(t)
+    dar _son(n, "[0-9]\{8\}[A-Z]") && _LETRAS_DNI[int(cortar(n, 0, 8)) % 23] == n[8]
+}
+
+accion es_nie(t: any) -> bool {
+    fijo n = _limpio(t)
+    dar _son(n, "[XYZ][0-9]\{7\}[A-Z]") && _LETRAS_DNI[int(text(posicion("XYZ", n[0])) + cortar(n, 1, 8)) % 23] == n[8]
+}
+
+# El número de una empresa u organización. NIF es el DNI, el NIE o este, según quién sea.
+accion es_cif(t: any) -> bool {
+    fijo n = _limpio(t)
+    si !_son(n, "[ABCDEFGHJNPQRSUVW][0-9]\{7\}[0-9A-J]") => dar falso
+    dato suma = 0
+    bucle i, c en _cifras(cortar(n, 1, 8)) { suma += si i % 2 == 1 { c } sino { c * 2 / 10 + c * 2 % 10 } }
+    fijo d = (10 - suma % 10) % 10
+    fijo final = n[8]
+    fijo con_letra = final == "JABCDEFGHI"[d]
+    fijo con_cifra = final == text(d)
+    dar si contains("PQRSNW", n[0]) || cortar(n, 1, 3) == "00" { con_letra } sino si contains("ABEH", n[0]) { con_cifra } sino { con_letra || con_cifra }
+}
+
+# ---------- México ----------
+
+fijo _ESTADOS = split("AS BC BS CC CS CH CL CM CX DF DG GT GR HG JC MC MN MS NT NL OC PL QT QR SP SL SR TC TS TL VZ YN ZS NE", " ")
+
+accion es_curp(t: any) -> bool {
+    fijo n = _limpio(t)
+    si !_son(n, "[A-ZÑ][AEIOUX][A-ZÑ]\{2\}[0-9]\{6\}[HMX][A-Z]\{2\}[A-ZÑ]\{3\}[0-9A-Z][0-9]") => dar falso
+    si !contains(_ESTADOS, cortar(n, 11, 13)) => dar falso
+    # La penúltima dice el siglo: una cifra hasta 1999 y una letra después.
+    fijo siglo = si contains("0123456789", n[16]) { 1900 } sino { 2000 }
+    si !_fecha_real(siglo + int(cortar(n, 4, 6)), int(cortar(n, 6, 8)), int(cortar(n, 8, 10))) => dar falso
+    fijo suma = sum(map(0..17, \i => posicion("0123456789ABCDEFGHIJKLMNÑOPQRSTUVWXYZ", n[i]) * (18 - i)))
+    dar (10 - suma % 10) % 10 == int(n[17])
+}
+
+# De una persona (13) o de una empresa (12), con su homoclave. Hay algunos RFC de verdad cuyo
+# último dígito no calza con la fórmula: por eso solo se comprueba con estricto: verdadero.
+accion es_rfc(t: any, estricto: bool = falso) -> bool {
+    fijo n = _limpio(t)
+    si !_son(n, "[A-ZÑ&]\{3,4\}[0-9]\{6\}[0-9A-Z]\{2\}[0-9A]") => dar falso
+    fijo k = len(n) - 9
+    fijo [a, m, d] = map([k, k + 2, k + 4], \i => int(cortar(n, i, i + 2)))
+    si !_fecha_real(1900 + a, m, d) && !_fecha_real(2000 + a, m, d) => dar falso
+    si !estricto => dar verdadero
+    fijo letras = si len(n) == 12 { " " + cortar(n, 0, 11) } sino { cortar(n, 0, 12) }
+    fijo suma = sum(map(0..12, \i => posicion("0123456789ABCDEFGHIJKLMN&OPQRSTUVWXYZ Ñ", letras[i]) * (13 - i)))
+    dar "0123456789A"[(11 - suma % 11) % 11] == n[len(n) - 1]
+}
+
+# La clave de una cuenta bancaria, de 18 cifras.
+accion es_clabe(t: any) -> bool {
+    fijo n = _limpio(t)
+    si !_son(n, "[0-9]\{18\}") => dar falso
+    fijo suma = sum(map(0..17, \i => int(n[i]) * [3, 7, 1][i % 3] % 10))
+    dar (10 - suma % 10) % 10 == int(n[17])
+}
+
+# ---------- Otros países ----------
+
+# El NIT con su dígito al final: "900.373.913-4".
+accion es_nit(t: any) -> bool {
+    fijo n = _limpio(t)
+    si !_son(n, "[0-9]\{8,16\}") => dar falso
+    fijo pesos = [3, 7, 13, 17, 19, 23, 29, 37, 41, 43, 47, 53, 59, 67, 71]
+    fijo suma = sum(map(0..len(n) - 1, \i => int(n[len(n) - 2 - i]) * pesos[i])) % 11
+    dar int("01987654321"[suma]) == int(n[len(n) - 1])
+}
+
+accion es_ruc_pe(t: any) -> bool {
+    fijo n = _limpio(t)
+    dar _son(n, "(10|15|17|20)[0-9]\{9\}") && (11 - _pesada(n, [5, 4, 3, 2, 7, 6, 5, 4, 3, 2]) % 11) % 10 == int(n[10])
+}
+
+accion es_cedula_ec(t: any) -> bool {
+    fijo n = _limpio(t)
+    si !_son(n, "[0-9]\{10\}") => dar falso
+    fijo provincia = int(cortar(n, 0, 2))
+    dar ((provincia >= 1 && provincia <= 24) || provincia == 30) && int(n[2]) <= 6 && _luhn(n)
+}
+
+accion es_cedula_uy(t: any) -> bool {
+    fijo n = _limpio(regex.replace("/", "", text(t)))
+    si !_son(n, "[0-9]\{7,8\}") => dar falso
+    fijo completa = si len(n) == 7 { "0" + n } sino { n }
+    dar (10 - _pesada(completa, [2, 9, 8, 7, 6, 3, 4]) % 10) % 10 == int(completa[7])
+}
+
+accion es_cedula_do(t: any) -> bool {
+    fijo n = _limpio(t)
+    dar _son(n, "[0-9]\{11\}") && _luhn(n)
+}
+
+accion es_ruc_py(t: any) -> bool {
+    fijo n = _limpio(t)
+    si !_son(n, "[0-9]\{5,9\}") => dar falso
+    fijo suma = sum(map(0..len(n) - 1, \i => int(n[len(n) - 2 - i]) * (i + 2)))
+    dar (11 - suma % 11) % 11 % 10 == int(n[len(n) - 1])
+}
+
+accion es_rif(t: any) -> bool {
+    fijo n = _limpio(t)
+    si !_son(n, "[VEJPG][0-9]\{9\}") => dar falso
+    fijo suma = ({ V: 4, E: 8, J: 12, P: 16, G: 20 }[n[0]] + _pesada(cortar(n, 1), [3, 2, 7, 6, 5, 4, 3, 2])) % 11
+    dar int("00987654321"[suma]) == int(n[9])
+}
+
+accion es_nit_gt(t: any) -> bool {
+    fijo n = _limpio(t)
+    si !_son(n, "[0-9]\{1,11\}[0-9K]") => dar falso
+    fijo suma = sum(map(0..len(n) - 1, \i => int(n[len(n) - 2 - i]) * (i + 2)))
+    fijo d = (11 - suma % 11) % 11
+    dar (si d == 10 { "K" } sino { text(d) }) == n[len(n) - 1]
+}
+
+# ---------- Tarjetas y cuentas ----------
+
+# La cuenta de Luhn: cada segunda cifra, desde el final, vale el doble.
+accion _luhn(n: text) -> bool {
+    dato suma = 0
+    bucle i, c en reverse(_cifras(n)) { suma += si i % 2 == 0 { c } sino { c * 2 / 10 + c * 2 % 10 } }
+    dar suma % 10 == 0
+}
+
+accion es_tarjeta(t: any) -> bool {
+    fijo n = _limpio(t)
+    dar _son(n, "[0-9]\{12,19\}") && !_son(n, "0+") && _luhn(n)
+}
+
+# "Visa", "Mastercard", "American Express"... o "" si no se reconoce. No revisa el número.
+accion tarjeta_marca(t: any) -> text {
+    fijo n = _limpio(t)
+    si !_son(n, "[0-9]\{12,19\}") => dar ""
+    fijo [dos, tres, cuatro] = map([2, 3, 4], \k => int(cortar(n, 0, k)))
+    si n[0] == "4" && contains([13, 16, 19], len(n)) => dar "Visa"
+    si len(n) == 16 && ((dos >= 51 && dos <= 55) || (cuatro >= 2221 && cuatro <= 2720)) => dar "Mastercard"
+    si len(n) == 15 && (dos == 34 || dos == 37) => dar "American Express"
+    si dos == 36 || dos == 38 || (tres >= 300 && tres <= 305) => dar "Diners Club"
+    si cuatro >= 3528 && cuatro <= 3589 => dar "JCB"
+    si cuatro == 6011 || dos == 65 || (tres >= 644 && tres <= 649) => dar "Discover"
+    si dos == 62 => dar "UnionPay"
+    dar si contains([50, 56, 57, 58, 63, 67], dos) { "Maestro" } sino { "" }
+}
+
+# Para mostrarla sin revelarla: "**** **** **** 1111".
+accion ocultar_tarjeta(t: any) -> text {
+    fijo n = _limpio(t)
+    si !_son(n, "[0-9]\{12,19\}") => fallar("Eso no es un número de tarjeta")
+    dar "**** **** **** " + cortar(n, -4)
+}
+
+# Cuántas letras tiene un IBAN en cada país.
+fijo _IBAN = "AD24 AE23 AL28 AT20 AZ28 BA20 BE16 BG22 BH22 BR29 BY28 CH21 CR22 CY28 CZ24 DE22 DK18 DO28 EE20 EG29 ES24 FI18 FO18 FR27 GB22 GE22 GI23 GL18 GR27 GT28 HR21 HU28 IE22 IL23 IQ23 IS26 IT27 JO30 KW30 KZ20 LB28 LC32 LI21 LT20 LU20 LV21 MC27 MD24 ME22 MK19 MR27 MT31 MU30 NL18 NO15 PK24 PL28 PS29 PT25 QA29 RO24 RS22 SA24 SC31 SE24 SI19 SK24 SM27 ST25 SV28 TN24 TR26 UA29 VA22 VG24 XK20"
+
+accion es_iban(t: any) -> bool {
+    fijo n = _limpio(t)
+    si !_son(n, "[A-Z]\{2\}[0-9]\{2\}[0-9A-Z]\{10,30\}") || !contains(_IBAN, "{cortar(n, 0, 2)}{len(n)}") => dar falso
+    # Las primeras cuatro van al final, y cada letra vale un número: A es 10, B es 11...
+    dato resto = 0
+    bucle c en cortar(n, 4) + cortar(n, 0, 4) {
+        fijo v = codigo(c) - (si codigo(c) < 65 { 48 } sino { 55 })
+        resto = (resto * (si v > 9 { 100 } sino { 10 }) + v) % 97
+    }
+    dar resto == 1
+}
+
+# De a cuatro letras, como se escribe: "ES91 2100 0418 4502 0005 1332".
+accion formatear_iban(t: any) -> text {
+    si !es_iban(t) => fallar("'{t}' no es un IBAN válido")
+    fijo n = _limpio(t)
+    dar join(map(0..(len(n) + 3) / 4, \i => cortar(n, i * 4, i * 4 + 4)), " ")
+}
+
+# ---------- Cualquiera, por su nombre ----------
+
+fijo _DOCUMENTOS = {
+    rut: es_rut, cuit: es_cuit, cuil: es_cuit, dni: es_dni, nie: es_nie, cif: es_cif, nif: \t => es_dni(t) || es_nie(t) || es_cif(t), curp: es_curp, rfc: \t => es_rfc(t), nit: es_nit, ruc_pe: es_ruc_pe, cedula_ec: es_cedula_ec,
+    cedula_uy: es_cedula_uy, cedula_do: es_cedula_do, ruc_py: es_ruc_py, rif: es_rif, nit_gt: es_nit_gt, tarjeta: es_tarjeta, iban: es_iban, clabe: es_clabe, cbu: es_cbu
+}
+
+# Para un formulario: { ok, valor, error }, con el valor ordenado o el mensaje que corresponde.
+accion revisar_documento(tipo: text, t: any) -> map {
+    fijo clave = lower(tipo)
+    fijo revisar = _DOCUMENTOS[clave] ?? fallar("No conozco el documento '{tipo}'. Hay: {join(claves(_DOCUMENTOS), ", ")}")
+    si trim(text(t ?? "")) == "" => dar { ok: falso, valor: "", error: "Falta escribirlo" }
+    si !revisar(t) => dar { ok: falso, valor: text(t), error: "No es válido: revisa que esté bien copiado" }
+    dar { ok: verdadero, valor: segun clave { "rut" => formatear_rut(t), "cuit" | "cuil" => formatear_cuit(t), "iban" => formatear_iban(t), _ => _limpio(t) }, error: "" }
+}

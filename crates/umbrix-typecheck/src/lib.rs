@@ -679,7 +679,7 @@ impl TypeChecker {
                             .chain(self.contracts.keys())
                             .chain(self.enums.keys())
                             .map(String::as_str)
-                            .chain(["int", "float", "text", "bool", "map", "tensor", "any"]);
+                            .chain(["int", "float", "text", "bytes", "bool", "map", "tensor", "any"]);
                         did_you_mean(name, names)
                     });
                     self.error(format!("El tipo '{}' no existe", name), span, hint);

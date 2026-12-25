@@ -313,6 +313,7 @@ impl TypeChecker {
                 ExprKind::Spread(inner) => match self.expr(inner) {
                     Type::List(t) => *t,
                     Type::Text => Type::Text,
+                    Type::Bytes => Type::Int,
                     Type::Any => Type::Any,
                     other => {
                         self.error(
@@ -717,6 +718,7 @@ impl TypeChecker {
             ),
             Type::List(inner) => (Type::Int, "El índice debe ser 'int'", (**inner).clone()),
             Type::Text => (Type::Int, "El índice debe ser 'int'", Type::Text),
+            Type::Bytes => (Type::Int, "El índice debe ser 'int'", Type::Int),
             // A number, or a tensor with one axis less: only its shape tells.
             Type::Tensor => (Type::Int, "El índice debe ser 'int'", Type::Any),
             Type::Any => return Type::Any,
@@ -832,6 +834,7 @@ impl TypeChecker {
                     (Type::Number, t) | (t, Type::Number) if is_number(t) => return Type::Number,
                     (x, y) if is_number(x) && is_number(y) => return Type::Float,
                     (Type::Text, Type::Text) if op == BinaryOp::Add => return Type::Text,
+                    (Type::Bytes, Type::Bytes) if op == BinaryOp::Add => return Type::Bytes,
                     (Type::Tensor, t) | (t, Type::Tensor) if is_number(t) || *t == Type::Tensor => {
                         return Type::Tensor
                     }
@@ -849,7 +852,7 @@ impl TypeChecker {
                 let possible = |t: &Type| {
                     is_number(t)
                         || matches!(t, Type::Any | Type::Tensor)
-                        || (*t == Type::Text && op == BinaryOp::Add)
+                        || (matches!(t, Type::Text | Type::Bytes) && op == BinaryOp::Add)
                 };
                 if (a == Type::Any || b == Type::Any) && possible(&a) && possible(&b) {
                     return Type::Any;

@@ -1,0 +1,143 @@
+# std/finanzas, std/matrices, std/grafos, std/geometria, std/audio y std/fisica. Las cuentas se
+# compararon con Python (decimal, numpy, networkx, shapely) en cientos de casos al azar.
+usar "std/test"
+usar "std/finanzas"
+usar "std/matrices"
+usar "std/grafos"
+usar "std/geometria"
+usar "std/audio"
+usar "std/fisica"
+usar "std/decimal"
+
+accion casi(a: any, b: any) -> bool => math.abs(float(a) - float(b)) <= 0.000000001 * math.max(1.0, math.abs(float(b)))
+accion textos(l: any) -> [text] => map(l, \x => text(x))
+
+# ---------- Finanzas ----------
+fijo tabla = tabla_prestamo(5000000, "1.2", 24)
+test_igual("cuota", textos([cuota_prestamo(5000000, "1.2", 24), cuota_prestamo(1000, 0, 3, decimales: 2), cuota_prestamo("1000", "1", 1, decimales: 2)]), ["241010", "333.33", "1010.00"])
+test_igual("la tabla cuadra", textos([tabla[23].saldo, sum(map(tabla, \c => c.capital)), resumen_prestamo(tabla).total]), ["0", "5000000", "5784251"])
+test_igual("alemán", textos(map(tabla_prestamo(1000, 10, 4, sistema: "aleman"), \c => c.cuota)), ["350", "325", "300", "275"])
+test_igual("americano", textos(map(tabla_prestamo(1000, 10, 3, sistema: "americano"), \c => c.cuota)), ["100", "100", "1100"])
+test_igual("tasas", textos([tasa_mensual(12).sin_ceros(), tasa_anual(1)]), ["1", "12.6825"])
+test_igual("ahorro", textos([interes_simple(1000, 5, 3), valor_futuro(1000, 10, 3), valor_futuro(0, 1, 12, aporte: 100, decimales: 2)]), ["150", "1331", "1268.25"])
+test_igual("inversión", [text(valor_actual_neto([-1000, 500, 400, 300, 100], 10, 2)), tasa_interna([-1000, 500, 400, 300, 100])], ["78.82", 14.48884428])
+test_igual("impuestos", map([impuesto_sumar(9990, 19), impuesto_separar(11900, 19), impuesto_separar("9.99", "21", 2)], \i => "{i.neto}+{i.impuesto}={i.total}"), ["9990+1898=11888", "10000+1900=11900", "8.26+1.73=9.99"])
+test_igual("tramos", textos([impuesto_tramos(50000, [[10000, 0], [40000, 10], [nulo, 20]]), impuesto_tramos(5000, [[10000, 0], [nulo, 20]])]), ["5000", "0"])
+test_igual("depreciación", map(depreciacion_lineal(1000, 100, 7), \a => text(a.vale))[6], "100")
+test_falla("sin tasa interna", \() => tasa_interna([100, 200]), "no tienen una tasa interna")
+test_falla("plazo imposible", \() => cuota_prestamo(1000, 1, 0), "de 1 a 2400")
+
+# ---------- Matrices ----------
+fijo a = matriz_nueva([[2, 1], [1, 3]])
+test_igual("resolver", a.resolver([5, 10]), [1, 3])
+test_igual("determinante", map([a, matriz_nueva([[1, 2], [2, 4]]), matriz_nueva([[0, 1], [1, 0]])], \m => m.determinante()), [5, 0, -1])
+test_verdad("inversa", (a * a.inversa()).parecida(matriz_identidad(2)))
+test_igual("operaciones", [(a + a * 2 - a) == a * 2, a.potencia(3).filas, (a * [1, 1]).columna(0), a.transpuesta() == a, a.traza()], [verdadero, [[15, 20], [20, 35]], [3, 4], verdadero, 5])
+fijo e = matriz_nueva([[2, 0, 0], [0, 3, 4], [0, 4, 9]]).autovalores()
+test_verdad("autovalores", casi(e.valores[0], 11) && casi(e.valores[1], 2) && casi(e.valores[2], 1))
+test_verdad("mínimos cuadrados", casi(minimos_cuadrados([[1, 1], [1, 2], [1, 3]], [3, 5, 7])[1], 2))
+test_igual("rango", map([[[1, 2], [2, 4]], [[1, 0, 0], [0, 1, 0]], [[0, 0], [0, 0]]], \m => matriz_nueva(m).rango()), [1, 2, 0])
+test_igual("se muestra", text(matriz_nueva([[1, -2.5], [10, 0]])), "[  1  -2.5 ]\n[ 10     0 ]")
+si intentar(\() => tensor.ceros([1])).ok {
+    test_igual("ida y vuelta con tensor", matriz_nueva((a * a).a_tensor()) == a * a, verdadero)
+}
+test_falla("sin solución", \() => matriz_nueva([[1, 2], [2, 4]]).resolver([1, 2]), "no tiene una solución única")
+test_falla("medidas", \() => a * matriz_nueva([[1, 2, 3]]), "No se pueden multiplicar una de 2x2 y una de 1x3")
+test_falla("dispareja", \() => matriz_nueva([[1], [1, 2]]), "la misma cantidad")
+
+# ---------- Grafos ----------
+fijo g = grafo_nuevo().unir("a", "b", 4).unir("b", "c", 1).unir("a", "c", 2).unir("c", "d", 7).nodo("z")
+test_igual("camino", [g.camino("a", "b"), g.camino("a", "z"), g.distancias("a")["d"]], [{ distancia: 3, camino: ["a", "c", "b"] }, nulo, 9])
+test_igual("árbol mínimo", g.arbol_minimo().total, 10)
+test_igual("grupos", [g.grupos(), g.es_conexo()], [[["a", "b", "c", "d"], ["z"]], falso])
+fijo tareas = grafo_nuevo(dirigido: verdadero).unir("comprar", "cocinar").unir("cocinar", "comer").unir("comprar", "comer")
+test_igual("orden", tareas.orden(), ["comprar", "cocinar", "comer"])
+test_falla("sin orden", \() => tareas.unir("comer", "comprar").orden(), "dan una vuelta: comprar -> cocinar -> comer -> comprar")
+fijo tubos = grafo_nuevo(dirigido: verdadero).unir("s", "a", 10).unir("s", "b", 5).unir("a", "b", 15).unir("a", "t", 5).unir("b", "t", 10)
+test_igual("flujo", tubos.flujo_maximo("s", "t").total, 15)
+test_igual("recorridos", [tubos.a_lo_ancho("s"), tubos.a_lo_profundo("s")], [["s", "a", "b", "t"], ["s", "a", "b", "t"]])
+test_igual("pesos negativos", grafo_nuevo(dirigido: verdadero).unir("a", "b", 5).unir("a", "c", 2).unir("b", "c", -4).distancias("a"), { a: 0, b: 5, c: 1 })
+test_falla("vuelta negativa", \() => grafo_nuevo(dirigido: verdadero).unir("a", "b", 1).unir("b", "a", -2).distancias("a"), "peso negativo")
+test_falla("nodo que no hay", \() => g.camino("a", "x"), "no tiene el nodo 'x'")
+fijo laberinto = ["..#.", "..#.", "...."]
+fijo salida = buscar_camino([0, 0], \l => l == [3, 0], \l => map(filter([[l[0] + 1, l[1]], [l[0] - 1, l[1]], [l[0], l[1] + 1], [l[0], l[1] - 1]], \p => p[0] >= 0 && p[0] < 4 && p[1] >= 0 && p[1] < 3 && laberinto[p[1]][p[0]] == "."), \p => [p, 1]), \l => 3 - l[0] + l[1])
+test_igual("laberinto", [salida?.costo, len(salida?.camino ?? [])], [7, 8])
+fijo cola = ColaPrioridad {}
+bucle x en [5, 1, 4, 1, 3] { cola.agregar(x, "c{x}") }
+test_igual("cola", map(0..6, \_i => cola.sacar()?.valor), [1, 1, 3, 4, 5, nulo])
+
+# ---------- Geometría ----------
+fijo tri = [[0, 0], [4, 0], [4, 3]]
+test_igual("triángulo", [geo_distancia([0, 0], [3, 4]), geo_perimetro(tri), geo_area(tri), geo_centro([[0, 0], [2, 0], [2, 2], [0, 2]])], [5, 12, 6, [1, 1]])
+test_igual("dentro", map([[1, 0.5], [0, 3], [2, 0], [4, 3], [5, 1]], \p => geo_dentro(p, tri)), [verdadero, falso, verdadero, verdadero, falso])
+test_igual("cruces", [geo_cruce([0, 0], [2, 2], [0, 2], [2, 0]), geo_cruce([0, 0], [1, 0], [0, 1], [1, 1]), geo_cruce([0, 0], [1, 0], [5, -1], [5, 1]), geo_cruce([0, 0], [1, 0], [5, -1], [5, 1], rectas: verdadero)], [[1, 1], nulo, nulo, [5, 0]])
+test_igual("envoltura", len(geo_envoltura([[0, 0], [2, 0], [1, 1], [2, 2], [0, 2], [1, 0]])), 4)
+test_igual("ángulos", map([geo_angulo([0, 0], [1, 1]), geo_angulo([0, 0], [-1, 0]), geo_angulo([0, 0], [0, -2]), geo_angulo_entre([1, 0], [0, 0], [0, 1])], \x => math.round(x, 9)), [45, 180, -90, 90])
+test_igual("girar", map(geo_girar([1, 0], 90), \x => math.round(x, 12)), [0, 1])
+test_verdad("en la Tierra", math.abs(geo_tierra(-33.45, -70.66, -35.43, -71.65) - 238.146) < 0.01)
+test_falla("latitud", \() => geo_tierra(-133, 0, 0, 0), "va de -90 a 90")
+
+# ---------- Audio ----------
+fijo s = audio_nuevo(8000).nota("La4", 0.25).silencio(0.25)
+test_igual("duración", [s.duracion(), s.largo(), s.muestra(3000)], [0.5, 4000, 0])
+# 440 hercios cruzan el cero 880 veces por segundo.
+test_igual("frecuencia", len(filter(1..2000, \i => (s.muestra(i) >= 0.0) != (s.muestra(i - 1) >= 0.0))) / 4, 55)
+fijo vuelta = audio_abrir(s.a_bytes())
+test_igual("va y vuelve", [vuelta.datos == s.datos, vuelta.frecuencia, vuelta.canales], [verdadero, 8000, 1])
+test_igual("notas", [audio_hercios("A4"), math.round(audio_hercios("Do4"), 4), audio_hercios("Reb4") == audio_hercios("do#4")], [440, 261.6256, verdadero])
+test_igual("efectos", [math.round(s.copia().normalizar(0.5).pico(), 3), s.copia().recortar(0.1, 0.2).largo(), s.copia().repetir(3).largo(), s.copia().convertir(16000, 2).canales, s.copia().velocidad(2).largo(), s.copia().eco(0.5, 0.5, 2).largo()], [0.5, 800, 12000, 2, 2000, 12000])
+test_igual("al revés dos veces", s.copia().al_reves().al_reves().datos == s.datos, verdadero)
+test_falla("no es WAV", \() => audio_abrir(bytes.de_texto("ID3 mp3 mp3 mp3")), "No es un archivo WAV")
+test_falla("WAV sin datos", \() => audio_abrir(cortar(s.a_bytes(), 0, 36)), "dañado")
+test_falla("nota rara", \() => audio_hercios("Ho4"), "No conozco la nota")
+
+# ---------- Física ----------
+fijo m = mundo_nuevo(gravedad: 1000)
+m.pared(0, 300, 500, 20)
+fijo caja = m.caja(100, 0, 20, 20, vx: 50)
+fijo pelota = m.circulo(300, 100, 10, rebote: 0.8)
+bucle 60 { m.avanzar(1.0 / 60.0) }
+test_verdad("la caja cae y se queda", caja.en_suelo && math.abs(caja.y - 280.0) < 0.5 && math.abs(caja.vy) < 20.0)
+test_verdad("el roce la frena", caja.vx < 40.0)
+dato alto = 300.0
+bucle 60 {
+    m.avanzar(1.0 / 60.0)
+    alto = math.min(alto, pelota.y)
+}
+test_verdad("la pelota rebota más bajo", alto > 110.0 && alto < 275.0)
+bucle 1200 { m.avanzar(1.0 / 60.0) }
+test_verdad("y termina quieta", math.abs(pelota.y - 290.0) < 0.5 && pelota.rapidez() < 20.0)
+
+fijo bala = mundo_nuevo()
+fijo pared = bala.pared(500, 0, 5, 100)
+fijo b = bala.circulo(10, 50, 3, vx: 20000)
+bucle 10 { bala.avanzar(1.0 / 60.0) }
+test_verdad("lo rápido no atraviesa", b.x < 500.0 && len(filter([b], \c => c.toca(pared))) == 0)
+
+fijo choque = mundo_nuevo()
+fijo [c1, c2] = [choque.circulo(0, 0, 10, vx: 100, rebote: 1), choque.circulo(50, 0, 10, rebote: 1)]
+c1.roce = 0.0
+bucle 60 { choque.avanzar(1.0 / 60.0) }
+test_verdad("choque de iguales: uno se detiene y el otro sigue", math.abs(c1.vx) < 0.001 && math.abs(c2.vx - 100.0) < 0.001)
+
+fijo p = mundo_nuevo(gravedad: 1000)
+p.plataforma(0, 100, 200)
+fijo moneda = p.sensor(80, 60, 10, 10, tipo: "moneda")
+fijo j = p.caja(80, 150, 10, 20, vy: -500)
+dato tocadas = 0
+bucle 90 {
+    p.avanzar(1.0 / 60.0)
+    bucle c en p.choques { si c.es(j, moneda) { tocadas += 1 } }
+}
+test_verdad("sube por la plataforma y se queda encima", j.en_suelo && math.abs(j.y - 80.0) < 0.5)
+test_igual("el sensor avisa y no frena", [tocadas > 0, len(p.de_tipo("moneda")), len(p.quitar_cuerpo(moneda).de_tipo("moneda"))], [verdadero, 1, 0])
+
+accion simular(cuadros: int) -> float {
+    fijo w = mundo_nuevo(gravedad: 900).bordes(300, 200)
+    fijo x = w.circulo(50, 50, 8, vx: 130, rebote: 0.9)
+    bucle cuadros { w.avanzar(2.0 / float(cuadros)) }
+    dar x.x + x.y
+}
+test_verdad("igual en un computador lento o rápido", math.abs(simular(60) - simular(240)) < 3.0)
+
+test_resumen()

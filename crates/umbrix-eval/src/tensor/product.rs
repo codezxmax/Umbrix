@@ -47,9 +47,8 @@ pub fn run_block<T: Real, const H: usize, const W: usize, const FUSED: bool>(
         for (r, left) in block.left.chunks_exact(H * depth).enumerate() {
             let down = H.min(rows - r * H);
             let mut sums = [[T::ZERO; W]; H];
-            for (l, x) in left.chunks_exact(H).zip(right.chunks_exact(W)) {
-                let l: &[T; H] = l.try_into().expect("chunks of H");
-                let x: &[T; W] = x.try_into().expect("chunks of W");
+            let (left, right) = (left.as_chunks::<H>().0, right.as_chunks::<W>().0);
+            for (l, x) in left.iter().zip(right) {
                 for i in 0..H {
                     for j in 0..W {
                         sums[i][j] = match FUSED {

@@ -794,6 +794,9 @@ impl Interpreter {
                         .map(Value::Int)
                         .zip(s.chars().map(Value::text))
                         .collect(),
+                    Value::Bytes(_) => {
+                        (0..).map(Value::Int).zip(listed(&source).unwrap_or_default()).collect()
+                    }
                     Value::Tensor(t) if t.axes() > 0 => (0..t.shape()[0])
                         .map(|i| Ok((Value::Int(i as i64), tensor::at(t, i)?)))
                         .collect::<Result<_, String>>()
@@ -857,6 +860,10 @@ impl Interpreter {
             Value::List(l) => Box::new(l.borrow().clone().into_iter()),
             Value::Text(s) => {
                 Box::new(s.chars().map(Value::text).collect::<Vec<_>>().into_iter())
+            }
+            Value::Bytes(b) => {
+                let data = b.borrow().clone();
+                Box::new(data.into_iter().map(|b| Value::Int(i64::from(b))))
             }
             // The keys, in the order they were added.
             Value::Map(m) => {
@@ -980,6 +987,7 @@ impl Interpreter {
         span: Span,
     ) -> Res<()> {
         let source = self.eval(value)?;
+        let source = as_list(source);
         let Value::List(list) = &source else {
             return Err(fail(
                 format!(
@@ -1113,10 +1121,9 @@ impl Interpreter {
                 true
             }
             Pattern::List { items, rest } => {
-                let Value::List(list) = value else {
+                let Some(list) = listed(value) else {
                     return Ok(false);
                 };
-                let list = list.borrow().clone();
                 if list.len() < items.len() || (rest.is_none() && list.len() > items.len()) {
                     return Ok(false);
                 }
@@ -1187,6 +1194,10 @@ impl Interpreter {
             Value::Text(s) => {
                 let i = usize::try_from(self.known_int(index)?).ok()?;
                 s.char_at(i).map(Value::Text)
+            }
+            Value::Bytes(b) => {
+                let i = usize::try_from(self.known_int(index)?).ok()?;
+                b.borrow().get(i).map(|b| Value::Int(i64::from(*b)))
             }
             _ => None,
         }
@@ -1269,6 +1280,7 @@ impl Interpreter {
             match &v {
                 Value::List(l) => out.extend(l.borrow().iter().cloned()),
                 Value::Text(s) => out.extend(s.chars().map(Value::text)),
+                Value::Bytes(_) => out.extend(listed(&v).unwrap_or_default()),
                 other => {
                     return Err(fail(
                         format!("'...' aquí espera una lista, no '{}'", other.type_name()),
@@ -1790,6 +1802,11 @@ impl Interpreter {
             out.push_str(y);
             return Ok(Value::Text(out));
         }
+        if let (Value::Bytes(x), Value::Bytes(y), BinaryOp::Add) = (&a, &b, op) {
+            let mut out = x.borrow().clone();
+            out.extend_from_slice(&y.borrow());
+            return Ok(crate::bytes::new(out));
+        }
         let number = |v: &Value| match v {
             Value::Int(n) => Some(*n as f64),
             Value::Float(n) => Some(*n),
@@ -1869,6 +1886,7 @@ impl Interpreter {
         let quick = match (native.hot(), args) {
             (Hot::Len, [Value::Text(s)]) => Some(Value::Int(s.char_count() as i64)),
             (Hot::Len, [Value::List(l)]) => Some(Value::Int(l.borrow().len() as i64)),
+            (Hot::Len, [Value::Bytes(b)]) => Some(Value::Int(b.borrow().len() as i64)),
             (Hot::Push, [Value::List(l), v]) => {
                 l.borrow_mut().push(v.clone());
                 Some(Value::Void)
@@ -2121,6 +2139,11 @@ fn add_in_place(old: &mut Value, more: &Value) -> bool {
         },
         (Value::Float(a), Value::Float(b)) => *a += b,
         (Value::Text(a), Value::Text(b)) => a.push_str(b),
+        // Only if nobody else sees it: `+` gives a new value.
+        (Value::Bytes(a), Value::Bytes(b)) => match Rc::get_mut(a) {
+            Some(a) => a.get_mut().extend_from_slice(&b.borrow()),
+            None => return false,
+        },
         (Value::Tensor(a), Value::Tensor(b)) => return tensor::add_in_place(a, b),
         _ => return false,
     }
@@ -2136,6 +2159,23 @@ fn compare(a: &Value, b: &Value) -> Option<Ordering> {
         (Value::Float(a), Value::Int(b)) => compare_int_float(*b, *a).map(Ordering::reverse),
         (Value::Text(a), Value::Text(b)) => Some(a.cmp(b)),
         _ => None,
+    }
+}
+
+/// The elements of a list, or the numbers of a value of bytes.
+fn listed(v: &Value) -> Option<Vec<Value>> {
+    match v {
+        Value::List(l) => Some(l.borrow().clone()),
+        Value::Bytes(b) => Some(b.borrow().iter().map(|b| Value::Int(i64::from(*b))).collect()),
+        _ => None,
+    }
+}
+
+/// A value of bytes turned into a list; the others stay as they are.
+fn as_list(v: Value) -> Value {
+    match &v {
+        Value::Bytes(_) => Value::list(listed(&v).unwrap_or_default()),
+        _ => v,
     }
 }
 
@@ -2176,6 +2216,15 @@ fn get_index(this: &Value, index: &Value, index_span: Span, span: Span) -> Res<V
                 .ok()
                 .and_then(|i| l.get(i).cloned())
                 .ok_or_else(|| out_of_range(i, l.len(), span))
+        }
+        Value::Bytes(b) => {
+            let i = int_index(index, index_span)?;
+            let b = b.borrow();
+            usize::try_from(i)
+                .ok()
+                .and_then(|i| b.get(i))
+                .map(|b| Value::Int(i64::from(*b)))
+                .ok_or_else(|| out_of_range(i, b.len(), span))
         }
         Value::Map(m) => {
             let key = text_key(index, index_span)?;
@@ -2227,6 +2276,19 @@ fn set_index(this: &Value, index: &Value, v: Value, index_span: Span, span: Span
                     let old = std::mem::replace(slot, v);
                     drop(l);
                     drop(old);
+                    Ok(())
+                }
+                None => Err(out_of_range(i, len, span)),
+            }
+        }
+        Value::Bytes(b) => {
+            let i = int_index(index, index_span)?;
+            let v = crate::bytes::checked_byte(&v).map_err(|e| fail(e, span))?;
+            let mut b = b.borrow_mut();
+            let len = b.len();
+            match usize::try_from(i).ok().and_then(|i| b.get_mut(i)) {
+                Some(slot) => {
+                    *slot = v;
                     Ok(())
                 }
                 None => Err(out_of_range(i, len, span)),

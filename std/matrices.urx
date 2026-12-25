@@ -1,0 +1,292 @@
+###
+  std/matrices.urx — Matrices: operar, resolver sistemas, inversa, determinante y autovalores
+
+    usar "std/matrices"
+    fijo a = matriz_nueva([[2, 1], [1, 3]])
+    decir a.resolver([5, 10])            # [1, 3]: 2x + y = 5, x + 3y = 10
+    decir a * a.inversa()                # la identidad
+    decir a.determinante()               # 5
+    decir a.autovalores().valores        # [3.618033988749895, 1.381966011250105]
+
+  Los números son decimales de 64 bits (unas 15 cifras). Las posiciones van desde cero: a[1, 0] se
+  escribe a.valor(1, 0).
+
+  Con más de unas cien filas conviene un tensor, que calcula en Rust: a.a_tensor() lo da, y
+  matriz_nueva(t) vuelve.
+###
+
+estructura Matriz {
+    filas: [[float]]
+
+    accion alto(self) -> int => len(self.filas)
+    accion ancho(self) -> int => len(self.filas[0])
+    accion es_cuadrada(self) -> bool => self.alto() == self.ancho()
+    accion valor(self, fila: int, columna: int) -> float => self.filas[fila][columna]
+    accion fila(self, i: int) -> [float] => cortar(self.filas[i], 0)
+    accion columna(self, j: int) -> [float] => map(self.filas, \f => f[j])
+    accion copia(self) -> Matriz => Matriz { filas: map(self.filas, \f => cortar(f, 0)) }
+
+    accion _igual_medida(self, otra: Matriz) {
+        si self.alto() != otra.alto() || self.ancho() != otra.ancho() => fallar("Para sumar o restar, las dos matrices deben medir lo mismo, y miden {self.alto()}x{self.ancho()} y {otra.alto()}x{otra.ancho()}")
+    }
+    accion _cuadrada(self) { si !self.es_cuadrada() => fallar("Esto necesita una matriz cuadrada, y mide {self.alto()}x{self.ancho()}") }
+
+    accion mas(self, otra: Matriz) -> Matriz {
+        self._igual_medida(otra)
+        dar Matriz { filas: map(0..self.alto(), \i => map(0..self.ancho(), \j => self.filas[i][j] + otra.filas[i][j])) }
+    }
+    accion menos(self, otra: Matriz) -> Matriz => self.mas(otra.por(-1))
+    accion negar(self) -> Matriz => self.por(-1)
+
+    # Por un número, por otra matriz o por una lista, que se toma como columna.
+    accion por(self, otra: any) -> Matriz {
+        si contains(["int", "float"], type_of(otra)) {
+            fijo k = float(otra)
+            dar Matriz { filas: map(self.filas, \f => map(f, \x => x * k)) }
+        }
+        fijo b = si type_of(otra) == "list" { matriz_nueva(map(otra, \x => [x])) } sino { otra }
+        si self.ancho() != b.alto() => fallar("No se pueden multiplicar una de {self.alto()}x{self.ancho()} y una de {b.alto()}x{b.ancho()}: el ancho de la primera debe ser el alto de la segunda")
+        fijo columnas = b.transpuesta().filas
+        dar Matriz { filas: map(self.filas, \f => map(columnas, \c => _producto(f, c))) }
+    }
+
+    accion igual(self, otra: any) -> bool => type_of(otra) == "Matriz" && self.filas == otra.filas
+    # Si se parecen, sin contar los errores de redondeo.
+    accion parecida(self, otra: Matriz, error: float = 0.000000001) -> bool =>
+        self.alto() == otra.alto() && self.ancho() == otra.ancho() && self.menos(otra).norma() <= error * math.max(1.0, self.norma())
+
+    accion transpuesta(self) -> Matriz => Matriz { filas: map(0..self.ancho(), \j => self.columna(j)) }
+
+    accion a_tensor(self) -> tensor => tensor.crear(self.filas)
+
+    # Raíz de la suma de los cuadrados de todos sus números.
+    accion norma(self) -> float => math.sqrt(sum(map(self.filas, \f => _producto(f, f))))
+
+    accion traza(self) -> float {
+        self._cuadrada()
+        dar sum(map(0..self.alto(), \i => self.filas[i][i]))
+    }
+
+    # La separa en dos matrices triangulares, guardadas juntas, y el orden de sus filas.
+    accion _separar(self) -> map {
+        self._cuadrada()
+        fijo n = self.alto()
+        fijo a = self.copia().filas
+        fijo orden = map(0..n, \i => i)
+        dato signo = 1.0
+        # Más chico que esto, con números de este tamaño, es un cero mal redondeado.
+        fijo piso = reducir(a, 0.0, \m, f => reducir(f, m, \k, x => math.max(k, math.abs(x)))) * float(n) * 0.0000000000000003
+        dato es_singular = falso
+        bucle k en 0..n {
+            # El número más grande de la columna pierde menos cifras al dividir.
+            dato mejor = k
+            bucle i en k + 1..n { si math.abs(a[i][k]) > math.abs(a[mejor][k]) { mejor = i } }
+            si math.abs(a[mejor][k]) <= piso {
+                es_singular = verdadero
+                seguir
+            }
+            si mejor != k {
+                fijo [f, o] = [a[k], orden[k]]
+                a[k] = a[mejor]
+                a[mejor] = f
+                orden[k] = orden[mejor]
+                orden[mejor] = o
+                signo = -signo
+            }
+            fijo de_k = a[k]
+            bucle i en k + 1..n {
+                fijo f = a[i]
+                fijo veces = f[k] / de_k[k]
+                f[k] = veces
+                si veces != 0.0 { bucle j en k + 1..n { f[j] = f[j] - veces * de_k[j] } }
+            }
+        }
+        dar { a: a, orden: orden, signo: signo, singular: es_singular }
+    }
+
+    accion determinante(self) -> float {
+        fijo s = self._separar()
+        dar si s.singular { 0.0 } sino { reducir(0..self.alto(), s.signo, \d, i => d * s.a[i][i]) }
+    }
+
+    # Los x que cumplen self * x = b. Con una lista da una lista; con una matriz, otra.
+    accion resolver(self, b: any) {
+        fijo s = self._separar()
+        si s.singular => fallar("El sistema no tiene una solución única: una de sus ecuaciones sale de las otras")
+        fijo n = self.alto()
+        si type_of(b) == "list" {
+            si len(b) != n => fallar("Hay {n} ecuaciones y {len(b)} resultados")
+            dar _sustituir(s, map(b, \x => float(x)))
+        }
+        si b.alto() != n => fallar("Hay {n} ecuaciones y {b.alto()} filas de resultados")
+        dar Matriz { filas: map(b.transpuesta().filas, \c => _sustituir(s, c)) }.transpuesta()
+    }
+
+    accion inversa(self) -> Matriz {
+        si self._separar().singular => fallar("Esta matriz no tiene inversa: su determinante es cero")
+        dar self.resolver(matriz_identidad(self.alto()))
+    }
+
+    # Cuántas de sus filas dicen algo que no dicen las otras.
+    accion rango(self) -> int {
+        fijo a = self.copia().filas
+        fijo piso = self.norma() * float(math.max(self.alto(), self.ancho())) * 0.00000000000001
+        dato r = 0
+        bucle j en 0..self.ancho() {
+            si r >= self.alto() => parar
+            dato mejor = r
+            bucle i en r + 1..self.alto() { si math.abs(a[i][j]) > math.abs(a[mejor][j]) { mejor = i } }
+            si math.abs(a[mejor][j]) <= piso => seguir
+            fijo f = a[r]
+            a[r] = a[mejor]
+            a[mejor] = f
+            bucle i en r + 1..self.alto() {
+                fijo veces = a[i][j] / a[r][j]
+                bucle k en j..self.ancho() { a[i][k] = a[i][k] - veces * a[r][k] }
+            }
+            r += 1
+        }
+        dar r
+    }
+
+    accion potencia(self, n: int) -> Matriz {
+        self._cuadrada()
+        si n < 0 => dar self.inversa().potencia(-n)
+        dato [r, b, k] = [matriz_identidad(self.alto()), self, n]
+        bucle mientras k > 0 {
+            si k % 2 == 1 { r = r.por(b) }
+            b = b.por(b)
+            k = k / 2
+        }
+        dar r
+    }
+
+    accion es_simetrica(self) -> bool => self.es_cuadrada() && self.parecida(self.transpuesta())
+
+    # De una matriz simétrica: { valores, vectores }, de mayor a menor. Cada columna de 'vectores'
+    # es el de su valor. Gira de a dos ejes hasta que fuera de la diagonal solo queda cero.
+    accion autovalores(self) -> map {
+        si !self.es_simetrica() => fallar("Solo se calculan los autovalores de una matriz simétrica")
+        fijo n = self.alto()
+        fijo a = self.copia().filas
+        fijo v = matriz_identidad(n).filas
+        fijo meta = self.norma() * self.norma() * 0.00000000000000000000000000000001
+        bucle 100 {
+            dato fuera = 0.0
+            bucle p en 0..n { bucle q en p + 1..n { fuera += a[p][q] * a[p][q] } }
+            si fuera <= meta => parar
+            bucle p en 0..n {
+                bucle q en p + 1..n {
+                    si a[p][q] != 0.0 {
+                        fijo giro = (a[q][q] - a[p][p]) / (2.0 * a[p][q])
+                        fijo t = (si giro >= 0.0 { 1.0 } sino { -1.0 }) / (math.abs(giro) + math.sqrt(giro * giro + 1.0))
+                        fijo c = 1.0 / math.sqrt(t * t + 1.0)
+                        fijo s = t * c
+                        bucle k en 0..n {
+                            fijo [x, y] = [a[k][p], a[k][q]]
+                            a[k][p] = c * x - s * y
+                            a[k][q] = s * x + c * y
+                        }
+                        bucle k en 0..n {
+                            fijo [x, y] = [a[p][k], a[q][k]]
+                            a[p][k] = c * x - s * y
+                            a[q][k] = s * x + c * y
+                        }
+                        bucle k en 0..n {
+                            fijo [x, y] = [v[k][p], v[k][q]]
+                            v[k][p] = c * x - s * y
+                            v[k][q] = s * x + c * y
+                        }
+                    }
+                }
+            }
+        }
+        fijo orden = ordenar_por(0..n, \i => -a[i][i])
+        dar { valores: map(orden, \i => a[i][i]), vectores: Matriz { filas: map(v, \f => map(orden, \i => f[i])) } }
+    }
+
+    accion a_texto(self) -> text => self._mostrar(\x => text(math.round(x, 6) + 0.0))
+    accion con_formato(self, formato: text) -> text => self._mostrar(\x => formatear(x, formato))
+    # Las columnas quedan alineadas a la derecha.
+    accion _mostrar(self, escribir: any) -> text {
+        fijo celdas = map(self.filas, \f => map(f, \x => escribir(si x == 0.0 { 0.0 } sino { x })))
+        fijo anchos = map(0..self.ancho(), \j => reducir(celdas, 0, \m, f => si len(f[j]) > m { len(f[j]) } sino { m }))
+        dar join(map(celdas, \f => "[ " + join(map(0..len(f), \j => join(map(0..anchos[j] - len(f[j]), \_i => " "), "") + f[j]), "  ") + " ]"), "\n")
+    }
+}
+
+accion _producto(a: [float], b: [float]) -> float {
+    dato s = 0.0
+    bucle i, x en a { s += x * b[i] }
+    dar s
+}
+
+accion _sustituir(s: map, b: [float]) -> [float] {
+    fijo n = len(b)
+    fijo x = map(s.orden, \i => b[i])
+    bucle i en 0..n {
+        fijo f = s.a[i]
+        dato t = x[i]
+        bucle j en 0..i { t = t - f[j] * x[j] }
+        x[i] = t
+    }
+    bucle i en n - 1..=0 paso -1 {
+        fijo f = s.a[i]
+        dato t = x[i]
+        bucle j en i + 1..n { t = t - f[j] * x[j] }
+        x[i] = t / f[i]
+    }
+    dar x
+}
+
+# De una lista de filas, o de un tensor de dos ejes.
+accion matriz_nueva(origen: any) -> Matriz {
+    fijo filas = si type_of(origen) == "tensor" { tensor.lista(origen) } sino { origen }
+    si type_of(filas) != "list" => fallar("Una matriz se hace con una lista de filas, no con '{type_of(origen)}'")
+    si len(filas) == 0 || type_of(filas[0]) != "list" || len(filas[0]) == 0 => fallar("Una matriz se escribe como una lista de filas con números: [[1, 2], [3, 4]]")
+    si len(filter(filas, \f => len(f) != len(filas[0]))) > 0 => fallar("Todas las filas de una matriz tienen la misma cantidad de números")
+    dar Matriz { filas: map(filas, \f => map(f, \x => float(x))) }
+}
+
+accion matriz_identidad(n: int) -> Matriz => _hacer(n, n, \i, j => si i == j { 1.0 } sino { 0.0 })
+accion matriz_ceros(alto: int, ancho: int) -> Matriz => _hacer(alto, ancho, \_i, _j => 0.0)
+
+accion _hacer(alto: int, ancho: int, valor: accion) -> Matriz {
+    # Se avisa antes de empezar: una medida enorme llenaría la memoria.
+    si alto < 1 || ancho < 1 || alto > 10000000 / ancho => fallar("Una matriz tiene de 1 a 10 millones de números, y esa es de {alto}x{ancho}")
+    dar Matriz { filas: map(0..alto, \i => map(0..ancho, \j => valor(i, j))) }
+}
+
+# Los coeficientes que mejor explican 'y' a partir de las columnas de 'x', cuando hay más datos que
+# incógnitas:  minimos_cuadrados([[1, 1], [1, 2], [1, 3]], [2, 4, 6.1])
+accion minimos_cuadrados(x: any, y: [any]) -> [float] {
+    fijo a = si type_of(x) == "Matriz" { x } sino { matriz_nueva(x) }
+    si len(y) != a.alto() => fallar("Hay {a.alto()} filas de datos y {len(y)} resultados")
+    si a.alto() < a.ancho() => fallar("Hacen falta al menos {a.ancho()} filas de datos para {a.ancho()} incógnitas")
+    # Cada columna se deja perpendicular a las anteriores: pierde muchas menos cifras que
+    # multiplicar la matriz por sí misma.
+    fijo n = a.ancho()
+    fijo columnas = a.transpuesta().filas
+    fijo r = matriz_ceros(n, n).filas
+    dato resto = map(y, \v => float(v))
+    fijo c = []
+    bucle j en 0..n {
+        fijo largo_antes = math.sqrt(_producto(columnas[j], columnas[j]))
+        bucle k en 0..j {
+            r[k][j] = _producto(columnas[k], columnas[j])
+            columnas[j] = map(0..a.alto(), \i => columnas[j][i] - r[k][j] * columnas[k][i])
+        }
+        fijo largo = math.sqrt(_producto(columnas[j], columnas[j]))
+        si largo <= largo_antes * 0.000000000001 => fallar("Las columnas de los datos dicen lo mismo: quita la que sale de las otras")
+        r[j][j] = largo
+        columnas[j] = map(columnas[j], \v => v / largo)
+        fijo suyo = _producto(columnas[j], resto)
+        push(c, suyo)
+        resto = map(0..a.alto(), \i => resto[i] - suyo * columnas[j][i])
+    }
+    bucle i en n - 1..=0 paso -1 {
+        bucle j en i + 1..n { c[i] = c[i] - r[i][j] * c[j] }
+        c[i] = c[i] / r[i][i]
+    }
+    dar c
+}
