@@ -1,13 +1,17 @@
 ﻿# Script reutilizable para construir Umbrix-Setup-v<version>.exe con ícono azul incrustado
-param(
-    [string]$Version = "1.1.0"
-)
-
+# Uso: powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1
+# La versión sale de Cargo.toml, para que el instalador y umbrix.exe nunca difieran.
 $ErrorActionPreference = "Stop"
-$root = (Get-Location).Path
+$root = Split-Path $PSScriptRoot -Parent
+Set-Location $root
+$Version = (Select-String -Path "Cargo.toml" -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+
+# Incluye el runtime de C: los .exe funcionan aunque el PC no tenga Visual C++ instalado.
+$env:RUSTFLAGS = "-C target-feature=+crt-static"
 
 Write-Host "[1/3] Compilando umbrix.exe y umbrix_ffi.dll en modo release..." -ForegroundColor Cyan
-cargo build --release -p umbrix-cli -p umbrix-ffi
+cargo build --release --locked -p umbrix-cli -p umbrix-ffi
+if ($LASTEXITCODE -ne 0) { throw "No se pudo compilar Umbrix" }
 
 $rcExe = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\rc.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
 $resArg = @()
@@ -20,7 +24,7 @@ if ($rcExe) {
     $resArg = @("-C", "link-arg=$resFile")
 }
 
-Write-Host "[2/3] Empaquetando 48+ modulos std/*.urx + umbrix.exe + VSIX..." -ForegroundColor Cyan
+Write-Host "[2/3] Empaquetando modulos std/*.urx + umbrix.exe + VSIX..." -ForegroundColor Cyan
 $stdEntries = Get-ChildItem "std\*.urx" | Sort-Object Name | ForEach-Object {
     $full = $_.FullName.Replace('\', '\\')
     "    (`"$($_.Name)`", include_bytes!(`"$full`")),"
@@ -42,6 +46,28 @@ const STD_FILES: &[(&str, &[u8])] = &[
 $stdBlock
 ];
 
+/// While updating, the umbrix.exe that launched us may still be closing, and Windows
+/// does not let anyone overwrite a running program.
+fn write_program(path: &std::path::Path, bytes: &[u8]) {
+    for _ in 0..40 {
+        if fs::write(path, bytes).is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    println!();
+    println!("No se pudo escribir {}.", path.display());
+    println!("Cierra los programas de Umbrix que sigan abiertos y vuelve a ejecutar el instalador.");
+    pause();
+    std::process::exit(1);
+}
+
+fn pause() {
+    print!("Presiona ENTER para salir...");
+    let _ = io::stdout().flush();
+    let _ = io::stdin().read_line(&mut String::new());
+}
+
 fn main() {
     println!("======================================================");
     println!("   Instalador Oficial de Umbrix v$Version (.urx)");
@@ -57,7 +83,7 @@ fn main() {
     print!("[1/4] Instalando umbrix.exe en {} ... ", bin_dir.display());
     let _ = io::stdout().flush();
     fs::create_dir_all(&bin_dir).expect("No se pudo crear carpeta bin");
-    fs::write(bin_dir.join("umbrix.exe"), UMBRIX_EXE).expect("No se pudo escribir umbrix.exe");
+    write_program(&bin_dir.join("umbrix.exe"), UMBRIX_EXE);
     println!("OK");
 
     print!("[2/4] Instalando {} modulos std/*.urx en {} ... ", STD_FILES.len(), std_dir.display());
@@ -97,10 +123,7 @@ fn main() {
     println!("  Umbrix v$Version instalado correctamente!");
     println!("  Abre una terminal nueva y ejecuta: umbrix --version");
     println!("======================================================");
-    print!("Presiona ENTER para salir...");
-    let _ = io::stdout().flush();
-    let mut buf = String::new();
-    let _ = io::stdin().read_line(&mut buf);
+    pause();
 }
 "@
 
@@ -110,5 +133,6 @@ $setupExe = Join-Path $root "target\Umbrix-Setup-v$Version.exe"
 [System.IO.File]::WriteAllText($setupSrc, $setupRs)
 
 Write-Host "[3/3] Compilando $setupExe ..." -ForegroundColor Cyan
-& rustc -C opt-level=3 -A warnings @resArg $setupSrc -o $setupExe
+& rustc --edition=2021 -C opt-level=3 -C target-feature=+crt-static -A warnings @resArg $setupSrc -o $setupExe
+if ($LASTEXITCODE -ne 0) { throw "No se pudo compilar el instalador" }
 Get-Item $setupExe | Select-Object Name, Length

@@ -1,4 +1,4 @@
-# Manual Completo de Umbrix (`.urx`) — v1.1.0
+# Manual Completo de Umbrix (`.urx`) — v1.2.0
 
 Guía oficial y definitiva para aprender, dominar y construir aplicaciones reales con **Umbrix**, un lenguaje de programación moderno, bilingüe (**Español ↔ Inglés corto**), seguro y con motor nativo en Rust (0 dependencias externas).
 
@@ -54,7 +54,7 @@ Umbrix incluye **4 modos de ejecución** dentro del mismo binario:
 
 ### Opción A: Instalador gráfico `.exe` en Windows (Recomendada)
 
-1. Descarga **`Umbrix-Setup-v1.1.0.exe`** desde [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.1.0).
+1. Descarga **`Umbrix-Setup-v1.2.0.exe`** desde [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.2.0).
 2. Ejecútalo. El instalador copia automáticamente:
    - El binario `umbrix.exe` (con icono oficial azul moderno).
    - Los 48 módulos de la librería estándar en `%USERPROFILE%\.umbrix\std\`.
@@ -64,7 +64,7 @@ Umbrix incluye **4 modos de ejecución** dentro del mismo binario:
 
 ```powershell
 umbrix --version
-# Umbrix 1.1.0
+# Umbrix 1.2.0
 ```
 
 ### Opción B: Compilar desde código fuente (Windows / Linux / macOS)
@@ -102,7 +102,7 @@ usar "std/text"
 
 # 2. DATOS — Define constantes y datos inmutables
 fijo lenguaje = "Umbrix"
-fijo version = "1.1.0"
+fijo version = "1.2.0"
 
 # 3. ACCIONES — Declara la lógica reutilizable
 accion saludar(nombre: text) -> text => "Hola, {nombre}. Bienvenido a {lenguaje} v{version}"
@@ -451,7 +451,7 @@ Por eso puedes ejecutar cualquier `.urx` desde cualquier carpeta (o con el botó
 Servidor rápido en 1 línea (`examples/servidor_web.urx`):
 
 ```umbrix
-http.serve(8080, \req => "Hola desde Umbrix v1.1.0! Método: {req.method}, Ruta: {req.path}")
+http.serve(8080, \req => "Hola desde Umbrix v1.2.0! Método: {req.method}, Ruta: {req.path}")
 ```
 
 API JSON + HTML con `std/web` y `std/ui`:
@@ -464,7 +464,7 @@ accion rutas(req) {
     si req.path == "/api/estado" {
         dar ok_json({ servicio: "Umbrix API", activo: verdadero })
     }
-    fijo hero = ui_hero("UMBRIX WEB", "Hola Mundo", "Servido en puro .urx", ui_badge("v1.1.0"))
+    fijo hero = ui_hero("UMBRIX WEB", "Hola Mundo", "Servido en puro .urx", ui_badge("v1.2.0"))
     dar web.html(pagina_html("Inicio", hero))
 }
 
@@ -667,7 +667,7 @@ Umbrix exporta una librería C-ABI (`umbrix_ffi.dll` + `crates/umbrix-ffi/includ
 | `umbrix tokens <archivo.urx>` | Muestra la lista de tokens del lexer |
 | `umbrix ast <archivo.urx>` | Muestra el árbol sintáctico abstracto (AST) |
 | `umbrix repl` | Inicia el REPL interactivo explícitamente |
-| `umbrix --version` | Muestra la versión instalada (`Umbrix 1.1.0`) |
+| `umbrix --version` | Muestra la versión instalada (`Umbrix 1.2.0`) |
 
 ### ¿Cuándo usar `run`, `vm`, `build` o `bundle`?
 
@@ -705,7 +705,7 @@ decir fs.read(path.join(carpeta, "datos.json")) ?? "sin datos"
 
 ## 13. Uso en VS Code
 
-La extensión oficial **`umbrix-lang-1.0.0.vsix`** está incluida en `editors/` y en [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.1.0).
+La extensión oficial **`umbrix-lang-1.0.0.vsix`** está incluida en `editors/` y en [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.2.0).
 
 Para instalarla manualmente:
 
@@ -731,7 +731,7 @@ Qué incluye:
 | Error de interpolación en CSS, JSON o PowerShell | Llaves `{ }` sin escapar dentro de `"..."` | Escribe `\{` y `\}` para llaves literales |
 | Error dentro de `"{ ... }"` con texto | Comillas dobles anidadas dentro de interpolación | Asigna la subexpresión a un `fijo` previo e interpólalo |
 | `no se puede reasignar variable fija` | Intentaste modificar un `fijo`/`def` | Declárala con `dato`/`var` si necesita mutar |
-| No encuentra `std/...` al ejecutar desde otra carpeta | Versión antigua sin stdlib global | Ejecuta `umbrix update` o instala con `Umbrix-Setup-v1.1.0.exe` |
+| No encuentra `std/...` al ejecutar desde otra carpeta | Versión antigua sin stdlib global | Ejecuta `umbrix update` o instala con `Umbrix-Setup-v1.2.0.exe` |
 | Un módulo puente (`pdf`, `ocr`, `pytorch`, `sql`) devuelve error | Falta el runtime/paquete externo opcional | Instala Python y el paquete correspondiente (`pypdf`, `rapidocr_onnxruntime`, `torch`) |
 
 ---

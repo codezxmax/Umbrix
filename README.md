@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Lenguaje-Umbrix%20(.urx)-0ea5e9?style=flat-square" alt="Umbrix" />
-  <img src="https://img.shields.io/badge/Versi%C3%B3n-v1.1.0-2563eb?style=flat-square" alt="v1.1.0" />
+  <img src="https://img.shields.io/badge/Versi%C3%B3n-v1.2.0-2563eb?style=flat-square" alt="v1.2.0" />
   <img src="https://img.shields.io/badge/Licencia-MIT-22c55e?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/Stdlib-48%20m%C3%B3dulos%20.urx-6366f1?style=flat-square" alt="48 módulos" />
   <img src="https://img.shields.io/badge/Tests-133%2F133%20.urx-10b981?style=flat-square" alt="133/133 tests" />
@@ -38,7 +38,7 @@
 
 ### Windows (Recomendado)
 
-Descarga y ejecuta **[`Umbrix-Setup-v1.1.0.exe`](https://github.com/codezxmax/Umbrix/releases/tag/v1.1.0)**. Instala automáticamente:
+Descarga y ejecuta **[`Umbrix-Setup-v1.2.0.exe`](https://github.com/codezxmax/Umbrix/releases/tag/v1.2.0)**. Instala automáticamente:
 
 - `umbrix.exe` (con icono oficial azul moderno) y configuración del `PATH`.
 - Los 48 módulos `std/*.urx` en `%USERPROFILE%\.umbrix\std\`.
@@ -87,7 +87,7 @@ estructura Proyecto {
     accion etiqueta() -> text => "{self.nombre} v{self.version}"
 }
 
-fijo app = Proyecto { nombre: "Umbrix", version: "1.1.0" }
+fijo app = Proyecto { nombre: "Umbrix", version: "1.2.0" }
 fijo total = [1, 2, 3, 4, 5]
     |> map(\x => x * 10)
     |> filter(\x => x > 20)
