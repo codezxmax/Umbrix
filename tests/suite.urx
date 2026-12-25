@@ -335,4 +335,17 @@ accion cargar_generico(id: int) -> Result<text, text> {
 }
 test_igual("tipos genéricos Result<text, text>", obtener_o(cargar_generico(7), ""), "usuario_7")
 
+# 40. v0.6 Industrial: fs binario (bytes), sha256_file y Streaming SSE
+def bin_tmp = "tests/.suite_bin.dat"
+fs.write_bytes(bin_tmp, [85, 77, 66, 88])
+def bin_read = fs.read_bytes(bin_tmp)
+test_igual("fs.read_bytes len", len(bin_read), 4)
+test_igual("fs.read_bytes byte[0] ('U')", bin_read[0], 85)
+test_igual("crypto.sha256_file len", len(crypto.sha256_file(bin_tmp)), 64)
+fs.remove(bin_tmp) or false
+
+def sse_resp = web.sse(["Hola ", "Umbrix ", "SSE!"])
+test_contiene("web.sse content_type", sse_resp.content_type, "text/event-stream")
+test_contiene("web.sse data chunk", sse_resp.body, "data: Umbrix ")
+
 test_resumen()

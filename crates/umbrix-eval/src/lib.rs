@@ -1,4 +1,5 @@
 pub mod native_crypto;
+pub mod native_regex;
 pub mod stdlib;
 pub mod value;
 

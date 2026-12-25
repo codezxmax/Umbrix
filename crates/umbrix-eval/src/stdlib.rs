@@ -1,4 +1,5 @@
 use crate::native_crypto;
+use crate::native_regex;
 use crate::value::{Env, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -24,7 +25,20 @@ pub fn register_stdlib(env: &Rc<RefCell<Env>>) {
 
     // fs module
     let mut fs_map = HashMap::new();
-    for f in ["read", "write", "exists", "remove", "list", "walk", "stat", "mkdir", "copy", "rename"] {
+    for f in [
+        "read",
+        "write",
+        "exists",
+        "remove",
+        "list",
+        "walk",
+        "stat",
+        "mkdir",
+        "copy",
+        "rename",
+        "read_bytes",
+        "write_bytes",
+    ] {
         fs_map.insert(f.into(), Value::Builtin(format!("fs.{}", f)));
     }
     e.define("fs".into(), Value::Map(Rc::new(RefCell::new(fs_map))), false);
@@ -52,10 +66,17 @@ pub fn register_stdlib(env: &Rc<RefCell<Env>>) {
 
     // crypto module (100% native SHA-256, Base64, UUID v4)
     let mut crypto_map = HashMap::new();
-    for f in ["sha256", "b64_encode", "b64_decode", "uuid"] {
+    for f in ["sha256", "sha256_file", "b64_encode", "b64_decode", "uuid"] {
         crypto_map.insert(f.into(), Value::Builtin(format!("crypto.{}", f)));
     }
     e.define("crypto".into(), Value::Map(Rc::new(RefCell::new(crypto_map))), false);
+
+    // regex module (100% native engine)
+    let mut regex_map = HashMap::new();
+    for f in ["is_match", "find_all", "replace"] {
+        regex_map.insert(f.into(), Value::Builtin(format!("regex.{}", f)));
+    }
+    e.define("regex".into(), Value::Map(Rc::new(RefCell::new(regex_map))), false);
 
     // http module
     let mut http_map = HashMap::new();
@@ -66,7 +87,7 @@ pub fn register_stdlib(env: &Rc<RefCell<Env>>) {
 
     // web module
     let mut web_map = HashMap::new();
-    for f in ["html", "json", "text", "status", "file", "serve"] {
+    for f in ["html", "json", "text", "status", "file", "sse", "serve"] {
         web_map.insert(f.into(), Value::Builtin(format!("web.{}", f)));
     }
     e.define("web".into(), Value::Map(Rc::new(RefCell::new(web_map))), false);
@@ -240,6 +261,43 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
             walk_dir(Path::new(&dir), &mut results, 0);
             Ok(Value::List(Rc::new(RefCell::new(results))))
         })()),
+        "fs.read_bytes" => Some((|| {
+            let path = text_arg(args, 0, "fs.read_bytes", span)?;
+            let bytes = fs::read(&path).map_err(|e| {
+                Diagnostic::new(
+                    DiagnosticKind::RuntimeError,
+                    format!("fs.read_bytes('{}') falló: {}", path, e),
+                    span,
+                )
+            })?;
+            let list: Vec<Value> = bytes.into_iter().map(|b| Value::Int(b as i64)).collect();
+            Ok(Value::List(Rc::new(RefCell::new(list))))
+        })()),
+        "fs.write_bytes" => Some((|| {
+            let path = text_arg(args, 0, "fs.write_bytes", span)?;
+            let Some(Value::List(list)) = args.get(1) else {
+                return Err(Diagnostic::new(
+                    DiagnosticKind::RuntimeError,
+                    "fs.write_bytes(ruta, lista_bytes) espera una lista de enteros",
+                    span,
+                ));
+            };
+            let bytes: Vec<u8> = list
+                .borrow()
+                .iter()
+                .map(|v| match v {
+                    Value::Int(i) => (*i).clamp(0, 255) as u8,
+                    _ => 0,
+                })
+                .collect();
+            fs::write(&path, bytes).map(|_| Value::Void).map_err(|e| {
+                Diagnostic::new(
+                    DiagnosticKind::RuntimeError,
+                    format!("fs.write_bytes('{}') falló: {}", path, e),
+                    span,
+                )
+            })
+        })()),
 
         "path.join" => Some((|| {
             let a = text_arg(args, 0, "path.join", span)?;
@@ -320,6 +378,39 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
         "crypto.sha256" => Some((|| {
             let s = text_arg(args, 0, "crypto.sha256", span)?;
             Ok(Value::Text(native_crypto::sha256_hex(s.as_bytes())))
+        })()),
+        "crypto.sha256_file" => Some((|| {
+            let path = text_arg(args, 0, "crypto.sha256_file", span)?;
+            let bytes = fs::read(&path).map_err(|e| {
+                Diagnostic::new(
+                    DiagnosticKind::RuntimeError,
+                    format!("crypto.sha256_file('{}') falló: {}", path, e),
+                    span,
+                )
+            })?;
+            Ok(Value::Text(native_crypto::sha256_hex(&bytes)))
+        })()),
+        "regex.is_match" => Some((|| {
+            let pat = text_arg(args, 0, "regex.is_match", span)?;
+            let txt = text_arg(args, 1, "regex.is_match", span)?;
+            native_regex::regex_is_match(&pat, &txt)
+                .map(Value::Bool)
+                .map_err(|e| Diagnostic::new(DiagnosticKind::RuntimeError, e, span))
+        })()),
+        "regex.find_all" => Some((|| {
+            let pat = text_arg(args, 0, "regex.find_all", span)?;
+            let txt = text_arg(args, 1, "regex.find_all", span)?;
+            native_regex::regex_find_all(&pat, &txt)
+                .map(|v| Value::List(Rc::new(RefCell::new(v.into_iter().map(Value::Text).collect()))))
+                .map_err(|e| Diagnostic::new(DiagnosticKind::RuntimeError, e, span))
+        })()),
+        "regex.replace" => Some((|| {
+            let pat = text_arg(args, 0, "regex.replace", span)?;
+            let repl = text_arg(args, 1, "regex.replace", span)?;
+            let txt = text_arg(args, 2, "regex.replace", span)?;
+            native_regex::regex_replace_all(&pat, &repl, &txt)
+                .map(Value::Text)
+                .map_err(|e| Diagnostic::new(DiagnosticKind::RuntimeError, e, span))
         })()),
         "crypto.b64_encode" => Some((|| {
             let s = text_arg(args, 0, "crypto.b64_encode", span)?;
@@ -433,6 +524,20 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
             })?;
             let ct = guess_mime(&path);
             Ok(make_web_response(200, ct, content))
+        })()),
+        "web.sse" => Some((|| {
+            let Some(Value::List(chunks)) = args.first() else {
+                return Err(Diagnostic::new(
+                    DiagnosticKind::RuntimeError,
+                    "web.sse(lista_eventos) espera una lista de textos",
+                    span,
+                ));
+            };
+            let mut body = String::new();
+            for item in chunks.borrow().iter() {
+                body.push_str(&format!("data: {}\n\n", item));
+            }
+            Ok(make_web_response(200, "text/event-stream; charset=utf-8", body))
         })()),
 
         "os.env" => Some((|| {
