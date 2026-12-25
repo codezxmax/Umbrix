@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/umbrix-icon.svg" alt="Umbrix Logo" width="128" height="128" />
+</p>
+
 # Umbrix (`.urx`) — v1.0.0
 
 **Umbrix** es un lenguaje de programación moderno, **bilingüe (Español + Corto)**, seguro, compilado y con **compatibilidad universal**, con motor nativo construido desde cero en **Rust** (cero dependencias externas) y una librería estándar de **47 módulos escritos en puro `.urx`**.

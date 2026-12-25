@@ -207,7 +207,35 @@ pub fn run_dev_watcher(path: &str) {
 }
 
 /// `umbrix add <paquete>` — adds a dependency entry to `umbrix.toml`.
+/// Supports remote GitHub packages via `umbrix add github:usuario/repo` (clones into `.umbrix_modules/`).
 pub fn add_package(pkg: &str) -> Result<(), String> {
+    let mut pkg_name = pkg.to_string();
+    let mut pkg_spec = "\"1.0\"".to_string();
+
+    if let Some(repo) = pkg.strip_prefix("github:") {
+        let short_name = repo.split('/').last().unwrap_or(repo);
+        let modules_dir = Path::new(".umbrix_modules");
+        fs::create_dir_all(modules_dir)
+            .map_err(|e| format!("No se pudo crear .umbrix_modules: {}", e))?;
+        let dest = modules_dir.join(short_name);
+        if !dest.exists() {
+            let url = format!("https://github.com/{}.git", repo);
+            let out = Command::new("git")
+                .args(["clone", "--depth", "1", &url, &dest.to_string_lossy()])
+                .output()
+                .map_err(|e| format!("No se pudo ejecutar git clone: {}", e))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "Error descargando '{}': {}",
+                    url,
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+        }
+        pkg_name = short_name.to_string();
+        pkg_spec = format!("\"github:{}\"", repo);
+    }
+
     let manifest = Path::new("umbrix.toml");
     let mut content = if manifest.exists() {
         fs::read_to_string(manifest).map_err(|e| format!("No se pudo leer umbrix.toml: {}", e))?
@@ -218,8 +246,8 @@ pub fn add_package(pkg: &str) -> Result<(), String> {
     if !content.contains("[dependencies]") {
         content.push_str("\n[dependencies]\n");
     }
-    let entry = format!("{} = \"1.0\"\n", pkg);
-    if !content.contains(&format!("{} =", pkg)) {
+    let entry = format!("{} = {}\n", pkg_name, pkg_spec);
+    if !content.contains(&format!("{} =", pkg_name)) {
         content.push_str(&entry);
         fs::write(manifest, content).map_err(|e| format!("No se pudo actualizar umbrix.toml: {}", e))?;
     }

@@ -1,9 +1,10 @@
 {
   "name": "umbrix-lang",
   "displayName": "Umbrix (.urx)",
-  "description": "Soporte oficial para Umbrix (.urx): resaltado de sintaxis, botón Ejecutar, diagnósticos en vivo y autocompletado",
-  "version": "0.2.0",
+  "description": "Soporte oficial para Umbrix (.urx): colores bilingües, botón Ejecutar, diagnósticos en vivo y autocompletado",
+  "version": "1.0.0",
   "publisher": "umbrix",
+  "icon": "icon.png",
   "engines": {
     "vscode": "^1.75.0"
   },
