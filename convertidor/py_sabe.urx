@@ -1,0 +1,369 @@
+###
+  Lo que se deduce del programa para escribir un Python corto que haga lo mismo: si un número
+  nunca es negativo, si algo no cambia mientras se recorre, si dos trozos dicen lo mismo.
+
+  En Umbrix '-7 / 2' es -3 y 'xs[-1]' es un error; en Python son -4 y el último elemento. Solo
+  hace falta cuidarse donde el número puede ser negativo.
+###
+
+usar "std/collections"
+usar "../compiler/arbol"
+usar "py_escritor"
+usar "py_nombres"
+usar "py_tipos"
+
+# ---------- Lo menos que puede valer un número ----------
+
+# Nulo si no se sabe.
+accion lo_menos(e: Escritor, expr: Expr) -> int? => segun expr.clase {
+    ClaseExpr.Entero(valor) => valor
+    ClaseExpr.Grupo(valor) => lo_menos(e, valor)
+    ClaseExpr.Nombre(id) => _minimo_de(e, id)
+    ClaseExpr.Unaria("-", { clase: ClaseExpr.Entero(valor) }) => 0 - valor
+    ClaseExpr.Binaria(a, signo, b) => _minimo_operado(e, a, signo, b)
+    ClaseExpr.Eleccion(_, a, b) => _el_menor(lo_menos(e, a), lo_menos(e, b))
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre(nombre) }, argumentos) => _minimo_llamado(e, nombre, argumentos)
+    ClaseExpr.Llamada({ clase: ClaseExpr.Campo({ clase: ClaseExpr.Nombre("math") }, nombre) }, argumentos) =>
+        _minimo_de_math(e, nombre, argumentos)
+    ClaseExpr.Campo(objeto, campo) si es_forma(e.tipo(objeto)) => _minimo_de_campo(e, campo)
+    ClaseExpr.Rescate(a, b) => _el_menor(lo_menos(e, a), lo_menos(e, b))
+    _ => nulo
+}
+
+accion no_es_negativo(e: Escritor, expr: Expr) -> bool => (lo_menos(e, expr) ?? -1) >= 0
+
+accion es_positivo(e: Escritor, expr: Expr) -> bool => (lo_menos(e, expr) ?? 0) > 0
+
+accion _el_menor(a: int?, b: int?) -> int? => si a == nulo || b == nulo { nulo } sino { math.min(a, b) }
+
+accion _minimo_operado(e: Escritor, a: Expr, signo: text, b: Expr) -> int? {
+    fijo uno = lo_menos(e, a)
+    si uno == nulo { dar nulo }
+    segun signo {
+        "-" => dar segun b.clase {
+            ClaseExpr.Entero(valor) => uno - valor
+            _ => nulo
+        }
+        "+" | "*" | "/" | "%" => {}
+        _ => dar nulo
+    }
+    fijo otro = lo_menos(e, b)
+    si otro == nulo { dar nulo }
+    dar segun signo {
+        "+" => intentar(\ { dar uno + otro }).valor
+        "*" si uno >= 0 && otro >= 0 => intentar(\ { dar uno * otro }).valor
+        "/" si uno >= 0 && otro > 0 => 0
+        "%" si uno >= 0 => 0
+        _ => nulo
+    }
+}
+
+accion _minimo_llamado(e: Escritor, nombre: text, argumentos: [Expr]) -> int? {
+    si contains(e.nombres.variables, nombre) { dar nulo }
+    dar segun nombre {
+        "len" | "char_code" | "codigo" => 0
+        "index_of" | "posicion" => -1
+        _ => nulo
+    }
+}
+
+accion _minimo_de_math(e: Escritor, nombre: text, argumentos: [Expr]) -> int? {
+    fijo menores = map(argumentos, \a => lo_menos(e, a))
+    dar segun nombre {
+        "max" => segun menores {
+            [nulo, uno] | [uno, nulo] => uno
+            [uno, otro] si uno != nulo && otro != nulo => math.max(uno, otro)
+            _ => nulo
+        }
+        "min" => _el_menor(menores[0] ?? nulo, menores[1] ?? nulo)
+        "abs" si len(argumentos) == 1 && e.tipo(argumentos[0]) == "int" => 0
+        "random_int" => menores[0] ?? nulo
+        _ => nulo
+    }
+}
+
+# Una variable: lo que se sabe en este punto, o lo menos de todo lo que recibe.
+accion _minimo_de(e: Escritor, id: text) -> int? {
+    si contains(e.supuestos, id) { dar e.supuestos[id] }
+    si contains(e.hechos, id) { dar e.hechos[id] }
+    fijo variable = e.nombres.variables[id] ?? nulo
+    si variable == nulo { dar nulo }
+    si contains(e.minimos, id) { dar e.minimos[id] }
+    fijo hechos = e.hechos
+    e.hechos = {}
+    fijo valor = _minimo_de_variable(e, variable)
+    e.hechos = hechos
+    # Lo que depende de algo supuesto puede no ser cierto después.
+    si len(e.supuestos) == 0 { e.minimos[id] = valor }
+    dar valor
+}
+
+accion _minimo_de_variable(e: Escritor, variable: Variable) -> int? {
+    fijo recorre = variable.recorre
+    si recorre != nulo {
+        si len(variable.valores) > 1 { dar nulo }
+        si variable.es_posicion { dar si es_mapa(sin_nulo(e.tipo(recorre))) { nulo } sino { 0 } }
+        dar _minimo_recorrido(e, recorre)
+    }
+    si variable.clase == ClaseDeNombre.Parametro { dar _minimo_de_parametro(e, variable) }
+    fijo valores = variable.valores
+    fijo inicial = valores[0] ?? nulo
+    si inicial == nulo || alguno(valores, \v => v == nulo) { dar nulo }
+    fijo primero = lo_menos(e, inicial)
+    si len(valores) == 1 || primero == nulo { dar primero }
+    bucle prueba en [primero, 0] {
+        si prueba <= primero && _se_cumple(e, variable.id, prueba, valores) { dar prueba }
+    }
+    dar nulo
+}
+
+# Si suponer que nunca es menor que 'prueba' es coherente con todo lo que recibe.
+accion _se_cumple(e: Escritor, id: text, prueba: int, valores: [Expr?]) -> bool {
+    fijo antes = e.supuestos
+    si len(antes) > 6 { dar falso }
+    e.supuestos = { ...antes }
+    e.supuestos[id] = prueba
+    fijo bien = todos(valores, \v {
+        fijo menor = si v == nulo { nulo } sino { lo_menos(e, v) }
+        dar menor != nulo && menor >= prueba
+    })
+    e.supuestos = antes
+    dar bien
+}
+
+accion _minimo_recorrido(e: Escritor, origen: Expr) -> int? => segun origen.clase {
+    ClaseExpr.Grupo(valor) => _minimo_recorrido(e, valor)
+    ClaseExpr.Binaria(desde, "..", _) => lo_menos(e, desde)
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("__rango") }, [desde, hasta, paso, ...]) =>
+        si es_positivo(e, paso) { lo_menos(e, desde) } sino { lo_menos(e, hasta) }
+    ClaseExpr.Lista(elementos) si len(elementos) > 0 =>
+        reducir(cortar(elementos, 1), lo_menos(e, elementos[0]), \m, x => _el_menor(m, lo_menos(e, x)))
+    _ => nulo
+}
+
+# Un parámetro que solo recibe números que no son negativos, si se conocen todas las llamadas.
+accion _minimo_de_parametro(e: Escritor, variable: Variable) -> int? {
+    fijo duena = variable.casa.duena
+    si duena == nulo || duena.asignada || len(duena.usos) > 0 || len(duena.llamadas) == 0 { dar nulo }
+    fijo puesto = posicion(map(duena.parametros, \p => p.id), variable.id)
+    fijo valores: [Expr?] = [...cortar(variable.valores, 1)]
+    bucle llamada en duena.llamadas {
+        fijo dado = filter(llamada, \a => _nombre_del_argumento(a) == variable.nombre)[0] ?? llamada[puesto] ?? nulo
+        # El valor por defecto no se mira.
+        si dado == nulo { dar nulo }
+        push(valores, _valor_del_argumento(dado))
+    }
+    dar si _se_cumple(e, variable.id, 0, valores) { 0 } sino { nulo }
+}
+
+accion _nombre_del_argumento(argumento: Expr) -> text => segun argumento.clase {
+    ClaseExpr.ConNombre(nombre, _) => nombre
+    _ => ""
+}
+
+accion _valor_del_argumento(argumento: Expr) -> Expr => segun argumento.clase {
+    ClaseExpr.ConNombre(_, valor) => valor
+    _ => argumento
+}
+
+# Un campo que ninguna estructura pone en negativo, como 'self.pos'.
+accion _minimo_de_campo(e: Escritor, campo: text) -> int? {
+    fijo id = ".{campo}"
+    si contains(e.supuestos, id) { dar e.supuestos[id] }
+    si contains(e.minimos, id) { dar e.minimos[id] }
+    fijo valores = e.nombres.campos[campo] ?? []
+    fijo hechos = e.hechos
+    e.hechos = {}
+    fijo bien = len(valores) > 0 && _se_cumple(e, id, 0, valores)
+    e.hechos = hechos
+    si len(e.supuestos) == 0 { e.minimos[id] = si bien { 0 } sino { nulo } }
+    dar si bien { 0 } sino { nulo }
+}
+
+# ---------- Lo que una condición dice de los números ----------
+
+# Anota en los hechos lo que es cierto si la condición se cumple, o si no se cumple.
+accion suponer(e: Escritor, condicion: Expr, se_cumple: bool) {
+    segun condicion.clase {
+        ClaseExpr.Grupo(valor) => suponer(e, valor, se_cumple)
+        ClaseExpr.Unaria("!", valor) => suponer(e, valor, !se_cumple)
+        ClaseExpr.Binaria(a, "&&", b) si se_cumple => {
+            suponer(e, a, verdadero)
+            suponer(e, b, verdadero)
+        }
+        ClaseExpr.Binaria(a, "||", b) si !se_cumple => {
+            suponer(e, a, falso)
+            suponer(e, b, falso)
+        }
+        ClaseExpr.Binaria(a, signo, b) => _comparar(e, a, si se_cumple { signo } sino { _contrario(signo) }, b)
+        _ => {}
+    }
+}
+
+accion _contrario(signo: text) -> text => segun signo {
+    "<" => ">="
+    "<=" => ">"
+    ">" => "<="
+    ">=" => "<"
+    "==" => "!="
+    "!=" => "=="
+    _ => ""
+}
+
+accion _comparar(e: Escritor, a: Expr, signo: text, b: Expr) {
+    segun signo {
+        ">=" | "==" => _anotar(e, a, lo_menos(e, b))
+        ">" => _anotar(e, a, _mas_uno(lo_menos(e, b)))
+        "<=" => _anotar(e, b, lo_menos(e, a))
+        "<" => _anotar(e, b, _mas_uno(lo_menos(e, a)))
+        _ => {}
+    }
+    si signo == "==" { _anotar(e, b, lo_menos(e, a)) }
+}
+
+accion _mas_uno(n: int?) -> int? => si n == nulo { nulo } sino { n + 1 }
+
+accion _anotar(e: Escritor, expr: Expr, valor: int?) {
+    fijo variable = e.variable_de(expr)
+    si valor == nulo || variable == nulo || variable.asignada_desde_otra || e.tipo(expr) != "int" { dar }
+    fijo antes = e.hechos[variable.id] ?? nulo
+    si antes == nulo || valor > antes { e.hechos = { ...e.hechos, ..._uno(variable.id, valor) } }
+}
+
+accion _uno(id: text, valor: int) -> map<text, int> {
+    fijo mapa: map<text, int> = {}
+    mapa[id] = valor
+    dar mapa
+}
+
+# La variable acaba de recibir este valor.
+accion recibir(e: Escritor, id: text, valor: Expr?) {
+    fijo menor = si valor == nulo || e.tipo(valor) != "int" { nulo } sino { lo_menos(e, valor) }
+    fijo quedan = { ...e.hechos }
+    si contains(quedan, id) { quitar(quedan, id) }
+    si menor != nulo && !e.nombres.variables[id].asignada_desde_otra { quedan[id] = menor }
+    e.hechos = quedan
+}
+
+# Antes de repetir unas órdenes se olvida lo que ellas cambian.
+accion olvidar_lo_que_cambia(e: Escritor, ordenes: [Orden]) {
+    fijo quedan = { ...e.hechos }
+    recorrer(ordenes, \nodo {
+        segun nodo.clase {
+            ClaseOrden.Asigna({ clase: ClaseExpr.Nombre(id) }, _) si contains(quedan, id) => quitar(quedan, id)
+            _ => {}
+        }
+    })
+    e.hechos = quedan
+}
+
+# Si después de estas órdenes nunca se sigue con la siguiente.
+accion siempre_sale(ordenes: [Orden]) -> bool {
+    fijo ultima = ordenes[len(ordenes) - 1] ?? nulo
+    si ultima == nulo { dar falso }
+    dar segun ultima.clase {
+        ClaseOrden.Dar | ClaseOrden.Parar | ClaseOrden.Seguir => verdadero
+        ClaseOrden.Evalua({ clase: ClaseExpr.Llamada({ clase: ClaseExpr.Nombre(nombre) }, _) }) => nombre == "fallar" || nombre == "fail"
+        ClaseOrden.Si(_, entonces, si_no) => si_no != nulo && siempre_sale(entonces) && siempre_sale(si_no)
+        _ => falso
+    }
+}
+
+# ---------- Lo que cambia mientras se recorre ----------
+
+# Si estas órdenes pueden agregar o quitar algo de un valor de ese tipo.
+accion puede_cambiar(e: Escritor, ordenes: [Orden], tipo: text) -> bool => _cambia(e, ordenes, tipo, {})
+
+accion _cambia(e: Escritor, nodos: [any], tipo: text, vistas: map) -> bool {
+    bucle nodo en nodos {
+        fijo aqui = segun nodo.clase {
+            ClaseOrden.Asigna(destino, _) => segun destino.clase {
+                ClaseExpr.Indice(objeto, _) | ClaseExpr.Campo(objeto, _) => _puede_ser(e.tipo(objeto), tipo) && !es_forma(e.tipo(objeto))
+                _ => falso
+            }
+            ClaseExpr.Llamada(funcion, argumentos) => _cambia_la_llamada(e, funcion, argumentos, tipo, vistas)
+            _ => falso
+        }
+        si aqui || _cambia(e, hijos(nodo), tipo, vistas) { dar verdadero }
+    }
+    dar falso
+}
+
+fijo _CAMBIAN_LO_QUE_RECIBEN = ["push", "pop", "remove", "quitar"]
+
+accion _cambia_la_llamada(e: Escritor, funcion: Expr, argumentos: [Expr], tipo: text, vistas: map) -> bool {
+    segun funcion.clase {
+        ClaseExpr.Nombre(nombre) => {
+            fijo variable = e.nombres.variables[nombre] ?? nulo
+            si variable == nulo {
+                dar contains(_CAMBIAN_LO_QUE_RECIBEN, nombre) && len(argumentos) > 0 && _puede_ser(e.tipo(argumentos[0]), tipo)
+            }
+            fijo orden = variable.orden
+            si orden == nulo { dar variable.clase != ClaseDeNombre.Estructura }
+            si contains(vistas, nombre) { dar falso }
+            vistas[nombre] = verdadero
+            dar _cambia(e, hijos(orden), tipo, vistas)
+        }
+        ClaseExpr.Campo(objeto, nombre) => {
+            fijo modulo = e.variable_de(objeto)
+            # 'math.sqrt', o el dato de una opción.
+            si modulo == nulo && _es_nombre(objeto) { dar nombre == "agregar" && _puede_ser("bytes", tipo) }
+            si modulo?.clase == ClaseDeNombre.Opciones { dar falso }
+            si !contains(e.nombres.metodos, nombre) { dar verdadero }
+            si contains(vistas, ".{nombre}") { dar falso }
+            vistas[".{nombre}"] = verdadero
+            dar alguno(e.nombres.metodos[nombre], \m => _cambia(e, m.cuerpo ?? [], tipo, vistas))
+        }
+        _ => dar verdadero
+    }
+}
+
+accion _es_nombre(expr: Expr) -> bool => segun expr.clase {
+    ClaseExpr.Nombre => verdadero
+    _ => falso
+}
+
+# Si dos valores con esos tipos pueden ser el mismo.
+accion _puede_ser(uno: text, otro: text) -> bool {
+    fijo a = sin_nulo(uno)
+    fijo b = sin_nulo(otro)
+    si a == "" || b == "" || a == b { dar verdadero }
+    si es_lista(a) && es_lista(b) {
+        fijo de_a = cortar(a, 1, -1)
+        fijo de_b = cortar(b, 1, -1)
+        dar de_a == "any" || de_b == "any" || _puede_ser(de_a, de_b)
+    }
+    dar es_mapa(a) && es_mapa(b)
+}
+
+# ---------- Trozos de código ----------
+
+# Leerlo dos veces es lo mismo que una, y no puede fallar.
+accion es_simple(expr: Expr) -> bool => segun expr.clase {
+    ClaseExpr.Nombre | ClaseExpr.Entero | ClaseExpr.Decimal | ClaseExpr.Logico | ClaseExpr.Texto | ClaseExpr.Nulo => verdadero
+    ClaseExpr.Grupo(valor) => es_simple(valor)
+    _ => falso
+}
+
+# Un valor que no cuesta nada tener listo aunque no se use.
+accion es_constante(expr: Expr) -> bool => segun expr.clase {
+    ClaseExpr.Entero | ClaseExpr.Decimal | ClaseExpr.Logico | ClaseExpr.Texto | ClaseExpr.Nulo | ClaseExpr.Nombre => verdadero
+    ClaseExpr.Unaria(_, valor) | ClaseExpr.Grupo(valor) => es_constante(valor)
+    ClaseExpr.Lista(elementos) => len(elementos) == 0
+    ClaseExpr.Mapa(entradas) => len(entradas) == 0
+    _ => falso
+}
+
+# Si dos expresiones sin llamadas dicen lo mismo.
+accion son_iguales(a: Expr, b: Expr) -> bool => segun a.clase {
+    ClaseExpr.Nombre(uno) => segun b.clase {
+        ClaseExpr.Nombre(otro) => uno == otro
+        _ => falso
+    }
+    ClaseExpr.Campo(objeto, campo) => segun b.clase {
+        ClaseExpr.Campo(otro, suyo) => campo == suyo && son_iguales(objeto, otro)
+        _ => falso
+    }
+    ClaseExpr.Grupo(valor) => son_iguales(valor, b)
+    _ => falso
+}

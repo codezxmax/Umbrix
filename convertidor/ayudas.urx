@@ -7,7 +7,7 @@ usar "escritura"
 usar "plan"
 usar "tipos"
 
-fijo DECORADORES = ["staticmethod", "classmethod", "property", "lru_cache", "cache", "abstractmethod", "override", "wraps", "dataclass", "total_ordering", "setter"]
+fijo DECORADORES = ["staticmethod", "classmethod", "property", "lru_cache", "cache", "abstractmethod", "override", "wraps", "dataclass", "total_ordering", "setter", "contextmanager", "final", "no_type_check"]
 
 # Se guarda en un mapa de Umbrix: sus claves son textos.
 accion es_mapa(tipo: Tipo) -> bool => tipo.n == "mapa" && tipo.nombre == "" && contains(["text", "-"], tipo.dentro().n) && !tipo.dentro().nulo
@@ -163,6 +163,12 @@ accion siempre_sale(cuerpo: [Orden]) -> bool {
 accion atrapa_todo(caso: Caso) -> bool => caso.condicion == nulo && segun caso.patron {
     Ex.Nombre(_) => verdadero
     _ => falso
+}
+
+# Un patrón que mira la clase de algo: 'case int(x)', 'case Punto(x=0)'.
+accion mira_clases(patron: Ex) -> bool => segun patron {
+    Ex.Llamada(_, _, _, _) | Ex.AsignaValor(_, "as", _) => verdadero
+    _ => len(filter(hijas_de(patron), mira_clases)) > 0
 }
 
 accion produce(cuerpo: [Orden]) -> bool => alguna(cuerpo, \o => len(filter(expresiones_de(o), tiene_yield)) > 0, \_o => verdadero)
@@ -353,4 +359,29 @@ accion mensaje_del_padre(cuerpo: [Orden]) -> Ex? {
         }
     }
     dar nulo
+}
+
+# Un generador que hay que ejecutar de a poco: no termina nunca, recibe valores con 'send', o
+# muestra cosas entre un valor y otro. Trabaja con una copia de lo de afuera, así que no puede
+# cambiarlo.
+accion se_pide_de_a_uno(funcion: Funcion) -> bool {
+    dato recibe = falso
+    dato muestra = falso
+    cada_expresion(funcion.cuerpo, \e {
+        segun e {
+            Ex.Llamada(Ex.Nombre("print"), _, _, _) => { muestra = verdadero }
+            _ => {}
+        }
+    })
+    accion mirar(varias: [Orden]) {
+        bucle orden en varias {
+            segun orden.clase {
+                Or.Evalua(Ex.Produce(_, _)) => {}
+                _ => { si len(filter(expresiones_de(orden), tiene_yield)) > 0 { recibe = verdadero } }
+            }
+            bucle bloque en bloques_de(orden) { mirar(bloque) }
+        }
+    }
+    mirar(funcion.cuerpo)
+    dar (sin_fin(funcion.cuerpo) || recibe || muestra) && len(solo_globales(funcion.cuerpo)) == 0
 }

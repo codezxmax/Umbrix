@@ -1,0 +1,48 @@
+# Lo nuevo de la 1.6: se ejecuta igual en el intérprete, en el navegador y compilado.
+
+# Una lista más otra da una nueva con las dos.
+fijo unos = [1, 2]
+fijo todos = unos + [3] + []
+push(todos, 4)
+decir "{unos} {todos} {len(unos + unos)}"
+
+# 'proximo()' da [valor] o [] al terminar: así un nulo también puede ser un valor.
+estructura Cuenta { hasta: int, va: int = 0
+    accion proximo(self) -> [any] {
+        si self.va >= self.hasta { dar [] }
+        self.va += 1
+        dar [si self.va % 2 == 0 { nulo } sino { self.va }]
+    }
+}
+bucle x en Cuenta { hasta: 4 } { decir x }
+
+# Ángulos.
+decir "{math.asin(1.0):.4} {math.acos(0.5):.4} {math.atan(1.0):.4} {math.atan2(1.0, -1.0):.4}"
+decir "{math.sinh(1.0):.4} {math.cosh(1.0):.4} {math.tanh(0.5):.4}"
+bucle x en [-1.0, 0.0, 1.0] {
+    bucle y en [-1.0, 1.0] { decir "{x} {y}: {math.atan2(y, x):.3}" }
+}
+
+# Unir listas de tipos distintos, y dentro de una acción o de un bucle.
+fijo mezcla: [any] = ["a"] + [1, nulo]
+decir mezcla
+dato acumulada: [int] = []
+bucle i en 0..4 { acumulada = acumulada + [i * i] }
+decir acumulada
+accion sin_el_primero(xs: [int]) -> [int] => si len(xs) == 0 { [] } sino { cortar(xs, 1) + [xs[0]] }
+decir "{sin_el_primero([1, 2, 3])} {sin_el_primero([])}"
+fijo tablas = [[1], [2]] + [[3, 4]]
+decir "{tablas} {tablas[2] + tablas[0]}"
+
+# La que da el siguiente también puede terminar enseguida, o dar listas.
+bucle x en Cuenta { hasta: 0 } { decir "nunca {x}" }
+estructura Pares { va: int = 0
+    accion proximo(self) -> [any] {
+        self.va += 1
+        dar si self.va > 3 { [] } sino { [[self.va, self.va * 10]] }
+    }
+}
+bucle par en Pares {} { decir "{par[0]}: {par[1]}" }
+
+bucle x en Cuenta { hasta: 2 } { decir "{x}" }
+decir "{[] + []} {len([0] + [0])}"

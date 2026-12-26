@@ -6,6 +6,7 @@ mod catalog;
 mod compile;
 mod contained;
 mod convert;
+mod to_python;
 mod coverage;
 mod datos;
 mod debugger;

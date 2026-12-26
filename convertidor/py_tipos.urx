@@ -1,0 +1,88 @@
+###
+  Tipos: lo que el verificador sabe de cada valor, escrito como en Umbrix: 'int', '[text]',
+  'map<text, float>', 'Punto?'. Un texto vacío es algo que no se sabe.
+###
+
+usar "std/collections"
+usar "../compiler/arbol"
+
+accion es_opcional(tipo: text) -> bool => ends_with(tipo, "?") && !starts_with(tipo, "act(")
+
+accion sin_nulo(tipo: text) -> text => si es_opcional(tipo) { cortar(tipo, 0, -1) } sino { tipo }
+
+accion es_lista(tipo: text) -> bool => starts_with(tipo, "[") && ends_with(tipo, "]")
+
+accion es_mapa(tipo: text) -> bool => tipo == "map" || starts_with(tipo, "map<")
+
+accion es_numero(tipo: text) -> bool => contains(["int", "float", "número"], tipo)
+
+accion es_accion(tipo: text) -> bool => starts_with(tipo, "act(")
+
+# Una estructura o un valor de unas opciones.
+accion es_forma(tipo: text) -> bool => tipo != "" && !es_basico(tipo) && !es_lista(tipo) && !es_mapa(tipo)
+    && !es_accion(tipo) && !es_opcional(tipo) && !starts_with(tipo, "opciones ")
+
+accion es_basico(tipo: text) -> bool =>
+    contains(["int", "float", "bool", "text", "bytes", "void", "map", "tensor", "any", "número"], tipo)
+
+# De qué son los elementos al recorrerlo o al pedirle uno.
+accion elemento_de(tipo: text) -> text => si es_lista(tipo) {
+    cortar(tipo, 1, -1)
+} sino si starts_with(tipo, "map<") {
+    trim(cortar(tipo, posicion(tipo, ",") + 1, -1))
+} sino si tipo == "text" {
+    "text"
+} sino si tipo == "bytes" {
+    "int"
+} sino {
+    ""
+}
+
+# El nombre de una estructura, sin lo que lleva entre '<' y '>'.
+accion nombre_de_forma(tipo: text) -> text => split(tipo, "<")[0]
+
+# ---------- Leer un tipo ----------
+
+estructura _LectorDeTipo {
+    texto: text,
+    pos: int = 0
+
+    accion ver(self) -> text => self.texto[self.pos] ?? ""
+
+    accion toma(self, signo: text) -> bool {
+        si cortar(self.texto, self.pos, self.pos + len(signo)) != signo { dar falso }
+        self.pos += len(signo)
+        dar verdadero
+    }
+
+    accion tipo(self) -> Tipo {
+        dato tipo = self.simple()
+        bucle mientras self.toma("?") { tipo = Tipo.Opcional(tipo) }
+        dar tipo
+    }
+
+    accion varios(self, cierra: text) -> [Tipo] {
+        fijo tipos: [Tipo] = []
+        bucle mientras !self.toma(cierra) && self.ver() != "" {
+            push(tipos, self.tipo())
+            self.toma(", ")
+        }
+        dar tipos
+    }
+
+    accion simple(self) -> Tipo {
+        si self.toma("[") { dar Tipo.Lista(self.varios("]")[0] ?? Tipo.Simple("any")) }
+        si self.toma("act(") {
+            fijo parametros = self.varios(")")
+            self.toma(" -> ")
+            dar Tipo.Funcion(parametros, self.tipo())
+        }
+        self.toma("opciones ")
+        fijo inicio = self.pos
+        bucle mientras self.ver() != "" && !contains("<>,?[]() ", self.ver()) { self.pos += 1 }
+        fijo nombre = cortar(self.texto, inicio, self.pos)
+        dar si self.toma("<") { Tipo.Generico(nombre, self.varios(">")) } sino { Tipo.Simple(nombre) }
+    }
+}
+
+accion leer_tipo(texto: text) -> Tipo => _LectorDeTipo { texto: texto }.tipo()

@@ -1,0 +1,877 @@
+###
+  Lo primero que se cambia en un programa de JavaScript: formas que Umbrix no tiene pasan a otras
+  que sí. Las etiquetas de los bucles son variables que dicen por dónde salir, 'arguments' es un
+  parámetro '...', las funciones con 'prototype' son clases, y 'f.call(x)' es una llamada común.
+###
+
+usar "arbol"
+usar "arbol_cambios"
+usar "ayudas"
+usar "plan"
+
+# 'ajenas' son las funciones de otros archivos que usan su 'this', y 'salen' los nombres que este exporta.
+accion con_formas_simples(ordenes: [Orden], ajenas: map = {}, salen: [text] = []) -> [Orden] {
+    dato todas = cambiar_ordenes_de(_sin_babel(ordenes), \e => _con_su_nombre(_delete_como_valor(_con_propiedades(_llamada_simple(_con_punto(e))))))
+    todas = _con_delete(todas)
+    todas = cada_bloque(todas, _con_bloques_static)
+    todas = cada_bloque(todas, _con_estaticos)
+    todas = cada_bloque(todas, _con_heredados)
+    todas = _con_clases(todas, { ...ajenas, ..._con_this_propio(todas) })
+    todas = _con_argumentos(todas)
+    todas = _con_esto(todas, ajenas, salen)
+    todas = _con_campos_en_funciones(todas)
+    dar _con_switch(todas)
+}
+
+accion _nombre(n: text) -> Ex => Ex.Nombre(n)
+
+# Las funciones que Babel agrega para los motores viejos: lo que hacen ya lo hace el lenguaje.
+fijo _DE_BABEL = [
+    "_typeof", "_createForOfIteratorHelper", "_slicedToArray", "_toConsumableArray", "_nonIterableRest", "_nonIterableSpread", "_unsupportedIterableToArray", "_arrayLikeToArray",
+    "_iterableToArray", "_iterableToArrayLimit", "_arrayWithHoles", "_arrayWithoutHoles"
+]
+
+accion _sin_babel(ordenes: [Orden]) -> [Orden] {
+    fijo es_suya = \o => segun o.clase { Or.Define(f) => contains(_DE_BABEL, f.nombre), _ => falso }
+    si len(filter(ordenes, es_suya)) == 0 { dar ordenes }
+    dar cambiar_ordenes_de(filter(ordenes, \o => !es_suya(o)), \e => segun e {
+        Ex.Llamada(Ex.Nombre("_typeof"), [x], _, _) => Ex.Unaria("typeof", x)
+        Ex.Llamada(Ex.Nombre("_slicedToArray"), [x, cuantos], _, _) => Ex.Llamada(_nombre(" primeros"), [x, cuantos], [], falso)
+        Ex.Llamada(Ex.Nombre("_toConsumableArray"), [x], _, _) => Ex.Lista([Ex.Esparcido(x, falso)])
+        Ex.Llamada(Ex.Nombre("_createForOfIteratorHelper"), [x, ..._], _, _) => Ex.Llamada(_nombre(" de babel"), [x], [], falso)
+        _ => e
+    })
+}
+
+# 'delete objeto.clave' cuyo valor se usa. Solo, sigue siendo una orden.
+accion _con_delete(ordenes: [Orden]) -> [Orden] => cada_bloque(ordenes, \bloque => map(bloque, \orden => segun orden.clase {
+    Or.Evalua(Ex.Llamada(Ex.Nombre(" borrado"), [objeto, clave], _, _)) => Orden {
+        clase: Or.Evalua(Ex.Unaria("delete", segun clave { Ex.Texto(nombre) => Ex.Campo(objeto, nombre, falso), _ => Ex.Indice(objeto, clave, falso) })),
+        linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado
+    }
+    _ => orden
+}))
+
+# 'pila["delete"](x)' es 'pila.delete(x)', y 'A.prototype["get"]' es 'A.prototype.get'.
+accion _con_punto(expr: Ex) -> Ex => segun expr {
+    Ex.Llamada(Ex.Indice(objeto, Ex.Texto(nombre), s), datos, con_nombre, opcional) si _es_identificador(nombre) => Ex.Llamada(Ex.Campo(objeto, nombre, s), datos, con_nombre, opcional)
+    Ex.Indice(Ex.Campo(clase, "prototype", _), Ex.Texto(nombre), s) si _es_identificador(nombre) => Ex.Campo(Ex.Campo(clase, "prototype", falso), nombre, s)
+    _ => expr
+}
+
+accion _es_identificador(nombre: text) -> bool => regex.is_match("^[A-Za-z_$][A-Za-z0-9_$]*$", nombre)
+
+accion _delete_como_valor(expr: Ex) -> Ex => segun expr {
+    Ex.Unaria("delete", Ex.Campo(objeto, nombre, _)) => Ex.Llamada(_nombre(" borrado"), [objeto, Ex.Texto(nombre)], [], falso)
+    Ex.Unaria("delete", Ex.Indice(objeto, indice, _)) => Ex.Llamada(_nombre(" borrado"), [objeto, indice], [], falso)
+    _ => expr
+}
+accion _orden(clase: Or, linea: int) -> Orden => Orden { clase: clase, linea: linea }
+
+# ---------- Etiquetas ----------
+
+# Lo que deja el analizador por 'break etiqueta' y 'continue etiqueta'.
+accion salto_a(que: text, etiqueta: text) -> Or => Or.Evalua(Ex.Llamada(_nombre(" {que}"), [Ex.Texto(etiqueta)], [], falso))
+
+accion _es_salto(orden: Orden, que: text, etiqueta: text) -> bool => orden.clase == salto_a(que, etiqueta)
+
+accion _tiene_salto(cuerpo: [Orden], que: text, etiqueta: text) -> bool => alguna(cuerpo, \o => _es_salto(o, que, etiqueta), \_o => verdadero)
+
+# El cuerpo de un bucle, y el mismo bucle con otro.
+accion _cuerpo_de(clase: Or) -> [Orden]? => segun clase {
+    Or.Mientras(_, cuerpo, _) | Or.HazMientras(cuerpo, _) | Or.Recorre(_, _, cuerpo, _, _) | Or.Cuenta(_, _, _, cuerpo) => cuerpo
+    _ => nulo
+}
+
+accion _con_cuerpo(clase: Or, cuerpo: [Orden]) -> Or => segun clase {
+    Or.Mientras(c, _, si_no) => Or.Mientras(c, cuerpo, si_no)
+    Or.HazMientras(_, c) => Or.HazMientras(cuerpo, c)
+    Or.Recorre(d, o, _, si_no, que) => Or.Recorre(d, o, cuerpo, si_no, que)
+    Or.Cuenta(i, c, a, _) => Or.Cuenta(i, c, a, cuerpo)
+    _ => clase
+}
+
+# 'afuera: for (…) { … break afuera … }': una variable dice que hay que salir también del bucle de
+# afuera, y se mira al terminar cada uno de los de adentro.
+accion con_etiqueta(etiqueta: text, clases: [Or], linea: int) -> [Or] {
+    si len(clases) == 0 { dar clases }
+    dato suya = clases[0]
+    # Un bloque con etiqueta es un bucle que da una sola vuelta.
+    segun suya { Or.Bloque(cuerpo) => { suya = Or.HazMientras(cuerpo, Ex.Logico(falso)) }, _ => {} }
+    fijo cuerpo = _cuerpo_de(suya)
+    si cuerpo == nulo { dar clases }
+    si !_tiene_salto(cuerpo, "break", etiqueta) && !_tiene_salto(cuerpo, "continue", etiqueta) { dar clases }
+    fijo sale = "salir_{etiqueta}"
+    fijo sigue = "seguir_{etiqueta}"
+    fijo cambiado = _con_marcas(cuerpo, etiqueta, sale, sigue, 0)
+    fijo usa = \nombre => alguna(cambiado, \o => segun o.clase { Or.Asigna([Ex.Nombre(n)], _, _, _, _) => n == nombre, _ => falso }, \_o => verdadero)
+    fijo empieza = \nombre => Or.Asigna([_nombre(nombre)], "=", Ex.Logico(falso), nulo, "let")
+    fijo listo = si usa(sigue) { [_orden(empieza(sigue), linea), ...cambiado] } sino { cambiado }
+    dar [...(si usa(sale) { [empieza(sale)] } sino { [] }), _con_cuerpo(suya, listo), ...cortar(clases, 1)]
+}
+
+# 'hondo' es cuántos bucles o 'switch' hay entre la orden y la etiqueta.
+accion _con_marcas(cuerpo: [Orden], etiqueta: text, sale: text, sigue: text, hondo: int) -> [Orden] {
+    fijo salida: [Orden] = []
+    bucle orden en cuerpo {
+        fijo linea = orden.linea
+        fijo marca = \nombre => _orden(Or.Asigna([_nombre(nombre)], "=", Ex.Logico(verdadero), nulo, ""), linea)
+        si _es_salto(orden, "break", etiqueta) {
+            si hondo > 0 { push(salida, marca(sale)) }
+            push(salida, _orden(Or.Parar, linea))
+            seguir
+        }
+        si _es_salto(orden, "continue", etiqueta) {
+            si hondo > 0 { push(salida, marca(sigue)) }
+            push(salida, _orden(si hondo > 0 { Or.Parar } sino { Or.Seguir }, linea))
+            seguir
+        }
+        fijo es_switch = segun orden.clase { Or.Elige(_, _) => verdadero, _ => falso }
+        fijo frontera = es_bucle(orden) || es_switch
+        fijo mas = si frontera { hondo + 1 } sino { hondo }
+        fijo nueva = _con_bloques(orden, \b => _con_marcas(b, etiqueta, sale, sigue, mas))
+        push(salida, nueva)
+        si !frontera { seguir }
+        fijo para = _tiene_salto([orden], "break", etiqueta)
+        fijo continua = _tiene_salto([orden], "continue", etiqueta)
+        si hondo > 0 {
+            fijo dos = [...(si para { [_nombre(sale)] } sino { [] }), ...(si continua { [_nombre(sigue)] } sino { [] })]
+            si len(dos) > 0 { push(salida, _orden(Or.Si(reducir(cortar(dos, 1), dos[0], \a, b => Ex.Logica(a, "||", b)), [_orden(Or.Parar, linea)], []), linea)) }
+        } sino {
+            si para { push(salida, _orden(Or.Si(_nombre(sale), [_orden(Or.Parar, linea)], []), linea)) }
+            si continua { push(salida, _orden(Or.Si(_nombre(sigue), [_orden(Or.Seguir, linea)], []), linea)) }
+        }
+    }
+    dar salida
+}
+
+# La misma orden con otros bloques.
+accion _con_bloques(orden: Orden, b: accion([Orden]) -> [Orden]) -> Orden {
+    fijo clase = segun orden.clase {
+        Or.Si(c, x, y) => Or.Si(c, b(x), b(y))
+        Or.Mientras(c, x, y) => Or.Mientras(c, b(x), b(y))
+        Or.HazMientras(x, c) => Or.HazMientras(b(x), c)
+        Or.Recorre(d, o, x, y, que) => Or.Recorre(d, o, b(x), b(y), que)
+        Or.Cuenta(i, c, a, x) => Or.Cuenta(i, c, a, b(x))
+        Or.Intenta(x, atrapados, y, z) => Or.Intenta(b(x), map(atrapados, \a => Atrapa { clases: a.clases, nombre: a.nombre, cuerpo: b(a.cuerpo) }), b(y), b(z))
+        Or.Elige(sujeto, casos) => Or.Elige(sujeto, map(casos, \k => Caso { patron: k.patron, condicion: k.condicion, cuerpo: b(k.cuerpo), linea: k.linea }))
+        Or.Bloque(x) => Or.Bloque(b(x))
+        _ => orden.clase
+    }
+    dar Orden { clase: clase, linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado }
+}
+
+# Todos los bloques de órdenes de un programa, también los de sus funciones, de adentro hacia afuera.
+accion cada_bloque(varias: [Orden], hacer: accion([Orden]) -> [Orden]) -> [Orden] {
+    fijo todas = map(varias, \orden {
+        fijo nueva = _con_bloques(orden, \b => cada_bloque(b, hacer))
+        segun nueva.clase {
+            Or.Define(f) => { nueva.clase = Or.Define(_con_cuerpo_nuevo(f, cada_bloque(f.cuerpo, hacer))) }
+            Or.DefineClase(definida) => {
+                nueva.clase = Or.DefineClase(Clase { nombre: definida.nombre, padres: definida.padres, cuerpo: _miembros(definida.cuerpo, hacer), decoradores: definida.decoradores })
+            }
+            _ => {}
+        }
+        dar nueva
+    })
+    # Las funciones que hay dentro de las expresiones.
+    dar hacer(cambiar_ordenes_de(todas, \e => segun e {
+        Ex.Anonima(f) => si len(f.cuerpo) == 0 { e } sino { Ex.Anonima(_con_cuerpo_nuevo(f, cada_bloque(f.cuerpo, hacer))) }
+        _ => e
+    }, \_f => falso))
+}
+
+accion _miembros(cuerpo: [Orden], hacer: accion([Orden]) -> [Orden]) -> [Orden] => map(cuerpo, \orden => segun orden.clase {
+    Or.Define(f) => Orden { clase: Or.Define(_con_cuerpo_nuevo(f, cada_bloque(f.cuerpo, hacer))), linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado }
+    _ => orden
+})
+
+accion _con_cuerpo_nuevo(f: Funcion, cuerpo: [Orden]) -> Funcion => Funcion {
+    nombre: f.nombre, parametros: f.parametros, resultado: f.resultado, cuerpo: cuerpo, valor: f.valor, decoradores: f.decoradores, es_asincrona: f.es_asincrona, marcas: f.marcas
+}
+
+# Un 'switch' con un 'break' en medio de un caso: el bloque entero lleva una etiqueta.
+accion _con_switch(ordenes: [Orden]) -> [Orden] {
+    fijo cuenta = [0]
+    dar cada_bloque(ordenes, \bloque => reducir(bloque, [], \todas, orden => [...todas, ..._sin_break_adentro(orden, cuenta)]))
+}
+
+accion _sin_break_adentro(orden: Orden, cuenta: [int]) -> [Orden] {
+    segun orden.clase {
+        Or.Elige(_, casos) => {
+            fijo hay_medio = len(filter(casos, \k => len(filter(k.cuerpo, \o => o.clase != Or.Parar && _para_en_medio([o]))) > 0)) > 0
+            si !hay_medio { dar [orden] }
+            cuenta[0] += 1
+            fijo etiqueta = "opcion{cuenta[0]}"
+            fijo sigue = alguna([orden], \o => o.clase == Or.Seguir, \o => !es_bucle(o))
+            fijo cambiada = _con_bloques(orden, \b => _break_con_nombre(b, etiqueta))
+            fijo clases = con_etiqueta(etiqueta, [Or.Bloque([cambiada])], orden.linea)
+            # El 'continue' de adentro es del bucle de afuera, no de este.
+            si sigue {
+                fijo nombre = "sigue_{etiqueta}"
+                fijo otra = _con_bloques(cambiada, \b => _continue_con_marca(b, etiqueta, nombre))
+                dar [
+                    _orden(Or.Asigna([_nombre(nombre)], "=", Ex.Logico(falso), nulo, "let"), orden.linea),
+                    ...map(con_etiqueta(etiqueta, [Or.Bloque([otra])], orden.linea), \c => _orden(c, orden.linea)),
+                    _orden(Or.Si(_nombre(nombre), [_orden(Or.Seguir, orden.linea)], []), orden.linea)
+                ]
+            }
+            fijo listas = map(clases, \c => _orden(c, orden.linea))
+            listas[0].antes = orden.antes
+            dar listas
+        }
+        _ => dar [orden]
+    }
+}
+
+accion _para_en_medio(cuerpo: [Orden]) -> bool => alguna(cuerpo, \o => o.clase == Or.Parar, \o => !es_bucle(o) && segun o.clase { Or.Elige(_, _) => falso, _ => verdadero })
+
+accion _break_con_nombre(cuerpo: [Orden], etiqueta: text) -> [Orden] => map(cuerpo, \o =>
+        si o.clase == Or.Parar { _orden(salto_a("break", etiqueta), o.linea) } sino si es_bucle(o) || segun o.clase { Or.Elige(_, _) => verdadero, _ => falso } { o } sino {
+            _con_bloques(o, \b => _break_con_nombre(b, etiqueta))
+})
+
+accion _continue_con_marca(cuerpo: [Orden], etiqueta: text, nombre: text) -> [Orden] => reducir(cuerpo, [], \todas, o => si o.clase == Or.Seguir {
+    [...todas, _orden(Or.Asigna([_nombre(nombre)], "=", Ex.Logico(verdadero), nulo, ""), o.linea), _orden(salto_a("break", etiqueta), o.linea)]
+} sino si es_bucle(o) { [...todas, o] } sino { [...todas, _con_bloques(o, \b => _continue_con_marca(b, etiqueta, nombre))] })
+
+# 'static { … }' se hace una vez, cuando la clase ya está.
+accion _con_bloques_static(bloque: [Orden]) -> [Orden] => reducir(bloque, [], \todas, orden {
+    segun orden.clase {
+        Or.DefineClase(definida) => {
+            fijo es_bloque = \m => segun m.clase { Or.Bloque(_) => verdadero, _ => falso }
+            fijo suyos = filter(definida.cuerpo, es_bloque)
+            si len(suyos) == 0 { dar [...todas, orden] }
+            definida.cuerpo = filter(definida.cuerpo, \m => !es_bloque(m))
+            fijo yo = \e => si e == Ex.Nombre("this") { Ex.Nombre(definida.nombre) } sino { e }
+            dar [...todas, orden, ...cambiar_ordenes_de(suyos, yo, \g => !contains(g.marcas, "function"))]
+        }
+        _ => dar [...todas, orden]
+    }
+})
+
+# '{ get total() { … }, set total(x) { … } }': las dos acciones juntas bajo su nombre.
+accion _con_propiedades(expr: Ex) -> Ex {
+    segun expr {
+        Ex.Mapa(entradas) => {
+            fijo cual = \e => segun e.valor { Ex.Anonima(f) => si contains(f.marcas, "get") { "get" } sino si contains(f.marcas, "set") { "set" } sino { "" }, _ => "" }
+            si len(filter(entradas, \e => cual(e) != "")) == 0 { dar expr }
+            fijo listas: [Par] = []
+            bucle e en entradas {
+                si cual(e) == "" {
+                    push(listas, e)
+                    seguir
+                }
+                si len(filter(listas, \x => x.clave == e.clave)) > 0 { seguir }
+                fijo de = \que => reducir(entradas, Ex.Nada, \antes, x => si x.clave == e.clave && cual(x) == que { x.valor } sino { antes })
+                push(listas, Par { clave: e.clave, valor: Ex.Llamada(_nombre(" propiedad"), [de("get"), de("set")], [], falso) })
+            }
+            dar Ex.Mapa(listas)
+        }
+        _ => dar expr
+    }
+}
+
+# 'static crear() { return new this() }' depende de la clase con que se llama: cada hija tiene la suya.
+accion _con_heredados(bloque: [Orden]) -> [Orden] {
+    fijo clases = {}
+    bucle orden en bloque {
+        segun orden.clase {
+            Or.DefineClase(definida) => {
+                segun definida.padres[0] ?? nulo {
+                    Ex.Nombre(padre) si contains(clases, padre) => {
+                        fijo suyos = map(definida.cuerpo, _nombre_de_miembro)
+                        fijo faltan = filter(clases[padre].cuerpo, \m => segun m.clase {
+                            Or.Define(f) => contains(f.marcas, "static") && usa_this(f) && !contains(suyos, f.nombre)
+                            _ => falso
+                        })
+                        definida.cuerpo = [...definida.cuerpo, ...faltan]
+                    }
+                    _ => {}
+                }
+                clases[definida.nombre] = definida
+            }
+            _ => {}
+        }
+    }
+    dar bloque
+}
+
+accion _nombre_de_miembro(orden: Orden) -> text => segun orden.clase {
+    Or.Define(f) => f.nombre
+    Or.Asigna([Ex.Nombre(n)], _, _, _, _) => n
+    _ => ""
+}
+
+# 'Punto.origen = …' fuera de la clase: la clase lo declara, y la orden sigue en su lugar.
+accion _con_estaticos(bloque: [Orden]) -> [Orden] {
+    fijo clases = {}
+    bucle orden en bloque { segun orden.clase { Or.DefineClase(definida) => { clases[definida.nombre] = definida }, _ => {} } }
+    si len(clases) == 0 { dar bloque }
+    fijo mirar = \destino {
+        segun destino {
+            Ex.Campo(Ex.Nombre(clase), campo, _) si contains(clases, clase) && campo != "prototype" => {
+                fijo suya = clases[clase]
+                fijo ya_esta = len(filter(suya.cuerpo, \m => segun m.clase { Or.Asigna([Ex.Nombre(n)], _, _, _, "static") => n == campo, Or.Define(f) => f.nombre == campo, _ => falso })) > 0
+                si !ya_esta { push(suya.cuerpo, _orden(Or.Asigna([_nombre(campo)], "=", nulo, nulo, "static"), 0)) }
+            }
+            _ => {}
+        }
+    }
+    accion buscar(varias: [Orden]) {
+        bucle orden en varias {
+            segun orden.clase { Or.Asigna(destinos, _, _, _, _) => { bucle destino en destinos { mirar(destino) } }, _ => {} }
+            bucle b en bloques_de(orden) { buscar(b) }
+        }
+    }
+    buscar(bloque)
+    dar bloque
+}
+
+# '(function fact(n) { … fact(n - 1) … })' se conoce por su nombre adentro.
+accion _con_su_nombre(expr: Ex) -> Ex {
+    segun expr {
+        Ex.Anonima(f) si f.nombre != "" && contains(f.marcas, "function") => {
+            dato se_llama = falso
+            cambiar_ordenes_de(f.cuerpo, \e {
+                si e == Ex.Nombre(f.nombre) { se_llama = verdadero }
+                dar e
+            })
+            si !se_llama { dar expr }
+            fijo linea = f.cuerpo[0].linea
+            dar Ex.Llamada(Ex.Anonima(Funcion { nombre: "", parametros: [], cuerpo: [_orden(Or.Define(f), linea), _orden(Or.Devuelve(_nombre(f.nombre)), linea)] }), [], [], falso)
+        }
+        # 'void 0'
+        Ex.Unaria("void", dentro) => dar segun dentro {
+            Ex.Entero(_) | Ex.Nombre(_) | Ex.Texto(_) => _nombre("undefined")
+            _ => Ex.Tupla([dentro, _nombre("undefined")])
+        }
+        _ => dar expr
+    }
+}
+
+# ---------- call, apply y bind ----------
+
+accion _llamada_simple(expr: Ex) -> Ex {
+    segun expr {
+        Ex.Llamada(Ex.Campo(funcion, "call" | "apply", _), datos, con_nombre, s) => {
+            fijo es_apply = segun expr { Ex.Llamada(Ex.Campo(_, "apply", _), _, _, _) => verdadero, _ => falso }
+            fijo quien = datos[0] ?? Ex.Nombre("undefined")
+            fijo demas = si !es_apply { cortar(datos, 1) } sino si len(datos) < 2 { [] } sino { [Ex.Esparcido(datos[1], falso)] }
+            segun funcion {
+                # Array.prototype.slice.call(x, 1) y [].slice.call(x, 1)
+                Ex.Campo(Ex.Campo(Ex.Nombre("Array" | "String"), "prototype", _), metodo, _) | Ex.Campo(Ex.Lista([]) | Ex.Texto(""), metodo, _) => dar Ex.Llamada(Ex.Campo(quien, metodo, falso), demas, [], falso)
+                # Object.prototype.toString.call(x) da "[object Array]"
+                Ex.Campo(Ex.Campo(Ex.Nombre("Object"), "prototype", _), metodo, _) si contains(["toString", "hasOwnProperty", "propertyIsEnumerable", "valueOf"], metodo) => dar segun metodo {
+                    "toString" => Ex.Llamada(_nombre(" etiqueta"), [quien], [], falso)
+                    "valueOf" => quien
+                    _ => Ex.Llamada(Ex.Campo(quien, "hasOwnProperty", falso), demas, [], falso)
+                }
+                Ex.Campo(Ex.Campo(Ex.Nombre("Function"), "prototype", _), "toString", _) => dar Ex.Llamada(_nombre(" fuente"), [quien], [], falso)
+                Ex.Campo(Ex.Campo(Ex.Nombre("Symbol" | "Date" | "Number" | "RegExp" | "Map" | "Set"), "prototype", _), metodo, _) => dar Ex.Llamada(Ex.Campo(quien, metodo, falso), demas, [], falso)
+                # super.metodo.call(this, …) de las clases escritas a mano: Padre.prototype.metodo.call(this)
+                Ex.Campo(Ex.Campo(Ex.Nombre(clase), "prototype", _), metodo, _) si quien == Ex.Nombre("this") && clase != "Object" => dar Ex.Llamada(Ex.Campo(Ex.Nombre("super"), metodo, falso), demas, [], falso)
+                Ex.Campo(dueno, _, _) si dueno == quien => dar Ex.Llamada(funcion, demas, [], falso)
+                # Math.max.apply(null, lista)
+                Ex.Campo(Ex.Nombre("Math" | "String" | "console" | "Date" | "Number"), _, _) => dar Ex.Llamada(funcion, demas, [], falso)
+                Ex.Anonima(f) si !usa_this(f) => dar Ex.Llamada(funcion, demas, [], falso)
+                Ex.Anonima(f) si contains(f.marcas, "function") => dar expr
+                _ => {}
+            }
+        }
+        # f.bind(quien, a) es (...resto) => f.call(quien, a, ...resto)
+        Ex.Llamada(Ex.Campo(funcion, "bind", _), datos, _, _) => {
+            fijo resto = Ex.Esparcido(Ex.Nombre("resto"), falso)
+            fijo suya = si _llamada_sin_quien(funcion, datos[0] ?? Ex.Nada) { Ex.Llamada(funcion, [...cortar(datos, 1), resto], [], falso) } sino {
+                _llamada_simple(Ex.Llamada(Ex.Campo(funcion, "call", falso), [...(si len(datos) == 0 { [Ex.Nombre("undefined")] } sino { datos }), resto], [], falso))
+            }
+            dar Ex.Anonima(Funcion { nombre: "", parametros: [Parametro { nombre: Ex.Nombre("resto"), clase: "*" }], cuerpo: [], valor: suya })
+        }
+        _ => {}
+    }
+    dar expr
+}
+
+# 'this.ver.bind(this)' no cambia de objeto.
+accion _llamada_sin_quien(funcion: Ex, quien: Ex) -> bool => segun funcion {
+    Ex.Campo(dueno, _, _) => dueno == quien
+    _ => falso
+}
+
+# Si una función usa su propio 'this': las flechas de adentro también cuentan.
+accion usa_this(f: Funcion) -> bool {
+    dato la_usa = falso
+    fijo mirar = \e {
+        si e == Ex.Nombre("this") { la_usa = verdadero }
+        dar e
+    }
+    fijo es_flecha = \g => !contains(g.marcas, "function") && !contains(g.marcas, "metodo")
+    cambiar_ordenes_de(f.cuerpo, mirar, es_flecha)
+    si f.valor != nulo { cambiar_en_expr(f.valor, mirar, es_flecha) }
+    dar la_usa
+}
+
+# Una función común que usa 'this' y se llama con call, apply o bind: 'this' es su primer dato.
+accion _con_esto(ordenes: [Orden], ajenas: map, salen: [text]) -> [Orden] {
+    fijo pedidas = {}
+    bucle nombre en salen { pedidas[nombre] = verdadero }
+    cambiar_ordenes_de(ordenes, \e {
+        segun e { Ex.Campo(Ex.Nombre(nombre), "call" | "apply" | "bind", _) => { pedidas[nombre] = verdadero }, _ => {} }
+        dar e
+    })
+    si len(pedidas) == 0 && len(ajenas) == 0 { dar ordenes }
+    fijo con_this = map_de_nombres(claves(ajenas))
+    fijo conocidas = {}
+    fijo anotar = \nombre, f {
+        conocidas[nombre] = verdadero
+        si contains(pedidas, nombre) && usa_this(f) { con_this[nombre] = verdadero }
+    }
+    fijo cambiadas = cada_bloque(ordenes, \bloque => map(bloque, \orden {
+        segun orden.clase {
+            Or.Define(f) => {
+                anotar(f.nombre, f)
+                si contains(con_this, f.nombre) { dar Orden { clase: Or.Define(_recibe_this(f)), linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado } }
+            }
+            Or.Asigna([Ex.Nombre(nombre)], "=", Ex.Anonima(f), tipo, cual) si cual != "" => {
+                anotar(nombre, f)
+                si contains(con_this, nombre) && contains(f.marcas, "function") {
+                    dar Orden { clase: Or.Asigna([Ex.Nombre(nombre)], "=", Ex.Anonima(_recibe_this(f)), tipo, cual), linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado }
+                }
+            }
+            _ => {}
+        }
+        dar orden
+    }))
+    dar cambiar_ordenes_de(cambiadas, \e => _sin_call(e, con_this, conocidas))
+}
+
+accion map_de_nombres(nombres: [text]) -> map {
+    fijo todos = {}
+    bucle nombre en nombres { todos[nombre] = verdadero }
+    dar todos
+}
+
+accion _sin_call(expr: Ex, con_this: map, conocidas: map) -> Ex {
+    segun expr {
+        Ex.Llamada(Ex.Campo(Ex.Nombre(nombre), "call", _), datos, _, _) => {
+            si contains(con_this, nombre) { dar Ex.Llamada(Ex.Nombre(nombre), datos, [], falso) }
+            si contains(conocidas, nombre) { dar Ex.Llamada(Ex.Nombre(nombre), cortar(datos, 1), [], falso) }
+        }
+        Ex.Llamada(Ex.Campo(Ex.Nombre(nombre), "apply", _), datos, _, _) => {
+            fijo dados = si len(datos) > 1 { [Ex.Esparcido(datos[1], falso)] } sino { [] }
+            si contains(con_this, nombre) { dar Ex.Llamada(Ex.Nombre(nombre), [datos[0], ...dados], [], falso) }
+            si contains(conocidas, nombre) { dar Ex.Llamada(Ex.Nombre(nombre), dados, [], falso) }
+            # Un parámetro o una variable que guarda una función: sin 'this' propio que cambiar.
+            si datos[0] == Ex.Nada || datos[0] == Ex.Nombre("undefined") || datos[0] == Ex.Nombre("this") { dar Ex.Llamada(Ex.Nombre(nombre), dados, [], falso) }
+        }
+        Ex.Llamada(Ex.Nombre(nombre), datos, con_nombre, s) si contains(con_this, nombre) => dar Ex.Llamada(Ex.Nombre(nombre), [Ex.Nombre("undefined"), ...datos], con_nombre, s)
+        _ => {}
+    }
+    dar expr
+}
+
+accion _recibe_this(f: Funcion) -> Funcion {
+    fijo es_flecha = \g => !contains(g.marcas, "function") && !contains(g.marcas, "metodo")
+    fijo nueva = cambiar_en_funcion(f, \e => si e == Ex.Nombre("this") { Ex.Nombre("esto") } sino { e }, es_flecha)
+    nueva.parametros = [Parametro { nombre: Ex.Nombre("esto") }, ...nueva.parametros]
+    dar nueva
+}
+
+# ---------- arguments ----------
+
+accion _con_argumentos(ordenes: [Orden]) -> [Orden] {
+    dato la_usan = falso
+    cambiar_ordenes_de(ordenes, \e {
+        si e == Ex.Nombre("arguments") { la_usan = verdadero }
+        dar e
+    })
+    si !la_usan { dar ordenes }
+    fijo todas = cada_bloque(ordenes, \bloque => map(bloque, \orden => segun orden.clase {
+        Or.Define(f) => Orden { clase: Or.Define(_sin_arguments(f)), linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado }
+        _ => orden
+    }))
+    dar map(cambiar_ordenes_de(todas, \e => segun e { Ex.Anonima(f) si contains(f.marcas, "function") || contains(f.marcas, "metodo") => Ex.Anonima(_sin_arguments(f)), _ => e }), _metodos_sin_arguments)
+}
+
+accion _metodos_sin_arguments(orden: Orden) -> Orden {
+    segun orden.clase {
+        Or.DefineClase(definida) => {
+            definida.cuerpo = map(definida.cuerpo, \m => segun m.clase {
+                Or.Define(f) => Orden { clase: Or.Define(_sin_arguments(f)), linea: m.linea, antes: m.antes, al_lado: m.al_lado }
+                _ => m
+            })
+        }
+        _ => {}
+    }
+    dar orden
+}
+
+accion _sin_arguments(f: Funcion) -> Funcion {
+    fijo es_flecha = \g => !contains(g.marcas, "function") && !contains(g.marcas, "metodo") && g.nombre == ""
+    dato la_usa = falso
+    cambiar_ordenes_de(f.cuerpo, \e {
+        si e == Ex.Nombre("arguments") { la_usa = verdadero }
+        dar e
+    }, es_flecha)
+    si !la_usa { dar f }
+    fijo nueva = cambiar_en_funcion(f, \e => si e == Ex.Nombre("arguments") { Ex.Nombre("argumentos") } sino { e }, es_flecha)
+    fijo linea = si len(f.cuerpo) > 0 { f.cuerpo[0].linea } sino { 0 }
+    fijo primeras: [Orden] = []
+    bucle i, p en nueva.parametros {
+        fijo lugar = Ex.Entero(text(i))
+        fijo suyo = si p.clase == "*" { Ex.Llamada(Ex.Campo(Ex.Nombre("argumentos"), "slice", falso), [lugar], [], falso) } sino { Ex.Indice(Ex.Nombre("argumentos"), lugar, falso) }
+        fijo valor = si p.defecto == nulo { suyo } sino { Ex.Eleccion(Ex.Compara(suyo, [Comparado { op: "===", valor: Ex.Nombre("undefined") }]), p.defecto, suyo) }
+        push(primeras, _orden(Or.Asigna([p.nombre], "=", valor, nulo, "let"), linea))
+    }
+    nueva.parametros = [Parametro { nombre: Ex.Nombre("argumentos"), clase: "*" }]
+    nueva.cuerpo = [...primeras, ...nueva.cuerpo]
+    dar nueva
+}
+
+# ---------- Campos en funciones ----------
+
+# 'contar.veces = 0', donde 'contar' es una función: la variable 'contar_veces'.
+# Las funciones que se usan como un valor: se devuelven, se exportan o se guardan. Sus campos tienen
+# que ir con ellas.
+accion _que_salen(ordenes: [Orden], funciones: map) -> map {
+    fijo usos = {}
+    fijo llamadas = {}
+    fijo contar = \donde, e { segun e { Ex.Nombre(n) si contains(funciones, n) => { donde[n] = (donde[n] ?? 0) + 1 }, _ => {} } }
+    cambiar_ordenes_de(ordenes, \e {
+        contar(usos, e)
+        segun e {
+            Ex.Llamada(f, _, _, _) => contar(llamadas, f)
+            Ex.Campo(f, _, _) => contar(llamadas, f)
+            Ex.Nueva(f, _) => contar(llamadas, f)
+            _ => {}
+        }
+        dar e
+    })
+    # Donde se declara 'const f = function' también aparece su nombre.
+    cada_bloque(ordenes, \bloque {
+        bucle orden en bloque { segun orden.clase { Or.Asigna(destinos, _, _, _, _) => { bucle d en destinos { contar(llamadas, d) } }, _ => {} } }
+        dar bloque
+    })
+    fijo salen = {}
+    bucle n, veces en usos { si veces > (llamadas[n] ?? 0) { salen[n] = verdadero } }
+    dar salen
+}
+
+accion _con_campos_en_funciones(ordenes: [Orden]) -> [Orden] {
+    fijo funciones = {}
+    fijo puestos = {}
+    cada_bloque(ordenes, \bloque {
+        bucle orden en bloque {
+            segun orden.clase {
+                Or.Define(f) => { funciones[f.nombre] = verdadero }
+                Or.Asigna([Ex.Nombre(nombre)], "=", Ex.Anonima(_), _, _) => { funciones[nombre] = verdadero }
+                Or.Asigna(destinos, _, _, _, _) => {
+                    bucle destino en destinos { segun destino { Ex.Campo(Ex.Nombre(dueno), campo, _) => { puestos["{dueno}.{campo}"] = [dueno, campo] }, _ => {} } }
+                }
+                _ => {}
+            }
+        }
+        dar bloque
+    })
+    fijo sueltas = _que_salen(ordenes, funciones)
+    fijo suyos = filter(valores(puestos), \p => contains(funciones, p[0]) && !contains(sueltas, p[0]) && !contains(["exports", "module", "prototype"], p[1]) && !contains(["exports", "module"], p[0]))
+    si len(suyos) == 0 { dar ordenes }
+    fijo cambiadas = cambiar_ordenes_de(ordenes, \e => segun e {
+        Ex.Campo(Ex.Nombre(dueno), campo, _) si contains(suyos, [dueno, campo]) => Ex.Nombre("{dueno}_{campo}")
+        _ => e
+    })
+    # La variable nace junto a la función.
+    dar cada_bloque(cambiadas, \bloque => reducir(bloque, [], \todas, orden {
+        fijo nombre = segun orden.clase {
+            Or.Define(f) => f.nombre
+            Or.Asigna([Ex.Nombre(n)], "=", Ex.Anonima(_), _, cual) si cual != "" => n
+            _ => ""
+        }
+        fijo nuevas = map(filter(suyos, \p => p[0] == nombre), \p => _orden(Or.Asigna([_nombre("{p[0]}_{p[1]}")], "=", nulo, nulo, "let"), orden.linea))
+        dar [...todas, ...nuevas, orden]
+    }))
+}
+
+# ---------- Funciones que son clases ----------
+
+estructura _Vieja {
+    nombre: text,
+    funcion: Funcion,
+    padre: text = "",
+    miembros: [Orden] = [],
+    es_clase: bool = falso
+}
+
+# 'function Punto(x) { this.x = x }' con 'Punto.prototype.sumar = function …' es una clase.
+# Las funciones de este archivo que usan su 'this' y no son una clase.
+accion _con_this_propio(ordenes: [Orden]) -> map {
+    fijo todas = {}
+    bucle orden en ordenes {
+        fijo f = _funcion_de(orden)
+        si f != nulo && usa_this(f) { todas[f.nombre] = f }
+    }
+    dar todas
+}
+
+# Las que un archivo exporta y usan su 'this': para los demás, 'this' es su primer dato.
+accion exportadas_con_this(ordenes: [Orden], exportados: map) -> map {
+    fijo propias = _con_this_propio(ordenes)
+    fijo son_clases: [text] = []
+    cambiar_ordenes_de(ordenes, \e {
+        segun e { Ex.Nueva(Ex.Nombre(nombre), _) | Ex.Campo(Ex.Nombre(nombre), "prototype", _) => push(son_clases, nombre), _ => {} }
+        dar e
+    })
+    fijo salen = {}
+    bucle nombre, suyo en exportados {
+        fijo es_clase = regex.is_match("^[A-Z]", suyo.nombre) || contains(son_clases, suyo.nombre)
+        si suyo.de == "" && contains(propias, suyo.nombre) && !es_clase { salen[nombre] = propias[suyo.nombre] }
+    }
+    dar salen
+}
+
+accion _con_clases(ordenes: [Orden], con_this: map) -> [Orden] {
+    fijo nuevas = {}
+    fijo con_prototipo = {}
+    # 'Clase.prototype = dato': su prototipo cambia mientras corre, y no es una clase.
+    fijo variables = _con_prototipo_variable(ordenes)
+    cambiar_ordenes_de(ordenes, \e {
+        segun e {
+            Ex.Nueva(Ex.Nombre(nombre), _) => { nuevas[nombre] = verdadero }
+            Ex.Campo(Ex.Nombre(nombre), "prototype", _) si !contains(variables, nombre) => { con_prototipo[nombre] = verdadero }
+            _ => {}
+        }
+        dar e
+    })
+    fijo hechas = {}
+    fijo cambiadas = cada_bloque(_sin_cadenas(ordenes), \bloque => _clases_del_bloque(bloque, nuevas, con_prototipo, hechas, con_this))
+    si len(hechas) == 0 { dar cambiadas }
+    # 'Punto(1)' sin 'new' también crea uno.
+    dar cambiar_ordenes_de(cambiadas, \e => segun e {
+        Ex.Llamada(Ex.Nombre(nombre), datos, _, _) si contains(hechas, nombre) => Ex.Nueva(Ex.Nombre(nombre), datos)
+        _ => e
+    })
+}
+
+accion _con_prototipo_variable(ordenes: [Orden]) -> [text] {
+    fijo nombres: [text] = []
+    cada_bloque(ordenes, \bloque {
+        bucle orden en bloque {
+            segun orden.clase {
+                Or.Asigna([Ex.Campo(Ex.Nombre(nombre), "prototype", _)], "=", Ex.Nombre(_) | Ex.Nada, _, _) => push(nombres, nombre)
+                _ => {}
+            }
+        }
+        dar bloque
+    })
+    dar nombres
+}
+
+# 'A.prototype.sumar = A.prototype.agregar = f' son dos órdenes.
+accion _sin_cadenas(ordenes: [Orden]) -> [Orden] => cada_bloque(ordenes, \bloque => reducir(bloque, [], \todas, orden => [...todas, ..._sin_cadena(orden)]))
+
+accion _sin_cadena(orden: Orden) -> [Orden] {
+    fijo de_prototipo = \d => segun d { Ex.Campo(Ex.Campo(_, "prototype", _), _, _) => verdadero, _ => falso }
+    dar segun orden.clase {
+        Or.Asigna(destinos, "=", valor, tipo, "") si len(destinos) > 1 && len(filter(destinos, de_prototipo)) > 0 => map(destinos, \d => Orden { clase: Or.Asigna([d], "=", valor, tipo, ""), linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado })
+        Or.Asigna([a], "=", Ex.AsignaValor(b, "=", valor), tipo, "") si de_prototipo(a) || de_prototipo(b) => _sin_cadena(Orden { clase: Or.Asigna([a, b], "=", valor, tipo, ""), linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado })
+        _ => [orden]
+    }
+}
+
+accion _funcion_de(orden: Orden) -> Funcion? => segun orden.clase {
+    Or.Define(f) => f
+    Or.Asigna([Ex.Nombre(nombre)], "=", Ex.Anonima(f), _, cual) si cual != "" && contains(f.marcas, "function") => Funcion {
+        nombre: nombre, parametros: f.parametros, resultado: f.resultado, cuerpo: f.cuerpo, valor: f.valor, es_asincrona: f.es_asincrona, marcas: f.marcas
+    }
+    _ => nulo
+}
+
+accion _clases_del_bloque(bloque: [Orden], nuevas: map, con_prototipo: map, hechas: map, con_this: map) -> [Orden] {
+    fijo suyas = {}
+    bucle orden en bloque {
+        fijo f = _funcion_de(orden)
+        si f != nulo && usa_this(f) && (contains(nuevas, f.nombre) || contains(con_prototipo, f.nombre)) { suyas[f.nombre] = _Vieja { nombre: f.nombre, funcion: f } }
+        # A una función vacía también se le puede llenar el prototipo.
+        si f != nulo && contains(con_prototipo, f.nombre) && contains(nuevas, f.nombre) && !contains(suyas, f.nombre) { suyas[f.nombre] = _Vieja { nombre: f.nombre, funcion: f } }
+        segun orden.clase {
+            Or.DefineClase(definida) si contains(con_prototipo, definida.nombre) => {
+                suyas[definida.nombre] = _Vieja { nombre: definida.nombre, funcion: Funcion { nombre: "", parametros: [], cuerpo: [] }, es_clase: verdadero }
+            }
+            _ => {}
+        }
+    }
+    si len(suyas) == 0 { dar bloque }
+    fijo alias = {}
+    fijo quedan: [Orden] = []
+    bucle orden en bloque { si !_es_de_prototipo(orden, suyas, alias, con_this) { push(quedan, orden) } }
+    dar map(quedan, \orden {
+        fijo f = _funcion_de(orden)
+        fijo nombre = si f != nulo { f.nombre } sino { segun orden.clase { Or.DefineClase(definida) => definida.nombre, _ => "" } }
+        si !contains(suyas, nombre) { dar orden }
+        fijo vieja = suyas[nombre]
+        hechas[nombre] = verdadero
+        si vieja.es_clase {
+            segun orden.clase { Or.DefineClase(definida) => { bucle m en vieja.miembros { push(definida.cuerpo, m) } }, _ => {} }
+            dar orden
+        }
+        fijo inicio = _constructor_de(vieja, orden.linea)
+        dar Orden {
+            clase: Or.DefineClase(Clase { nombre: nombre, padres: si vieja.padre == "" { [] } sino { [Ex.Nombre(vieja.padre)] }, cuerpo: [inicio, ...vieja.miembros] }),
+            linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado
+        }
+    })
+}
+
+# El cuerpo de la función, con 'Padre.call(this, x)' como 'super(x)' y sin lo que solo cuida el 'new'.
+accion _constructor_de(vieja: _Vieja, linea: int) -> Orden {
+    fijo f = vieja.funcion
+    fijo yo = Ex.Nombre("this")
+    fijo cuerpo = filter(f.cuerpo, \o => segun o.clase {
+        Or.Si(Ex.Unaria("!", Ex.Binaria(a, "instanceof", _)) | Ex.Unaria("!", Ex.Compara(a, _)), _, []) => a != yo
+        _ => verdadero
+    })
+    fijo con_super = cambiar_ordenes_de(cuerpo, \e => segun e {
+        Ex.Llamada(Ex.Campo(Ex.Nombre(padre), "call", _), [Ex.Nombre("this"), ...datos], _, _) si padre == vieja.padre => Ex.Llamada(Ex.Nombre("super"), datos, [], falso)
+        Ex.Llamada(Ex.Campo(Ex.Nombre(padre), "apply", _), [Ex.Nombre("this"), datos], _, _) si padre == vieja.padre => Ex.Llamada(Ex.Nombre("super"), [Ex.Esparcido(datos, falso)], [], falso)
+        _ => e
+    }, \g => !contains(g.marcas, "function"))
+    dar _orden(Or.Define(Funcion { nombre: "constructor", parametros: f.parametros, cuerpo: con_super }), linea)
+}
+
+# Si la orden agrega algo al prototipo de una de esas funciones, lo anota y dice que sí.
+accion _es_de_prototipo(orden: Orden, suyas: map, alias: map, con_this: map) -> bool {
+    fijo de_quien = \expr => segun expr {
+        Ex.Campo(Ex.Nombre(nombre), "prototype", _) si contains(suyas, nombre) => nombre
+        Ex.Nombre(nombre) si contains(alias, nombre) => alias[nombre]
+        _ => ""
+    }
+    fijo agregar = \dueno, nombre, valor, marca {
+        fijo miembro = segun valor {
+            Ex.Anonima(f) => Or.Define(Funcion {
+                nombre: nombre, parametros: f.parametros, resultado: f.resultado, cuerpo: si f.valor == nulo { f.cuerpo } sino { [_orden(Or.Devuelve(f.valor), orden.linea)] },
+                es_asincrona: f.es_asincrona, marcas: [...filter(f.marcas, \m => contains(["genera"], m)), ...(si marca == "" { [] } sino { [marca] })]
+            })
+            # 'Pila.prototype.sacar = sacar', donde sacar es una función que usa 'this'.
+            Ex.Nombre(suya) si contains(con_this, suya) && marca == "" => _metodo_que_llama(nombre, suya, con_this[suya], orden.linea)
+            _ => Or.Asigna([Ex.Nombre(nombre)], "=", valor, nulo, si marca == "static" { "static" } sino { "campo" })
+        }
+        push(suyas[dueno].miembros, Orden { clase: miembro, linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado })
+    }
+    segun orden.clase {
+        Or.Asigna([Ex.Campo(base, campo, _)], "=", valor, _, _) si valor != nulo => {
+            fijo dueno = de_quien(base)
+            si dueno != "" {
+                si campo != "constructor" { agregar(dueno, campo, valor, "") }
+                dar verdadero
+            }
+            segun base {
+                Ex.Nombre(nombre) si contains(suyas, nombre) && !suyas[nombre].es_clase => {
+                    si campo == "prototype" { dar _prototipo_entero(suyas[nombre], valor, \n, v => agregar(nombre, n, v, "")) }
+                    agregar(nombre, campo, valor, "static")
+                    dar verdadero
+                }
+                _ => {}
+            }
+        }
+        Or.Asigna([Ex.Indice(base, Ex.Campo(Ex.Nombre("Symbol"), "iterator", _), _)], "=", valor, _, _) si valor != nulo => {
+            fijo dueno = de_quien(base)
+            si dueno != "" {
+                agregar(dueno, "__iter__", valor, "")
+                dar verdadero
+            }
+        }
+        # var proto = Punto.prototype
+        Or.Asigna([Ex.Nombre(nombre)], "=", valor, _, cual) si cual != "" && valor != nulo => {
+            fijo dueno = de_quien(valor)
+            si dueno != "" {
+                alias[nombre] = dueno
+                dar verdadero
+            }
+        }
+        Or.Evalua(Ex.Llamada(funcion, datos, _, _)) => dar _herencia(funcion, datos, suyas, de_quien, agregar)
+        _ => {}
+    }
+    dar falso
+}
+
+accion _metodo_que_llama(nombre: text, funcion: text, f: Funcion, linea: int) -> Or {
+    fijo parametros = map(f.parametros, \p => Parametro { nombre: p.nombre, tipo: p.tipo, clase: p.clase })
+    fijo datos = map(parametros, \p => si p.clase == "" { p.nombre } sino { Ex.Esparcido(p.nombre, falso) })
+    dar Or.Define(Funcion { nombre: nombre, parametros: parametros, cuerpo: [_orden(Or.Devuelve(Ex.Llamada(Ex.Campo(_nombre(funcion), "call", falso), [_nombre("this"), ...datos], [], falso)), linea)] })
+}
+
+accion _prototipo_entero(vieja: _Vieja, valor: Ex, agregar: accion(text, Ex)) -> bool {
+    segun valor {
+        Ex.Mapa(entradas) => {
+            bucle e en entradas {
+                segun e.clave {
+                    Ex.Texto("constructor") => {}
+                    Ex.Texto(nombre) => agregar(nombre, e.valor)
+                    _ => dar falso
+                }
+            }
+            dar verdadero
+        }
+        Ex.Llamada(Ex.Campo(Ex.Nombre("Object"), "create", _), [Ex.Campo(Ex.Nombre(padre), "prototype", _), ..._], _, _) | Ex.Nueva(Ex.Nombre(padre), _) => {
+            vieja.padre = padre
+            dar verdadero
+        }
+        # 'Hija.prototype = crear(Padre.prototype)', con una función propia.
+        Ex.Llamada(_, [Ex.Campo(Ex.Nombre(padre), "prototype", _), ...mas], _, _) => {
+            vieja.padre = padre
+            si len(mas) > 0 { _prototipo_entero(vieja, mas[0], agregar) }
+            dar verdadero
+        }
+        _ => dar falso
+    }
+}
+
+accion _herencia(funcion: Ex, datos: [Ex], suyas: map, de_quien: accion(Ex) -> text, agregar: accion(text, text, Ex, text)) -> bool {
+    fijo hija = segun datos[0] ?? Ex.Nada {
+        Ex.Nombre(nombre) si contains(suyas, nombre) => nombre
+        _ => de_quien(datos[0] ?? Ex.Nada)
+    }
+    si hija == "" { dar falso }
+    fijo cual = segun funcion { Ex.Nombre(n) => n, Ex.Campo(_, n, _) => n, _ => "" }
+    si contains(["inherits", "_inherits", "setPrototypeOf", "inheritsLoose"], cual) && len(datos) == 2 {
+        segun datos[1] {
+            Ex.Nombre(padre) | Ex.Campo(Ex.Nombre(padre), "prototype", _) => {
+                # 'Object.setPrototypeOf(Hija, Padre)' es solo para lo estático.
+                suyas[hija].padre = padre
+                dar verdadero
+            }
+            _ => {}
+        }
+    }
+    si cual == "assign" && len(datos) == 2 {
+        segun datos[1] {
+            Ex.Mapa(entradas) => {
+                bucle e en entradas { segun e.clave { Ex.Texto(nombre) => agregar(hija, nombre, e.valor, ""), _ => {} } }
+                dar verdadero
+            }
+            _ => {}
+        }
+    }
+    si cual == "defineProperty" && len(datos) == 3 {
+        segun datos[1] {
+            Ex.Texto(nombre) => {
+                segun datos[2] {
+                    Ex.Mapa(entradas) => {
+                        bucle e en entradas {
+                            segun e.clave {
+                                Ex.Texto("get") => agregar(hija, nombre, e.valor, "get")
+                                Ex.Texto("set") => agregar(hija, nombre, e.valor, "set")
+                                Ex.Texto("value") => agregar(hija, nombre, e.valor, "")
+                                _ => {}
+                            }
+                        }
+                        dar verdadero
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    dar falso
+}

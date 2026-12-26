@@ -172,6 +172,15 @@ impl Interpreter {
             ("os.exit", _) => self.exit(args, span),
             ("http.stream", _) => self.http_stream(args, span),
             ("umbrix.firma", [Value::Action(action)]) => Ok(describe_action(&action.proto)),
+            ("umbrix.llamar", [f, Value::List(given), rest @ ..]) => {
+                let named = match rest {
+                    [Value::Map(m)] => m.borrow().iter().map(|(k, v)| (k.clone(), v.clone(), span)).collect(),
+                    [] => Vec::new(),
+                    _ => return Some(Err(no("umbrix.llamar(accion, valores, con_nombre): los que llevan nombre van en un mapa".into()))),
+                };
+                self.call_named(f, given.borrow().clone(), named, span)
+            }
+            ("umbrix.identidad", [value]) => Ok(Value::Int(identity(value))),
             ("umbrix.firma", _) => Err(no("umbrix.firma() requiere una acción escrita en Umbrix".into())),
             ("lienzo.abrir", _) => self.open_canvas(args, span),
             _ if name.starts_with("lienzo.") => Err(no(format!(
@@ -495,6 +504,22 @@ impl Interpreter {
             width *= 2;
         }
         Ok(Value::list(sorted.into_iter().map(|(_, v)| v).collect()))
+    }
+}
+
+/// A number that only this list, map, structure or action has while it exists. 0 for the values
+/// that are compared by what they say, like a number or a text.
+fn identity(value: &Value) -> i64 {
+    fn place<T: ?Sized>(kept: &std::rc::Rc<T>) -> i64 {
+        std::rc::Rc::as_ptr(kept) as *const () as i64
+    }
+    match value {
+        Value::Bytes(v) => place(v),
+        Value::List(v) => place(v),
+        Value::Map(v) => place(v),
+        Value::Shape(v) => place(v),
+        Value::Action(v) => place(v),
+        _ => 0,
     }
 }
 

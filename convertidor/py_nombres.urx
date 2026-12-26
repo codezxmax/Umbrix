@@ -1,0 +1,808 @@
+###
+  Nombres: a qué variable se refiere cada nombre del programa y cómo se llama en Python.
+
+  En Umbrix cada bloque tiene sus variables; en Python solo cada función. Dos variables que se
+  llaman igual quedan con el mismo nombre si nunca se estorban, y si no, una recibe otro. Una
+  acción recuerda las variables de la vuelta del bucle en que se creó, y en Python ve la última:
+  aquí se descubre en cuáles importa.
+###
+
+usar "std/collections"
+usar "../compiler/arbol"
+usar "../compiler/enlace"
+
+# Donde viven las variables en Python: un archivo o una acción.
+estructura Casa {
+    numero: int,
+    padre: Casa?,
+    archivo: int,
+    lugar: Lugar,
+    # La variable de una 'accion'.
+    duena: Variable? = nulo,
+    # Qué hacen con una lambda.
+    uso: UsoDeAccion? = nulo,
+    # Alguien puede llamarla cuando el bloque que la creó ya terminó.
+    escapa: bool = falso,
+    # Está dentro de un bucle de la casa de afuera.
+    en_bucle: bool = falso,
+    es_metodo: bool = falso,
+    # Las variables que recibe como valor por defecto, para quedarse con la de su vuelta.
+    toma: [Variable] = [],
+    # Las de afuera a las que les da otro valor.
+    cambia: map<text, Variable> = {},
+    # Las que usa de afuera.
+    usa: map<text, Variable> = {},
+    hijas: [Casa] = []
+
+    # Si es la misma o está dentro de la otra.
+    accion esta_en(self, otra: Casa) -> bool {
+        dato actual: Casa? = self
+        bucle mientras actual != nulo {
+            si actual.numero == otra.numero { dar verdadero }
+            actual = actual.padre
+        }
+        dar falso
+    }
+}
+
+# Qué se hace con una acción que no se llama en el momento.
+opciones UsoDeAccion {
+    # La llama enseguida quien la recibe.
+    Ahora,
+    # La guarda una variable.
+    De(variable: Variable),
+    # Va en una llamada, por su posición o por su nombre.
+    Argumento(accion_llamada: Variable, posicion: int, nombre: text),
+    Libre
+}
+
+opciones ClaseDeNombre { Valor, Parametro, Accion, Estructura, Opciones, Contrato }
+
+estructura Variable {
+    # Un nombre que ninguna otra tiene.
+    id: text,
+    nombre: text,
+    clase: ClaseDeNombre,
+    casa: Casa,
+    bloque: Bloque,
+    lugar: Lugar,
+    # Le dan otro valor después de declararla.
+    asignada: bool = falso,
+    asignada_desde_otra: bool = falso,
+    leida_desde: map<text, Casa> = {},
+    usos: [UsoDeAccion] = [],
+    # Todo lo que puede valer. Nulo es algo que no se sabe.
+    valores: [Expr?] = [],
+    # Lo que recorre el bucle que la declara, y si es la posición en 'bucle i, x en lista'.
+    recorre: Expr? = nulo,
+    es_posicion: bool = falso,
+    escapa: bool = falso,
+    # Vive dentro de una caja, porque una acción la cambia y cada vuelta tiene la suya.
+    celda: bool = falso,
+    parametros: [Variable] = [],
+    # Los argumentos de cada vez que el programa la llama.
+    llamadas: [[Expr]] = [],
+    # La 'accion', la 'estructura' o las 'opciones' que nombra.
+    orden: Orden? = nulo,
+    py: text = "",
+    # Es un paquete de Python, o algo que salió de uno.
+    es_ajena: bool = falso
+}
+
+estructura Bloque {
+    padre: Bloque?,
+    casa: Casa,
+    en_bucle: bool = falso,
+    vistos: map<text, Variable> = {},
+    # Las que se declaran más abajo.
+    despues: map<text, Variable> = {}
+
+    accion esta_en(self, otro: Bloque) -> bool {
+        dato actual: Bloque? = self
+        bucle mientras actual != nulo {
+            si es_el_mismo(actual, otro) { dar verdadero }
+            actual = actual.padre
+        }
+        dar falso
+    }
+
+    # El número lo da quien lo crea.
+    numero: int
+}
+
+accion es_el_mismo(uno: Bloque, otro: Bloque) -> bool => uno.numero == otro.numero
+
+fijo _LOCAL = caracter(0xE001)
+
+# Las palabras de Python, y sus funciones que usa el programa convertido.
+fijo _DE_PYTHON = _conjunto_de(split("False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield abs all any bool bytearray chr dict enumerate filter float input int isinstance iter len list map max min next object open ord print range reversed set sorted str sum super tuple type zip Any Callable Exception RuntimeError ABC Enum", " "))
+
+fijo _PALABRAS = _conjunto_de(split("False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield", " "))
+
+accion _conjunto_de(nombres: [text]) -> map<text, bool> {
+    fijo conjunto: map<text, bool> = {}
+    bucle nombre en nombres { conjunto[nombre] = verdadero }
+    dar conjunto
+}
+
+# El nombre tal como lo escribió la persona.
+accion nombre_limpio(id: text) -> text => split(nombre_original(id), _LOCAL)[0]
+
+accion nombre_seguro(nombre: text) -> text {
+    dato listo = nombre
+    # Python cambia los nombres que empiezan así dentro de una clase.
+    bucle mientras starts_with(listo, "__") { listo = cortar(listo, 1) }
+    dar si contains(_DE_PYTHON, listo) { listo + "_" } sino { listo }
+}
+
+accion es_palabra_de_python(nombre: text) -> bool => contains(_PALABRAS, nombre)
+
+# Un campo o un método solo choca con las palabras: siempre va después de un punto.
+accion campo_seguro(nombre: text) -> text => si contains(_PALABRAS, nombre) { nombre + "_" } sino { nombre }
+
+# Las acciones nativas que usan ahí mismo la que reciben, y dónde.
+fijo _USAN_AHORA = {
+    map: 1, filter: 1, sort_by: 1, ordenar_por: 1, reduce: 2, reducir: 2, attempt: 0, intentar: 0
+}
+
+estructura Nombres {
+    # Cada variable del programa por su id.
+    variables: map<text, Variable> = {},
+    todas: [Variable] = [],
+    casas: [Casa] = [],
+    # La de cada archivo, por su número.
+    archivos: map<text, Casa> = {},
+    # Cómo se llama en cada archivo lo que está arriba en cualquiera: "archivo:id".
+    en_archivo: map<text, text> = {},
+    # Los métodos de todas las estructuras, por su nombre.
+    metodos: map<text, [Funcion]> = {},
+    # Todo lo que recibe un campo con ese nombre, en cualquier estructura.
+    campos: map<text, [Expr]> = {},
+    # Las claves con que algún mapa guarda una acción: '{ abrir: \\() => … }'.
+    en_mapas: map<text, bool> = {},
+    cuenta: int = 0
+
+    accion casa(self, padre: Casa?, archivo: int, lugar: Lugar, en_bucle: bool = falso) -> Casa {
+        fijo nueva = Casa { numero: len(self.casas), padre: padre, archivo: archivo, lugar: lugar, en_bucle: en_bucle }
+        push(self.casas, nueva)
+        si padre != nulo { push(padre.hijas, nueva) }
+        dar nueva
+    }
+
+    accion guardar_en_campo(self, campo: text, valor: Expr) {
+        si !contains(self.campos, campo) { self.campos[campo] = [] }
+        push(self.campos[campo], valor)
+    }
+
+    accion siguiente_numero(self) -> int {
+        self.cuenta += 1
+        dar self.cuenta
+    }
+
+    accion agregar(self, variable: Variable) -> Variable {
+        self.variables[variable.id] = variable
+        push(self.todas, variable)
+        dar variable
+    }
+
+    # Cómo se escribe una variable desde un archivo.
+    accion escrita_en(self, archivo: int, id: text) -> text {
+        fijo suyo = self.en_archivo["{archivo}:{id}"] ?? nulo
+        dar suyo ?? self.variables[id].py
+    }
+}
+
+# Revisa los archivos, que quedan con el id de cada variable en lugar de su nombre.
+accion leer_nombres(archivos: [Archivo]) -> Nombres {
+    fijo nombres = Nombres {}
+    fijo lectores: [_Lector] = []
+    bucle archivo en archivos {
+        fijo casa = nombres.casa(nulo, archivo.numero, _PRINCIPIO)
+        nombres.archivos[text(archivo.numero)] = casa
+        fijo bloque = Bloque { padre: nulo, casa: casa, numero: nombres.siguiente_numero() }
+        fijo lector = _Lector { nombres: nombres, casa: casa, bloque: bloque, archivo: archivo.numero }
+        lector.anunciar(archivo.ordenes, verdadero)
+        push(lectores, lector)
+    }
+    bucle i, archivo en archivos { lectores[i].ordenes(archivo.ordenes) }
+    _ver_que_escapa(nombres)
+    _ver_vueltas(nombres)
+    dar nombres
+}
+
+fijo _PRINCIPIO = Lugar { desde: 0, hasta: 0, linea: 1, columna: 1, archivo: 0 }
+
+estructura _Lector {
+    nombres: Nombres,
+    casa: Casa,
+    bloque: Bloque,
+    archivo: int,
+    # Las variables cuyo primer valor se está leyendo dentro de una llamada.
+    naciendo: map<text, bool> = {}
+
+    # ---------- Declarar ----------
+
+    # Las variables que declaran estas órdenes, que las acciones de adentro ya pueden nombrar.
+    accion anunciar(self, ordenes: [Orden], es_global: bool = falso) {
+        bucle orden en ordenes {
+            fijo { nombres, clase } = _lo_que_declara(orden)
+            bucle uno en nombres {
+                fijo previa = self.bloque.despues[uno] ?? self.bloque.vistos[uno] ?? nulo
+                si previa != nulo { seguir }
+                fijo variable = self.nueva(uno, clase, orden.lugar, es_global)
+                self.bloque.despues[uno] = variable
+                si clase != ClaseDeNombre.Valor {
+                    # Las acciones y los tipos se usan desde la primera línea de su bloque.
+                    self.bloque.vistos[uno] = variable
+                    variable.orden = orden
+                }
+            }
+        }
+    }
+
+    accion nueva(self, nombre: text, clase: ClaseDeNombre, lugar: Lugar, es_global: bool = falso) -> Variable {
+        fijo limpio = nombre_limpio(nombre)
+        fijo es_tipo = clase == ClaseDeNombre.Estructura || clase == ClaseDeNombre.Opciones || clase == ClaseDeNombre.Contrato
+        fijo id = si es_global || es_tipo { nombre } sino { limpio + _LOCAL + text(self.nombres.siguiente_numero()) }
+        dar self.nombres.agregar(Variable {
+            id: id, nombre: limpio, clase: clase, casa: self.casa, bloque: self.bloque, lugar: lugar
+        })
+    }
+
+    # La declaración de un nombre, con el valor que recibe si se conoce.
+    accion declarar(self, nombre: text, lugar: Lugar, valor: Expr? = nulo) -> text {
+        fijo ya = self.bloque.vistos[nombre] ?? nulo
+        si ya != nulo {
+            ya.asignada = verdadero
+            push(ya.valores, valor)
+            dar ya.id
+        }
+        fijo variable = self.bloque.despues[nombre] ?? self.nueva(nombre, ClaseDeNombre.Valor, lugar)
+        self.bloque.vistos[nombre] = variable
+        variable.lugar = lugar
+        push(variable.valores, valor)
+        dar variable.id
+    }
+
+    accion parametro(self, nombre: text, lugar: Lugar) -> Variable {
+        fijo variable = self.nueva(nombre, ClaseDeNombre.Parametro, lugar)
+        self.bloque.vistos[nombre] = variable
+        push(variable.valores, nulo)
+        dar variable
+    }
+
+    # ---------- Usar ----------
+
+    accion buscar(self, nombre: text) -> Variable? {
+        dato bloque: Bloque? = self.bloque
+        bucle mientras bloque != nulo {
+            si contains(bloque.vistos, nombre) { dar bloque.vistos[nombre] }
+            si bloque.casa.numero != self.casa.numero && contains(bloque.despues, nombre) {
+                fijo despues = bloque.despues[nombre]
+                # 'fijo x = map(xs, \\n => n + x)': la acción se usa ya, cuando 'x' es otra.
+                fijo otra = si contains(self.naciendo, despues.id) { self.buscar_desde(bloque.padre, nombre) } sino { nulo }
+                dar otra ?? despues
+            }
+            bloque = bloque.padre
+        }
+        dar self.nombres.variables[nombre] ?? nulo
+    }
+
+    accion buscar_desde(self, desde: Bloque?, nombre: text) -> Variable? {
+        dato bloque = desde
+        bucle mientras bloque != nulo {
+            # Lo de arriba puede llevar el número de su archivo.
+            fijo suya = filter(valores(bloque.vistos), \v => v.nombre == nombre)[0] ?? nulo
+            si suya != nulo { dar suya }
+            bloque = bloque.padre
+        }
+        dar nulo
+    }
+
+    # El id del nombre que usa el código, o el mismo nombre si es de una acción nativa.
+    accion nombrar(self, nombre: text) -> text {
+        fijo variable = self.buscar(nombre)
+        si variable == nulo { dar nombre }
+        self.anotar_uso(variable)
+        dar variable.id
+    }
+
+    accion anotar_uso(self, variable: Variable) {
+        variable.leida_desde[text(self.casa.numero)] = self.casa
+        dato casa: Casa? = self.casa
+        bucle mientras casa != nulo && casa.numero != variable.casa.numero {
+            casa.usa[variable.id] = variable
+            casa = casa.padre
+        }
+    }
+
+    # ---------- Bloques ----------
+
+    accion en_bloque(self, adentro: accion(), en_bucle: bool = falso) {
+        fijo antes = self.bloque
+        self.bloque = Bloque {
+            padre: antes, casa: self.casa, numero: self.nombres.siguiente_numero(),
+            en_bucle: en_bucle || (antes.en_bucle && antes.casa.numero == self.casa.numero)
+        }
+        adentro()
+        self.bloque = antes
+    }
+
+    accion cuerpo(self, ordenes: [Orden], en_bucle: bool = falso) =>
+        self.en_bloque(\ { self.del_bloque(ordenes) }, en_bucle)
+
+    accion del_bloque(self, ordenes: [Orden]) {
+        self.anunciar(ordenes)
+        self.ordenes(ordenes)
+    }
+
+    accion en_casa(self, casa: Casa, adentro: accion()) {
+        fijo antes = self.casa
+        self.casa = casa
+        self.en_bloque(adentro)
+        self.casa = antes
+    }
+
+    accion ordenes(self, ordenes: [Orden]) {
+        bucle orden en ordenes { self.orden(orden) }
+    }
+
+    # ---------- Acciones ----------
+
+    accion funcion(self, funcion: Funcion, duena: Variable?) {
+        fijo casa = self.nombres.casa(self.casa, self.archivo, funcion.lugar, self.bloque.en_bucle)
+        casa.duena = duena
+        casa.es_metodo = duena == nulo
+        # 'self' se puede no escribir.
+        si casa.es_metodo && !alguno(funcion.parametros, \p => p.nombre == "self") {
+            funcion.parametros = [Parametro { nombre: "self", tipo: nulo, defecto: nulo, lugar: funcion.lugar }, ...funcion.parametros]
+        }
+        self.en_casa(casa, \ {
+            bucle parametro en funcion.parametros {
+                si parametro.defecto != nulo { self.expr(parametro.defecto) }
+                fijo variable = self.parametro(parametro.nombre, parametro.lugar)
+                parametro.nombre = variable.id
+                si duena != nulo { push(duena.parametros, variable) }
+            }
+            self.del_bloque(funcion.cuerpo ?? [])
+        })
+    }
+
+    accion metodos(self, metodos: [Funcion]) {
+        bucle metodo en metodos {
+            si !contains(self.nombres.metodos, metodo.nombre) { self.nombres.metodos[metodo.nombre] = [] }
+            push(self.nombres.metodos[metodo.nombre], metodo)
+            self.funcion(metodo, nulo)
+        }
+    }
+
+    # ---------- Órdenes ----------
+
+    accion orden(self, orden: Orden) {
+        fijo lugar = orden.lugar
+        segun orden.clase {
+            ClaseOrden.Variable(nombre, cambia, tipo, valor) => {
+                fijo nace = self.bloque.despues[nombre] ?? nulo
+                fijo se_llama = segun valor.clase {
+                    ClaseExpr.Lambda => falso
+                    _ => verdadero
+                }
+                si nace != nulo && se_llama { self.naciendo[nace.id] = verdadero }
+                self.expr(valor)
+                si nace != nulo && se_llama { quitar(self.naciendo, nace.id) }
+                fijo id = self.declarar(nombre, lugar, valor)
+                orden.clase = ClaseOrden.Variable(id, cambia, tipo, valor)
+                self.usar_en(valor, UsoDeAccion.De(self.nombres.variables[id]))
+            }
+            ClaseOrden.AbreMapa(nombres, resto, cambia, valor) => {
+                self.expr(valor)
+                fijo ids = map(nombres, \nombre => self.declarar(nombre, lugar))
+                orden.clase = ClaseOrden.AbreMapa(ids, self.si_hay_nombre(resto, lugar), cambia, valor)
+            }
+            ClaseOrden.AbreLista(nombres, resto, cambia, valor) => {
+                self.expr(valor)
+                fijo ids = map(nombres, \nombre => self.declarar(nombre, lugar))
+                orden.clase = ClaseOrden.AbreLista(ids, self.si_hay_nombre(resto, lugar), cambia, valor)
+            }
+            ClaseOrden.Asigna(destino, valor) => {
+                self.expr(valor)
+                self.usar_en(valor, UsoDeAccion.Libre)
+                self.destino(destino, valor)
+            }
+            ClaseOrden.Accion(funcion) => {
+                fijo variable = self.bloque.vistos[funcion.nombre]
+                si variable.orden?.lugar != lugar { variable.asignada = verdadero }
+                push(variable.valores, nulo)
+                funcion.nombre = variable.id
+                self.funcion(funcion, variable)
+            }
+            ClaseOrden.Estructura(_, _, contratos, campos, metodos) => {
+                bucle contrato en contratos { self.nombrar(contrato) }
+                self.campos(campos)
+                self.metodos(metodos)
+            }
+            ClaseOrden.Contrato(_, metodos) => self.metodos(metodos)
+            ClaseOrden.Opciones(_, _, variantes) => bucle variante en variantes { self.campos(variante.datos) }
+            ClaseOrden.Paralelo(cuerpo) => self.tarea(cuerpo, lugar)
+            ClaseOrden.Dar(valor) => si valor != nulo {
+                self.expr(valor)
+                self.usar_en(valor, UsoDeAccion.Libre)
+            }
+            ClaseOrden.Decir(valor) | ClaseOrden.Evalua(valor) => self.expr(valor)
+            ClaseOrden.Si(condicion, entonces, si_no) => {
+                self.expr(condicion)
+                self.cuerpo(entonces)
+                si si_no != nulo { self.cuerpo(si_no) }
+            }
+            ClaseOrden.Segun(sujeto, casos) => {
+                self.expr(sujeto)
+                bucle caso en casos {
+                    self.en_bloque(\ {
+                        caso.patron = self.patron(caso.patron, lugar)
+                        fijo condicion = caso.condicion
+                        si condicion != nulo { self.expr(condicion) }
+                        self.cuerpo(caso.cuerpo)
+                    })
+                }
+            }
+            ClaseOrden.Repite(valor, cuerpo) => {
+                self.expr(valor)
+                self.cuerpo(cuerpo, verdadero)
+            }
+            ClaseOrden.Mientras(condicion, cuerpo) => {
+                self.expr(condicion)
+                self.cuerpo(cuerpo, verdadero)
+            }
+            ClaseOrden.Recorre(nombre, segundo, origen, cuerpo) => {
+                self.expr(origen)
+                self.en_bloque(\ {
+                    fijo uno = self.declarar(nombre, lugar)
+                    self.nombres.variables[uno].es_posicion = segundo != nulo
+                    self.nombres.variables[uno].recorre = origen
+                    fijo otro = self.si_hay_nombre(segundo, lugar)
+                    orden.clase = ClaseOrden.Recorre(uno, otro, origen, cuerpo)
+                    self.del_bloque(cuerpo)
+                }, verdadero)
+            }
+            ClaseOrden.Intentar(cuerpo, error, respaldo) => {
+                self.cuerpo(cuerpo)
+                self.en_bloque(\ {
+                    orden.clase = ClaseOrden.Intentar(cuerpo, self.si_hay_nombre(error, lugar), respaldo)
+                    self.del_bloque(respaldo)
+                })
+            }
+            ClaseOrden.Usar | ClaseOrden.Parar | ClaseOrden.Seguir => {}
+        }
+    }
+
+    accion si_hay_nombre(self, nombre: text?, lugar: Lugar) -> text? =>
+        si nombre == nulo { nulo } sino { self.declarar(nombre, lugar) }
+
+    accion campos(self, campos: [Parametro]) {
+        bucle campo en campos {
+            si campo.defecto != nulo {
+                self.expr(campo.defecto)
+                self.nombres.guardar_en_campo(campo.nombre, campo.defecto)
+                self.usar_en(campo.defecto, UsoDeAccion.Libre)
+            }
+        }
+    }
+
+    accion destino(self, destino: Expr, valor: Expr) {
+        segun destino.clase {
+            ClaseExpr.Nombre(nombre) => {
+                fijo variable = self.buscar(nombre)
+                si variable == nulo { dar }
+                self.anotar_uso(variable)
+                variable.asignada = verdadero
+                push(variable.valores, valor)
+                si variable.casa.numero != self.casa.numero {
+                    variable.asignada_desde_otra = verdadero
+                    self.casa.cambia[variable.id] = variable
+                }
+                destino.clase = ClaseExpr.Nombre(variable.id)
+            }
+            _ => {
+                bucle hijo en hijos(destino) { self.expr(hijo) }
+                segun destino.clase {
+                    ClaseExpr.Campo(_, campo) => self.nombres.guardar_en_campo(campo, valor)
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    accion tarea(self, cuerpo: [Orden], lugar: Lugar) {
+        fijo casa = self.nombres.casa(self.casa, self.archivo, lugar)
+        casa.uso = UsoDeAccion.Ahora
+        self.en_casa(casa, \ { self.del_bloque(cuerpo) })
+    }
+
+    # ---------- Expresiones ----------
+
+    # Anota qué se hace con un valor que puede ser una acción.
+    accion usar_en(self, valor: Expr, uso: UsoDeAccion) {
+        segun valor.clase {
+            ClaseExpr.Nombre(id) => si contains(self.nombres.variables, id) { push(self.nombres.variables[id].usos, uso) }
+            ClaseExpr.Lambda => {
+                bucle casa en reverse(self.casa.hijas) {
+                    si casa.lugar == valor.lugar {
+                        casa.uso = uso
+                        parar
+                    }
+                }
+            }
+            ClaseExpr.Grupo(interno) => self.usar_en(interno, uso)
+            ClaseExpr.Eleccion(_, uno, otro) => {
+                self.usar_en(uno, uso)
+                self.usar_en(otro, uso)
+            }
+            _ => {}
+        }
+    }
+
+    # Qué hace una llamada con el argumento que está en una posición.
+    accion uso_en_llamada(self, funcion: Expr, i: int, argumento: Expr) -> UsoDeAccion {
+        fijo nombre = segun funcion.clase {
+            ClaseExpr.Nombre(nombre) => nombre
+            _ => ""
+        }
+        si !contains(self.nombres.variables, nombre) {
+            dar si (_USAN_AHORA[nombre] ?? -1) == i { UsoDeAccion.Ahora } sino { UsoDeAccion.Libre }
+        }
+        dar UsoDeAccion.Argumento(self.nombres.variables[nombre], i, segun argumento.clase {
+            ClaseExpr.ConNombre(dado, _) => dado
+            _ => ""
+        })
+    }
+
+    accion exprs(self, varias: [Expr]) {
+        bucle una en varias { self.expr(una) }
+    }
+
+    accion expr(self, expr: Expr) {
+        segun expr.clase {
+            ClaseExpr.Mapa(entradas) => { bucle entrada en entradas { si _es_lambda(entrada.valor) { self.nombres.en_mapas[entrada.clave] = verdadero } } }
+            _ => {}
+        }
+        segun expr.clase {
+            ClaseExpr.Nombre(nombre) => expr.clase = ClaseExpr.Nombre(self.nombrar(nombre))
+            ClaseExpr.Lambda(parametros, cuerpo) => {
+                fijo casa = self.nombres.casa(self.casa, self.archivo, expr.lugar, self.bloque.en_bucle)
+                casa.uso = UsoDeAccion.Libre
+                self.en_casa(casa, \ {
+                    fijo ids = map(parametros, \parametro => self.parametro(parametro, expr.lugar).id)
+                    expr.clase = ClaseExpr.Lambda(ids, cuerpo)
+                    self.del_bloque(cuerpo)
+                })
+            }
+            ClaseExpr.Llamada(funcion, argumentos) => {
+                self.expr(funcion)
+                self.exprs(argumentos)
+                segun funcion.clase {
+                    ClaseExpr.Nombre(id) si contains(self.nombres.variables, id) =>
+                        push(self.nombres.variables[id].llamadas, argumentos)
+                    _ => {}
+                }
+                bucle i, argumento en argumentos {
+                    fijo valor = segun argumento.clase {
+                        ClaseExpr.ConNombre(_, valor) => valor
+                        _ => argumento
+                    }
+                    self.usar_en(valor, self.uso_en_llamada(funcion, i, argumento))
+                }
+            }
+            ClaseExpr.Forma(nombre, campos) => {
+                self.nombrar(nombre)
+                bucle campo en campos { self.nombres.guardar_en_campo(campo.clave, campo.valor) }
+                bucle hijo en hijos(expr) {
+                    self.expr(hijo)
+                    self.usar_en(hijo, UsoDeAccion.Libre)
+                }
+            }
+            ClaseExpr.Segun(sujeto, casos) => {
+                self.expr(sujeto)
+                bucle caso en casos {
+                    self.en_bloque(\ {
+                        caso.patron = self.patron(caso.patron, expr.lugar)
+                        fijo condicion = caso.condicion
+                        si condicion != nulo { self.expr(condicion) }
+                        self.expr(caso.valor)
+                        self.usar_en(caso.valor, UsoDeAccion.Libre)
+                    })
+                }
+            }
+            ClaseExpr.Tarea(cuerpo) => self.tarea(cuerpo, expr.lugar)
+            ClaseExpr.Lista | ClaseExpr.Mapa => bucle hijo en hijos(expr) {
+                self.expr(hijo)
+                self.usar_en(hijo, UsoDeAccion.Libre)
+            }
+            _ => self.exprs(hijos(expr))
+        }
+    }
+
+    # El patrón con los ids de lo que nombra. Las alternativas de '|' nombran lo mismo.
+    accion patron(self, patron: Patron, lugar: Lugar) -> Patron => segun patron {
+        Patron.Cualquiera => patron
+        Patron.Igual(valor) => self.patron_igual(valor)
+        Patron.Atrapa(nombre) => Patron.Atrapa(self.atrapar(nombre, lugar))
+        Patron.Opcion(camino, datos) => self.patron_opcion(camino, map(datos, \dado => self.patron(dado, lugar)))
+        Patron.Lista(elementos, hay_mas, resto) => Patron.Lista(
+            map(elementos, \e => self.patron(e, lugar)), hay_mas, si resto == nulo { nulo } sino { self.atrapar(resto, lugar) }
+        )
+        Patron.Mapa(campos) => Patron.Mapa(
+            map(campos, \c => CampoPatron { clave: c.clave, patron: self.patron(c.patron, lugar) })
+        )
+        Patron.Alguno(patrones) => Patron.Alguno(map(patrones, \uno => self.patron(uno, lugar)))
+    }
+
+    accion atrapar(self, nombre: text, lugar: Lugar) -> text =>
+        self.bloque.vistos[nombre]?.id ?? self.declarar(nombre, lugar)
+
+    accion patron_igual(self, valor: Expr) -> Patron {
+        self.expr(valor)
+        dar Patron.Igual(valor)
+    }
+
+    accion patron_opcion(self, camino: Expr, datos: [Patron]) -> Patron {
+        self.expr(camino)
+        dar Patron.Opcion(camino, datos)
+    }
+}
+
+# Los nombres que declara una orden y qué son.
+accion _lo_que_declara(orden: Orden) => segun orden.clase {
+    ClaseOrden.Variable(nombre, _, _, _) => { nombres: [nombre], clase: ClaseDeNombre.Valor }
+    ClaseOrden.AbreMapa(nombres, resto, _, _) | ClaseOrden.AbreLista(nombres, resto, _, _) =>
+        { nombres: si resto == nulo { nombres } sino { [...nombres, resto] }, clase: ClaseDeNombre.Valor }
+    ClaseOrden.Accion(funcion) => { nombres: [funcion.nombre], clase: ClaseDeNombre.Accion }
+    ClaseOrden.Estructura(nombre, _, _, _, _) => { nombres: [nombre], clase: ClaseDeNombre.Estructura }
+    ClaseOrden.Opciones(nombre, _, _) => { nombres: [nombre], clase: ClaseDeNombre.Opciones }
+    ClaseOrden.Contrato(nombre, _) => { nombres: [nombre], clase: ClaseDeNombre.Contrato }
+    _ => { nombres: [], clase: ClaseDeNombre.Valor }
+}
+
+# ---------- Qué acciones se guardan para después ----------
+
+accion _ver_que_escapa(nombres: Nombres) {
+    dato cambio = verdadero
+    bucle mientras cambio {
+        cambio = falso
+        bucle variable en nombres.todas {
+            si !variable.escapa && _escapa(variable) {
+                variable.escapa = verdadero
+                cambio = verdadero
+            }
+        }
+        bucle casa en nombres.casas {
+            si !casa.escapa && _escapa_la_casa(casa) {
+                casa.escapa = verdadero
+                cambio = verdadero
+            }
+        }
+    }
+}
+
+accion _escapa(variable: Variable) -> bool {
+    si alguno(variable.usos, _escapa_el_uso) { dar verdadero }
+    # La usa una acción que se guarda.
+    dar alguno(valores(variable.leida_desde), \desde {
+        dato casa: Casa? = desde
+        bucle mientras casa != nulo && casa.numero != variable.casa.numero {
+            si casa.escapa { dar verdadero }
+            casa = casa.padre
+        }
+        dar falso
+    })
+}
+
+accion _escapa_el_uso(uso: UsoDeAccion) -> bool => segun uso {
+    UsoDeAccion.Ahora => falso
+    UsoDeAccion.De(variable) => variable.escapa
+    UsoDeAccion.Argumento(funcion, posicion, nombre) => _escapa_el_argumento(funcion, posicion, nombre)
+    UsoDeAccion.Libre => verdadero
+}
+
+accion _escapa_el_argumento(funcion: Variable, posicion: int, nombre: text) -> bool {
+    fijo suyo = si nombre == "" { funcion.parametros[posicion] ?? nulo } sino {
+        filter(funcion.parametros, \p => p.nombre == nombre)[0] ?? nulo
+    }
+    dar suyo == nulo || suyo.escapa
+}
+
+accion _escapa_la_casa(casa: Casa) -> bool {
+    fijo duena = casa.duena
+    si duena != nulo { dar duena.escapa }
+    fijo uso = casa.uso
+    dar uso != nulo && _escapa_el_uso(uso)
+}
+
+# Las variables de cada vuelta de un bucle que una acción se lleva consigo.
+accion _ver_vueltas(nombres: Nombres) {
+    bucle casa en nombres.casas {
+        si !casa.escapa || !casa.en_bucle { seguir }
+        bucle variable en valores(casa.usa) {
+            fijo es_de_la_vuelta = variable.casa.numero == casa.padre?.numero && variable.bloque.en_bucle
+            si !es_de_la_vuelta || variable.id == casa.duena?.id { seguir }
+            # La que se declara después todavía no existe.
+            si variable.lugar.desde > casa.lugar.desde { seguir }
+            push(casa.toma, variable)
+            si variable.asignada { variable.celda = verdadero }
+        }
+    }
+}
+
+# ---------- Cómo se llaman en Python ----------
+
+# Le da nombre a cada variable. 'usados' son los ids de otros archivos que cada archivo usa.
+accion poner_nombres(nombres: Nombres, usados: map) {
+    fijo por_casa: map = {}
+    bucle numero, casa en nombres.archivos {
+        fijo tomados: map = {}
+        bucle variable en nombres.todas {
+            si variable.casa.numero != casa.numero || variable.bloque.padre != nulo { seguir }
+            variable.py = _uno_libre(nombre_seguro(variable.nombre), \n => contains(tomados, n))
+            tomados[variable.py] = [variable]
+        }
+        bucle id en usados[numero] ?? [] {
+            fijo variable = nombres.variables[id]
+            fijo py = _uno_libre(nombre_seguro(variable.nombre), \n => contains(tomados, n))
+            tomados[py] = [variable]
+            nombres.en_archivo["{numero}:{id}"] = py
+        }
+        por_casa[text(casa.numero)] = tomados
+    }
+    bucle variable en nombres.todas {
+        si variable.py != "" { seguir }
+        fijo suya = text(variable.casa.numero)
+        si !contains(por_casa, suya) { por_casa[suya] = {} }
+        fijo base = nombre_seguro(variable.nombre)
+        variable.py = si base == "self" { base } sino { _uno_libre(base, \n => _choca(variable, n, por_casa)) }
+        fijo tomados = por_casa[suya]
+        si !contains(tomados, variable.py) { tomados[variable.py] = [] }
+        push(tomados[variable.py], variable)
+    }
+}
+
+accion _uno_libre(base: text, esta_tomado: accion(text) -> bool) -> text {
+    dato nombre = base
+    dato n = 2
+    bucle mientras esta_tomado(nombre) {
+        nombre = "{base}_{n}"
+        n += 1
+    }
+    dar nombre
+}
+
+accion _choca(variable: Variable, py: text, por_casa: map) -> bool {
+    bucle otra en por_casa[text(variable.casa.numero)][py] ?? [] {
+        # Dos bloques que nunca se cruzan pueden compartir el nombre, si nadie lo recuerda.
+        fijo juntas = otra.bloque.esta_en(variable.bloque) || variable.bloque.esta_en(otra.bloque)
+        si juntas || _la_recuerdan(otra) || _la_recuerdan(variable) { dar verdadero }
+    }
+    dato casa = variable.casa.padre
+    bucle mientras casa != nulo {
+        bucle otra en (por_casa[text(casa.numero)] ?? {})[py] ?? [] {
+            si alguno(valores(otra.leida_desde), \desde => desde.esta_en(variable.casa)) { dar verdadero }
+        }
+        casa = casa.padre
+    }
+    dar falso
+}
+
+accion _la_recuerdan(variable: Variable) -> bool =>
+    alguno(valores(variable.leida_desde), \desde => desde.numero != variable.casa.numero && _se_guarda(desde, variable.casa))
+
+accion _se_guarda(desde: Casa, hasta: Casa) -> bool {
+    dato casa: Casa? = desde
+    bucle mientras casa != nulo && casa.numero != hasta.numero {
+        si casa.escapa { dar verdadero }
+        casa = casa.padre
+    }
+    dar falso
+}
+
+accion _es_lambda(expr: Expr) -> bool => segun expr.clase {
+    ClaseExpr.Lambda => verdadero
+    _ => falso
+}

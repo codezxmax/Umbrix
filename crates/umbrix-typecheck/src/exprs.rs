@@ -79,6 +79,21 @@ impl TypeChecker {
     }
 
     pub(crate) fn expr(&mut self, expr: &Expr) -> Type {
+        let ty = self.type_of_expr(expr);
+        // `{x:.2}` is a call with the format as a text, all of it in the same place as `x`.
+        let is_format = match &expr.kind {
+            ExprKind::Call { callee: of, .. } => matches!(&of.kind, ExprKind::Ident(f) if f == "__formatear"),
+            ExprKind::Ident(name) => name == "__formatear",
+            ExprKind::Text(_) => true,
+            _ => false,
+        };
+        if let Some(types) = self.types.as_mut().filter(|_| !is_format) {
+            types.insert((expr.span.file, expr.span.start, expr.span.end), ty.clone());
+        }
+        ty
+    }
+
+    fn type_of_expr(&mut self, expr: &Expr) -> Type {
         match &expr.kind {
             ExprKind::Int(_) => Type::Int,
             ExprKind::Float(_) => Type::Float,
@@ -847,6 +862,9 @@ impl TypeChecker {
                     (x, y) if is_number(x) && is_number(y) => return Type::Float,
                     (Type::Text, Type::Text) if op == BinaryOp::Add => return Type::Text,
                     (Type::Bytes, Type::Bytes) if op == BinaryOp::Add => return Type::Bytes,
+                    (Type::List(x), Type::List(y)) if op == BinaryOp::Add => {
+                        return Type::List(Box::new(if x == y { (**x).clone() } else { Type::Any }))
+                    }
                     (Type::Tensor, t) | (t, Type::Tensor) if is_number(t) || *t == Type::Tensor => {
                         return Type::Tensor
                     }
@@ -864,7 +882,8 @@ impl TypeChecker {
                 let possible = |t: &Type| {
                     is_number(t)
                         || matches!(t, Type::Any | Type::Tensor)
-                        || (matches!(t, Type::Text | Type::Bytes) && op == BinaryOp::Add)
+                        || (matches!(t, Type::Text | Type::Bytes | Type::List(_))
+                            && op == BinaryOp::Add)
                 };
                 if (a == Type::Any || b == Type::Any) && possible(&a) && possible(&b) {
                     return Type::Any;

@@ -30,24 +30,33 @@ estructura Archivo {
     notas: [Nota] = [],
     ayuda: bool = falso,
     conjuntos: bool = falso,
+    librerias: [text] = [],
     bibliotecas: map = {}
 }
 
 accion _cabeza_anonima(nombres: [text]) -> text => si len(nombres) == 0 { "\\()" } sino { "\\{join(nombres, ", ")}" }
 
-fijo _PASADAS = 12
+# Cuántas pasadas se hacen sin fijar nada, en cada etapa. Un programa grande puede necesitar muchas,
+# y a veces dos tipos se persiguen: desde ahí cada pasada solo agrega a lo que ya se sabía.
+fijo _LIBRES = 12
+fijo _PASADAS = 60
 
 accion convertir_con(conversor: Conversor, ordenes: [Orden]) -> [Conversion] {
     dato pasada = 0
+    dato libres = 0
     bucle mientras pasada < _PASADAS {
         fijo antes = conversor.huella()
+        fijo anteriores = conversor.tipos
         conversor.pasar(ordenes)
         pasada += 1
+        libres += 1
+        si libres > _LIBRES { bucle clave, tipo en anteriores { conversor.tipos[clave] = unir_tipos(tipo, conversor.tipos[clave] ?? NADA_AUN) } }
         si conversor.huella() == antes {
             si conversor.completa { parar }
             # Lo que sigue sin saberse puede ser cualquier cosa.
             bucle clave, tipo en conversor.tipos { conversor.tipos[clave] = _sin_pendientes(tipo) }
             conversor.completa = verdadero
+            libres = 0
         }
     }
     dar map(conversor.archivos, \a => Conversion { codigo: conversor.programa(a), notas: a.notas })
@@ -73,6 +82,10 @@ estructura Ambito {
     tapados: [map] = [],
     # Dentro de un generador, los valores se juntan en una lista.
     genera: bool = falso,
+    # Lo que hay que cerrar al salir: los '__exit__' de los 'with' abiertos, y "|" por cada bucle.
+    cierres: [text] = [],
+    # O se entregan de a uno a esta acción.
+    cede: text = "",
     clase: text = "",
     origen: text = "",
     # Dentro de '__next__', donde 'StopIteration' es terminar.
@@ -104,12 +117,21 @@ estructura Conversor {
     importados: map = {},
     ayuda: bool = falso,
     conjuntos: bool = falso,
+    # Otras de la librería estándar: std/fraccion, std/complejo.
+    librerias: map = {},
+    # Los módulos que se importan con su camino entero: 'import urllib.parse'.
+    modulos: map = {},
     bibliotecas: map = {},
     errores: map = {},
     temporales: int = 0,
     # El nombre del error que se está atendiendo, para 'raise' solo.
     atendidos: [text] = [],
     hay_tuplas: bool = falso,
+    # Las acciones que hay que escribir al final de este archivo: su nombre y qué hacen.
+    extras: map = {},
+    dichas: [text] = [],
+    # El objeto al que se le lee un campo que otro le pone.
+    puesto_en: text = "",
     # Ya no se va a aprender nada más: lo que no se sabe puede ser cualquier cosa.
     completa: bool = falso
 
@@ -145,7 +167,10 @@ estructura Conversor {
         self.fuente = archivo.fuente
         self.ayuda = falso
         self.conjuntos = falso
+        self.librerias = {}
         self.bibliotecas = {}
+        self.extras = {}
+        self.dichas = []
         self.temporales = 0
         self.idioma.al_abrir(archivo)
         bucle i en archivo.desde..archivo.hasta { self.orden(ordenes[i], [marca(ordenes[i], i)]) }
@@ -154,6 +179,7 @@ estructura Conversor {
         archivo.notas = self.notas
         archivo.ayuda = self.ayuda
         archivo.conjuntos = self.conjuntos
+        archivo.librerias = claves(self.librerias)
         archivo.bibliotecas = self.bibliotecas
     }
 
@@ -161,6 +187,7 @@ estructura Conversor {
         fijo inicio: [text] = []
         si archivo.ayuda { push(inicio, "usar \"{self.idioma.modulo}\"") }
         si archivo.conjuntos { push(inicio, "usar \"std/conjunto\"") }
+        bucle libreria en archivo.librerias { push(inicio, "usar \"std/{libreria}\"") }
         bucle nombre, modulo en archivo.bibliotecas { push(inicio, "usar {self.idioma.puente} \"{modulo}\" como {nombre}") }
         fijo cuerpo = sin_saltos_al_inicio(archivo.hoja.renglones)
         # El comentario que presenta el programa sigue siendo lo primero.
@@ -174,6 +201,13 @@ estructura Conversor {
     }
 
     # ---------- Notas ----------
+    # Algo que pasa en muchas líneas y basta con decir en la primera.
+    accion nota_una_vez(self, texto: text) {
+        si contains(self.dichas, texto) { dar }
+        push(self.dichas, texto)
+        self.nota(texto)
+    }
+
     accion nota(self, texto: text) {
         si !contains(self.pendientes, texto) { push(self.pendientes, texto) }
     }
@@ -194,6 +228,10 @@ estructura Conversor {
         dar si self.temporales == 1 { base } sino { "{base}{self.temporales}" }
     }
 
+    # Lo que se descubre en una pasada y hace falta saber desde el principio de la siguiente.
+    accion marcar(self, que: text) { self.nuevos[que] = ENTERO }
+    accion marcada(self, que: text) -> bool => contains(self.tipos, que) || contains(self.nuevos, que)
+
     # ---------- Nombres ----------
     accion ambito(self) -> Ambito => self.ambitos[len(self.ambitos) - 1]
 
@@ -209,6 +247,8 @@ estructura Conversor {
                 fijo cual = si (ambito.plan.veces[nombre] ?? 1) > 1 { "#{ambito.vigentes[nombre] ?? 0}" } sino { "" }
                 dar "{ambito.id}:{nombre}{cual}"
             }
+            # Una acción de adentro tapa la variable de afuera que se llama igual.
+            si contains(ambito.acciones, nombre) { dar nulo }
         }
         dar si es_de_afuera { ":" + nombre } sino { nulo }
     }
@@ -249,7 +289,9 @@ estructura Conversor {
     accion sabido(self, clave: text) -> Tipo => self.tipos[clave] ?? si self.completa { CUALQUIERA } sino { NADA_AUN }
 
     accion anotar(self, clave: text, tipo: Tipo) {
-        self.nuevos[clave] = unir_tipos(self.nuevos[clave] ?? NADA_AUN, tipo)
+        # Al final, lo que nadie sabe qué es puede ser cualquier cosa, también si a veces se sabe.
+        fijo suyo = si self.completa && tipo.n == "-" && tipo.nombre == "" { CUALQUIERA } sino { tipo }
+        self.nuevos[clave] = unir_tipos(self.nuevos[clave] ?? NADA_AUN, suyo)
     }
 
     accion aprender(self, destino: Ex, tipo: Tipo) {
@@ -391,13 +433,20 @@ estructura Conversor {
         })
     }
 
+    accion en_bucle(self, hacer: accion()) {
+        fijo ambito = self.ambito()
+        push(ambito.cierres, "|")
+        hacer()
+        pop(ambito.cierres)
+    }
+
     accion clase_de_orden(self, orden: Orden, lugar: text) {
         segun orden.clase {
             Or.Asigna(destinos, op, valor, tipo, _) => self.asigna(destinos, op, valor, tipo, lugar)
             Or.Evalua(valor) => self.evalua(valor)
             Or.Si(condicion, entonces, si_no) => self.decide(condicion, entonces, si_no, lugar)
-            Or.Mientras(condicion, cuerpo, si_no) => self.repite(condicion, cuerpo, si_no)
-            Or.Recorre(destino, origen, cuerpo, si_no, que) => self.recorre(destino, origen, cuerpo, si_no, que)
+            Or.Mientras(condicion, cuerpo, si_no) => self.en_bucle(\() { self.repite(condicion, cuerpo, si_no) })
+            Or.Recorre(destino, origen, cuerpo, si_no, que) => self.en_bucle(\() { self.recorre(destino, origen, cuerpo, si_no, que) })
             Or.Define(funcion) => self.define(funcion, self.id_de(funcion, orden.linea), "")
             Or.DefineClase(definida) => self.define_clase(definida)
             Or.Devuelve(valor) => self.devuelve(valor)
@@ -414,8 +463,12 @@ estructura Conversor {
             }
             Or.Borra(valores) => { bucle valor en valores { self.idioma.borra(self, valor) } }
             Or.Bloque(cuerpo) => self.en_bloque("bloque", \() { self.ordenes(cuerpo) })
-            Or.Parar => self.poner("parar")
-            Or.Seguir => self.poner("seguir")
+            Or.Parar | Or.Seguir => {
+                fijo abiertos = self.ambito().cierres
+                fijo desde = posicion(reverse(abiertos), "|")
+                bucle cierra en cortar(reverse(abiertos), 0, si desde < 0 { len(abiertos) } sino { desde }) { self.poner(cierra) }
+                self.poner(si orden.clase == Or.Parar { "parar" } sino { "seguir" })
+            }
             Or.Pasa | Or.DeAfuera => {}
             # La marca que dejó 'marcar_parar'.
             Or.NoSe(bandera) si bandera != "" => self.poner("{bandera} = verdadero")
@@ -446,6 +499,13 @@ estructura Conversor {
     }
 
     accion produce(self, dado: Ex?, de_otro: bool) {
+        fijo cede = self.ambito().cede
+        si cede != "" {
+            fijo valor = si dado == nulo { cod("nulo", NULO) } sino si de_otro { self.idioma.recorrido(self, dado) } sino { self.expr(dado) }
+            self.anotar("{self.ambito().id}=", Tipo { n: self.idioma.tipo_de_generador, d: [si de_otro { valor.tipo.dentro() } sino { valor.tipo }] })
+            self.poner(si de_otro { "bucle uno en {valor.t} \{ {cede}(uno) \}" } sino { "{cede}({valor.t})" })
+            dar
+        }
         si dado == nulo {
             self.poner("push(producidos, nulo)")
             dar
@@ -531,8 +591,20 @@ estructura Conversor {
                     self.poner("{cambia}({valor.t})")
                     dar
                 }
+                si self.puede_ser_set(objeto, nombre) {
+                    self.ayuda = verdadero
+                    self.poner("js_escribir({self.expr(objeto).t}, \"{nombre}\", {valor.t})")
+                    dar
+                }
                 fijo donde = self.campo_para_guardar(objeto, nombre)
                 self.poner(si donde == nulo { self.raro("guardar '{nombre}' en algo que no es un objeto").t } sino { "{donde} = {valor.t}" })
+            }
+            # Lo que explica una función no cambia lo que hace.
+            Ex.Campo(_, "__doc__" | "__name__" | "__qualname__" | "__module__" | "__annotations__" | "__wrapped__" | "__signature__", _) si self.idioma.lenguaje == "Python" => {}
+            # objeto.__dict__["campo"] = valor
+            Ex.Indice(Ex.Campo(dueno, "__dict__", _), indice, _) si self.idioma.lenguaje == "Python" => {
+                self.ayuda = verdadero
+                self.poner("py_poner({self.expr(dueno).t}, {self.expr(indice).t}, {valor.t})")
             }
             Ex.Indice(objeto, indice, _) => self.guarda_en(objeto, indice, valor)
             Ex.Corte(objeto, nulo, nulo, nulo) => {
@@ -542,6 +614,12 @@ estructura Conversor {
                 self.poner("{self.idioma.prefijo}extender({lista}, {valor.t})")
             }
             Ex.Tupla(varios) | Ex.Lista(varios) => self.reparte_codigo(varios, valor, lugar)
+            Ex.Corte(objeto, desde, hasta, salto) si self.idioma.lenguaje == "Python" => {
+                self.ayuda = verdadero
+                fijo limites = map([desde, hasta, salto], \e => si e == nulo { "nulo" } sino { self.expr(e).t })
+                fijo ultimos = si salto == nulo { cortar(limites, 0, 2) } sino { limites }
+                self.poner("py_poner_corte({self.expr(objeto).t}, {valor.t}, {join(ultimos, ", ")})")
+            }
             _ => self.poner(self.raro("asignar a este lugar").t)
         }
     }
@@ -550,6 +628,8 @@ estructura Conversor {
     accion anotacion(self, nombre: text, primero: Tipo, cambia: bool) -> text {
         fijo suyo = self.tipo_de(nombre)
         si primero.n == "nulo" && cambia { dar ": any" }
+        # Una variable que después guarda otra acción, que puede recibir otros datos.
+        si primero.n == "accion anonima" && cambia { dar ": any" }
         si firma(suyo) == firma(primero) || contains(["-", "?"], primero.n) { dar "" }
         si primero.n == "lista" && suyo.n == "lista" { dar si primero.dentro().n == "-" { "" } sino { ": [any]" } }
         si contains(["int", "float", "bool", "text", "lista"], primero.n) { dar ": any" }
@@ -559,6 +639,21 @@ estructura Conversor {
     }
 
     # La acción que hace lo que haría 'objeto.propiedad = valor', si la clase tiene una.
+    # Un campo que algún objeto de JavaScript tiene como 'set'.
+    accion puede_ser_set(self, objeto: Ex, nombre: text) -> bool {
+        si self.idioma.lenguaje != "JavaScript" { dar falso }
+        # Un campo de una función: desde ahora se sabe que ese nombre puede estar en una.
+        si contains(["accion", "accion anonima"], self.tipo_de_expr(objeto).n) {
+            si !contains(self.idioma.con_campos, nombre) { push(self.idioma.con_campos, nombre) }
+            dar verdadero
+        }
+        dar self.es_de_un_set(objeto, nombre)
+    }
+
+    accion es_de_un_set(self, objeto: Ex, nombre: text) -> bool =>
+        (contains(self.idioma.con_get, nombre) || contains(self.idioma.con_campos, nombre) && self.tipo_de_expr(objeto).n == "?")
+        && !contains(["clase", "clase misma"], self.tipo_de_expr(objeto).n)
+
     accion setter_de(self, objeto: Ex, nombre: text) -> text? {
         fijo de = self.expr(objeto)
         si de.tipo.n != "clase" { dar nulo }
@@ -591,6 +686,9 @@ estructura Conversor {
     # Nulo si a eso no se le puede guardar un campo.
     accion campo_para_guardar(self, objeto: Ex, nombre: text) -> text? {
         fijo de = self.expr(objeto)
+        si de.tipo.n == "accion" && self.idioma.lenguaje == "Python" && contains(self.idioma.en_funciones, "{de.tipo.nombre}.{nombre}") {
+            dar "{nombre_libre(de.tipo.nombre)}_{nombre}"
+        }
         si contains(["accion", "accion anonima", "error", "text"], de.tipo.n) { dar nulo }
         si de.tipo.n == "clase misma" { dar self.atributo_de_clase(de.tipo.nombre, nombre) }
         fijo clase = self.clases[de.tipo.nombre] ?? nulo
@@ -614,7 +712,7 @@ estructura Conversor {
             self.poner("{con_fuerza(dentro, 100)}.poner({i.t}, {valor.t})")
         } sino si dentro.tipo.n == "clase" {
             self.poner("{con_fuerza(dentro, 100)}.poner({i.t}, {valor.t})")
-        } sino si es_mapa(dentro.tipo) && i.tipo.n == "text" || dentro.tipo.n == "lista" && !puede_ser_negativo(indice, i) {
+        } sino si es_mapa(dentro.tipo) && i.tipo.n == "text" || dentro.tipo.n == "lista" && !puede_ser_negativo(indice, i) && !(self.idioma.lenguaje == "Python" && self.idioma.puede_bajar(self, indice)) {
             self.poner("{con_fuerza(dentro, 100)}[{i.t}] = {valor.t}")
         } sino si dentro.tipo.n == "ajeno" {
             self.poner("{con_fuerza(dentro, 100)}[{i.t}] = {valor.t}")
@@ -702,7 +800,12 @@ estructura Conversor {
             }
             dar
         }
-        fijo resultado = self.idioma.binaria(self, antes, op, otro)
+        # 'x += y' agrega en la misma lista si x es una: si no se sabe qué es, se mira al ejecutar.
+        fijo puede_ser_lista = contains(["?", "-", "lista", "tuplas"], antes.tipo.n) && contains(["?", "-", "lista", "tupla", "tuplas", "conjunto", "iterador"], otro.tipo.n)
+        dato resultado = self.idioma.binaria(self, antes, op, otro)
+        si op == "+" && self.idioma.lenguaje == "Python" && puede_ser_lista && !(antes.tipo.n == "tuplas" && !antes.tipo.nulo) {
+            resultado = self.con_ayuda("py_agregar({antes.t}, {otro.t})", si antes.tipo.n == "-" { otro.tipo } sino { antes.tipo })
+        }
         self.aprender(destino, resultado.tipo)
         fijo directo = segun op {
             "+" => (es_numero(antes.tipo) && es_numero(otro.tipo)) || (antes.tipo.n == "text" && otro.tipo.n == "text")
@@ -710,11 +813,11 @@ estructura Conversor {
             _ => falso
         }
         # 'x[f()] += 1' no se puede abreviar en Umbrix.
-        fijo es_directo = !contains(antes.t, "(") && (directo || (contains(["+", "-"], op) && contains(["?", "-"], antes.tipo.n) && !contains(["lista", "bool"], otro.tipo.n) && self.idioma.lenguaje == "Python"))
+        fijo es_directo = !contains(antes.t, "(") && !starts_with(resultado.t, "py_agregar(") && (directo || (contains(["+", "-"], op) && contains(["?", "-"], antes.tipo.n) && !contains(["lista", "bool"], otro.tipo.n) && self.idioma.lenguaje == "Python"))
         segun destino {
             Ex.Indice(objeto, indice, _) => {
                 fijo dentro = self.tipo_de_expr(objeto)
-                si es_directo && (es_mapa(dentro) || dentro.n == "lista") && !puede_ser_negativo(indice, self.expr(indice)) {
+                si es_directo && (es_mapa(dentro) || dentro.n == "lista") && !puede_ser_negativo(indice, self.expr(indice)) && !(self.idioma.lenguaje == "Python" && self.idioma.puede_bajar(self, indice)) {
                     self.poner("{antes.t} {op}= {otro.t}")
                 } sino {
                     self.guarda_en(objeto, indice, resultado)
@@ -724,6 +827,11 @@ estructura Conversor {
                 fijo cambia = self.setter_de(objeto, nombre)
                 si cambia != nulo {
                     self.poner("{cambia}({resultado.t})")
+                    dar
+                }
+                si self.puede_ser_set(objeto, nombre) {
+                    self.ayuda = verdadero
+                    self.poner("js_escribir({self.expr(objeto).t}, \"{nombre}\", {resultado.t})")
                     dar
                 }
                 fijo donde = self.campo_para_guardar(objeto, nombre)
@@ -897,13 +1005,13 @@ estructura Conversor {
     accion define(self, funcion: Funcion, id: text, de_clase: text, otro_nombre: text = "", origen: text = "") {
         fijo decoradores = map(funcion.decoradores, nombre_de_decorador)
         fijo utiles = filter(funcion.decoradores, \d => !contains(DECORADORES, nombre_de_decorador(d)))
-        bucle nombre en decoradores {
-            si contains(["lru_cache", "cache"], nombre) {
-                self.nota("'{nombre}' guardaba los resultados para no repetir el trabajo; aquí la acción calcula cada vez")
-            }
+        fijo recuerda = len(filter(decoradores, \d => d == "lru_cache" || d == "cache")) > 0
+        si recuerda && de_clase != "" {
+            self.nota("'{decoradores[0]}' guardaba los resultados para no repetir el trabajo; aquí el método calcula cada vez")
         }
         self.hoja.separar()
-        fijo nombre = si otro_nombre != "" { otro_nombre } sino si len(utiles) > 0 { "_{funcion.nombre}_original" } sino { nombre_libre(funcion.nombre) }
+        fijo se_guarda = recuerda && de_clase == "" && otro_nombre == ""
+        fijo nombre = si otro_nombre != "" { otro_nombre } sino si len(utiles) > 0 || se_guarda { "_{funcion.nombre}_original" } sino { nombre_libre(funcion.nombre) }
         fijo es_de_clase = contains(decoradores, "classmethod")
         fijo es_metodo = de_clase != "" && !contains(decoradores, "staticmethod")
         fijo parametros = si es_metodo { cortar(funcion.parametros, 1) } sino { funcion.parametros }
@@ -911,10 +1019,16 @@ estructura Conversor {
         fijo globales = declaradas_afuera(funcion.cuerpo)
         fijo documentacion = documentacion(funcion.cuerpo)
         fijo cuerpo = si documentacion == nulo { funcion.cuerpo } sino { cortar(funcion.cuerpo, 1) }
+        fijo es_contexto = contains(decoradores, "contextmanager")
+        # También si recibe algo que da de a uno, que puede no terminar.
+        fijo recibe_de_a_uno = len(filter(funcion.parametros, \p => p.clase == "" && self.sabido("{id}:{nombres_de(p.nombre)[0]}").n == "iterador")) > 0
+        fijo se_pide = se_pide_de_a_uno(funcion) || (recibe_de_a_uno || self.idioma.pide_uno) && len(solo_globales(funcion.cuerpo)) == 0
+        fijo de_a_uno = !es_contexto && (produce(funcion.cuerpo) || contains(funcion.marcas, "genera")) && se_pide
         fijo ambito = Ambito {
             id: id, plan: self.plan_de(id, cuerpo, [...propios, ...globales]), funcion: funcion,
-            parametros: propios, globales: solo_globales(funcion.cuerpo), genera: produce(funcion.cuerpo), clase: de_clase, origen: origen,
-            recorre: funcion.nombre == "__next__"
+            parametros: propios, globales: solo_globales(funcion.cuerpo), genera: produce(funcion.cuerpo) && !es_contexto && !de_a_uno,
+            clase: de_clase, origen: origen, recorre: funcion.nombre == "__next__",
+            cede: si es_contexto { "hacer" } sino si de_a_uno { "ceder" } sino { "" }
         }
         push(self.ambitos, ambito)
         si es_metodo && len(funcion.parametros) > 0 {
@@ -925,17 +1039,27 @@ estructura Conversor {
         self.definir_acciones(funcion.cuerpo)
         si documentacion != nulo { bucle linea en split(trim(documentacion), "\n") { self.poner(trim("# {trim(linea)}")) } }
         si funcion.es_asincrona { self.nota("Umbrix no tiene 'async': la acción se ejecuta completa cuando la llaman") }
-        fijo cabeza = "accion {nombre}({join([...(si es_metodo && !es_de_clase { ["self"] } sino { [] }), ...escritos], ", ")}){self.resultado_escrito(funcion, id)}"
+        fijo primeros = si es_contexto { ["hacer"] } sino si es_metodo && !es_de_clase { ["self"] } sino { [] }
+        fijo cabeza = "accion {nombre}({join([...primeros, ...escritos], ", ")}){si ambito.cede == "" { self.resultado_escrito(funcion, id) } sino { "" }}"
         fijo unico = self.valor_unico(cuerpo, ambito)
         fijo cambiados = filter(propios, \p => escribe_en(cuerpo, p))
-        si unico != nulo && len(cambiados) == 0 {
+        # '*args' y '**kwargs' se llaman igual en todas las acciones que se llaman sin saber cuál es.
+        fijo renombrados = si self.marcada("dinamica {id}") { filter(funcion.parametros, \p => p.clase != "") } sino { [] }
+        si unico != nulo && len(cambiados) == 0 && len(renombrados) == 0 {
             self.poner("{cabeza} => {unico.t}")
         } sino {
-            self.cuerpo_de_accion("{cabeza} \{", cuerpo, \() {
+            self.cuerpo_de_accion(si de_a_uno { "{cabeza} => {self.idioma.prefijo}generador(\\ceder \{" } sino { "{cabeza} \{" }, cuerpo, \() {
+                bucle p en renombrados {
+                    self.poner("fijo {nombre_libre(nombres_de(p.nombre)[0])} = {self.del_resto(p.clase)}")
+                }
                 # Los parámetros de Umbrix no cambian: se trabaja sobre otra variable.
                 bucle cambiado en cambiados { self.poner("dato {nombre_libre(cambiado)}{si contains(join(escritos, ""), nombre_libre(cambiado) + ": ") { ": any" } sino { "" }} = {nombre_libre(cambiado)}") }
                 si ambito.genera { self.poner("fijo producidos: [any] = []") }
-            })
+            }, si de_a_uno { "\})" } sino { "\}" })
+            si de_a_uno {
+                self.ayuda = verdadero
+                self.anotar("{id}=", Tipo { n: self.idioma.tipo_de_generador, d: [NADA_AUN] })
+            }
             si ambito.genera {
                 fijo cierre = pop(self.hoja.renglones)
                 self.hoja.nivel += 1
@@ -951,21 +1075,52 @@ estructura Conversor {
             }
         }
         pop(self.ambitos)
-        si !siempre_sale(cuerpo) && !ambito.genera { self.anotar("{id}=", Tipo { n: "nulo", vacio: "undefined" }) }
-        bucle decorador en reverse(utiles) {
-            self.poner("fijo {nombre_libre(funcion.nombre)} = {self.expr(decorador).t}({nombre})")
+        si !siempre_sale(cuerpo) && !ambito.genera && !de_a_uno { self.anotar("{id}=", Tipo { n: "nulo", vacio: "undefined" }) }
+        si self.idioma.lenguaje == "Python" && de_clase == "" {
+            bucle puesto en self.idioma.en_funciones {
+                si starts_with(puesto, funcion.nombre + ".") { self.poner("dato {nombre_libre(funcion.nombre)}_{split(puesto, ".")[1]}: any = nulo") }
+            }
         }
+        dato decorada = nombre
+        bucle decorador en reverse(utiles) {
+            si contains(map(funcion.parametros, \p => p.clase), "*") || contains(map(funcion.parametros, \p => p.clase), "**") { self.marcar_dinamica(id) }
+            decorada = "{self.expr(decorador).t}({decorada})"
+        }
+        si len(utiles) > 0 { self.poner("fijo {nombre_libre(funcion.nombre)} = {decorada}") }
+        si se_guarda { self.recordar(nombre_libre(funcion.nombre), si len(utiles) > 0 { nombre } sino { nombre }, funcion, escritos) }
+    }
+
+    # @lru_cache: guarda lo que dio con cada grupo de datos.
+    accion recordar(self, nombre: text, original: text, funcion: Funcion, escritos: [text]) {
+        fijo donde = "_recordado_{nombre}"
+        fijo dados = join(map(funcion.parametros, \p => nombre_libre(nombres_de(p.nombre)[0])), ", ")
+        self.ayuda = verdadero
+        self.poner("fijo {donde}: map = \{\}")
+        self.hoja.bloque("accion {nombre}({join(escritos, ", ")}) \{", \() {
+            self.poner("fijo clave = py_repr([{dados}])")
+            self.poner("si !contains({donde}, clave) \{ {donde}[clave] = {original}({dados}) \}")
+            self.poner("dar {donde}[clave]")
+        })
+    }
+
+    # Cómo se llaman '*args' y '**kwargs' donde quien llama no sabe qué acción es.
+    accion del_resto(self, clase: text) -> text => self.idioma.prefijo + (si clase == "*" { "varios" } sino { "nombrados" })
+
+    # Una acción con '*args' que se llama sin saber cuál es.
+    accion marcar_dinamica(self, id: text) {
+        self.marcar("dinamica {id}")
+        self.marcar("hay dinamicas")
     }
 
     # El cuerpo de una acción empieza un camino nuevo: es otro plan.
-    accion cuerpo_de_accion(self, cabeza: text, cuerpo: [Orden], primero: accion()) {
+    accion cuerpo_de_accion(self, cabeza: text, cuerpo: [Orden], primero: accion(), final: text = "\}") {
         fijo aqui = self.aqui
         fijo base = self.base
         self.base = []
         self.hoja.bloque(cabeza, \() {
             primero()
             self.ordenes(cuerpo)
-        })
+        }, final)
         self.aqui = aqui
         self.base = base
     }
@@ -974,12 +1129,18 @@ estructura Conversor {
         fijo nombre = nombres_de(p.nombre)[0]
         fijo clave = "{id}:{nombre}"
         fijo anotado = self.idioma.tipo_anotado(self, p.tipo)
-        si p.clase == "*" { self.anotar(clave, lista_de(anotado)) }
+        si p.clase == "*" {
+            self.hay_tuplas = verdadero
+            self.anotar(clave, si self.idioma.lenguaje == "Python" { Tipo { n: "tuplas", d: [anotado] } } sino { lista_de(anotado) })
+        }
         si p.clase == "**" { self.anotar(clave, mapa_de(TEXTO, si anotado.n == "-" { CUALQUIERA } sino { anotado })) }
         si p.clase == "" && p.tipo != nulo { self.anotar(clave, anotado) }
         dato escrito = nombre_libre(nombre)
         si p.defecto != nulo {
+            # Se calcula donde se define la función, no adentro.
+            fijo suyo = si len(self.ambitos) > 1 { pop(self.ambitos) } sino { nulo }
             fijo defecto = self.expr(p.defecto, self.sabido(clave))
+            si suyo != nulo { push(self.ambitos, suyo) }
             self.anotar(clave, defecto.tipo)
             si contains(["lista", "mapa", "conjunto"], defecto.tipo.n) && escribe_dentro(funcion.cuerpo, nombre) {
                 self.nota("en Python el valor por defecto de '{nombre}' es el mismo en todas las llamadas; aquí es uno nuevo cada vez")
@@ -987,6 +1148,7 @@ estructura Conversor {
             escrito += self.tipo_del_parametro(p, clave) + " = {defecto.t}"
             dar escrito
         }
+        si p.clase != "" && self.marcada("dinamica {id}") { escrito = self.del_resto(p.clase) }
         dar escrito + segun p.clase {
             "*" => ": [any] = []"
             "**" => ": map = \{\}"
@@ -1031,6 +1193,33 @@ estructura Conversor {
     accion devuelve(self, valor: Ex?) {
         fijo ambito = self.ambito()
         fijo en_final = len(filter(ambito.tapados, \t => contains(t, " sale"))) > 0
+        fijo abiertos = filter(reverse(ambito.cierres), \c => c != "|")
+        si len(abiertos) > 0 {
+            # Primero se calcula el valor, y después se cierran los 'with'.
+            dato dado = ""
+            si valor != nulo && !ambito.genera && ambito.cede == "" {
+                fijo codigo = self.valor_devuelto(valor)
+                dado = si regex.is_match("^[\\w.\"]*$", codigo.t) { codigo.t } sino { self.temporal("resultado") }
+                si dado != codigo.t { self.poner("fijo {dado} = {codigo.t}") }
+            }
+            bucle cierra en abiertos { self.poner(cierra) }
+            si dado != "" {
+                self.poner(si en_final { "dar [{dado}]" } sino { "dar {dado}" })
+                dar
+            }
+        }
+        # Dentro de un 'with' que es una acción: el valor se guarda y sale quien la llamó.
+        fijo por = map(filter(ambito.tapados, \t => contains(t, " sale por")), \t => t[" sale por"])
+        si len(por) > 0 {
+            fijo codigo = si valor == nulo { cod("nulo", NULO) } sino { self.valor_devuelto(valor) }
+            self.poner("{por[len(por) - 1]} = [{codigo.t}]")
+            self.poner("dar")
+            dar
+        }
+        si ambito.cede != "" {
+            self.poner(si valor == nulo { "dar" } sino { "dar {self.expr(valor).t}" })
+            dar
+        }
         si ambito.genera {
             self.poner("dar producidos")
             dar
@@ -1052,6 +1241,7 @@ estructura Conversor {
         si documentacion != nulo { bucle linea en split(trim(documentacion), "\n") { self.poner(trim("# {trim(linea)}")) } }
         si clase.es_error {
             self.define_error(clase)
+            si self.idioma.lenguaje == "Python" { self.metodos_de_error(clase) }
             dar
         }
         si clase.es_enum {
@@ -1090,6 +1280,22 @@ estructura Conversor {
             self.define(metodo.funcion, metodo.id, metodo.de, "{en_minuscula(clase.nombre)}_{metodo.nombre}")
         }
         si clase.forma == "crear" { self.creador(clase) }
+        si self.marcada("creadora {clase.nombre}") { self.creadora(clase) }
+    }
+
+    # La clase como una acción que crea sus objetos, para guardarla o darla a otra.
+    accion creadora(self, clase: any) {
+        fijo campos = filter(clase.campos, \x => x.se_da)
+        fijo escritos = map(campos, \x => nombre_libre(x.parametro) + si x.defecto == nulo { "" } sino { ": any = {self.expr(x.defecto).t}" })
+        fijo dados = map(campos, \x => "{nombre_de_campo(x.nombre)}: {nombre_libre(x.parametro)}")
+        si clase.forma == "crear" {
+            fijo suyos = cortar(clase.inicio.funcion.parametros, 1)
+            fijo recibe = map(suyos, \p => self.parametro(p, clase.inicio.id, clase.inicio.funcion))
+            self.poner("accion nueva_{clase.nombre}({join(recibe, ", ")}) => {clase.creador}({join(map(recibe, \r => split(split(r, ":")[0], " ")[0]), ", ")})")
+            dar
+        }
+        fijo creado = si len(dados) == 0 { "{nombre_libre(clase.nombre)} \{\}" } sino { "{nombre_libre(clase.nombre)} \{ {join(dados, ", ")} \}" }
+        self.poner("accion nueva_{clase.nombre}({join(escritos, ", ")}) => {creado}")
     }
 
     accion metodo(self, clase: any, metodo: any) {
@@ -1109,7 +1315,7 @@ estructura Conversor {
     accion creador(self, clase: any) {
         fijo id = clase.inicio.id
         fijo escritos = map(cortar(clase.inicio.funcion.parametros, 1), \p => self.parametro(p, id, clase.inicio.funcion))
-        fijo nombres = map(cortar(clase.inicio.funcion.parametros, 1), \p => nombre_libre(nombres_de(p.nombre)[0]))
+        fijo nombres = map(escritos, \e => split(split(e, ":")[0], " ")[0])
         self.hoja.separar()
         self.hoja.bloque("accion {clase.creador}({join(escritos, ", ")}) -> {nombre_libre(clase.nombre)} \{", \() {
             self.poner("fijo nuevo = {nombre_libre(clase.nombre)} \{\}")
@@ -1128,7 +1334,28 @@ estructura Conversor {
         self.poner("accion valor_de_{clase.nombre}(opcion: {clase.nombre}) => segun opcion \{\n{casos(\n => self.expr(clase.atributos[n]).t)}\n\}")
         self.poner("accion nombre_de_{clase.nombre}(opcion: {clase.nombre}) -> text => segun opcion \{\n{casos(\n => "\"{n}\"")}\n\}")
         bucle nombre en nombres { self.anotar("{clase.nombre}=valor", self.expr(clase.atributos[nombre]).tipo) }
-        si len(clase.metodos) > 0 { self.nota("los métodos de la enumeración '{clase.nombre}' no se convirtieron") }
+        si self.marcada("por valor {clase.nombre}") {
+            self.ayuda = verdadero
+            self.poner("accion {clase.nombre}_con_valor(valor: any) -> {clase.nombre} \{")
+            bucle n en nombres { self.poner("    si valor == {self.expr(clase.atributos[n]).t} \{ dar {clase.nombre}.{nombre_de_opcion(n)} \}") }
+            self.poner("    fallar(\"ValueError: \{{self.idioma.prefijo}repr(valor)\} is not a valid {clase.nombre}\")")
+            self.poner("\}")
+        }
+        si self.marcada("por nombre {clase.nombre}") {
+            self.ayuda = verdadero
+            self.poner("accion {clase.nombre}_con_nombre(nombre: text) -> {clase.nombre} => segun nombre \{")
+            bucle n en nombres { self.poner("    \"{n}\" => {clase.nombre}.{nombre_de_opcion(n)}") }
+            self.poner("    _ => fallar(\"KeyError: \{{self.idioma.prefijo}repr(nombre)\}\")")
+            self.poner("\}")
+        }
+        bucle metodo en clase.metodos {
+            si starts_with(metodo.nombre, "__") && metodo.nombre != "__str__" || len(metodo.funcion.parametros) == 0 { seguir }
+            self.linea = metodo.linea
+            self.anotar("{metodo.id}:{nombres_de(metodo.funcion.parametros[0].nombre)[0]}", Tipo { n: "clase", nombre: clase.nombre })
+            fijo suya = Funcion { nombre: metodo.funcion.nombre, parametros: metodo.funcion.parametros, cuerpo: metodo.funcion.cuerpo, resultado: metodo.funcion.resultado }
+            self.define(suya, metodo.id, "", "{clase.nombre}_{si metodo.nombre == "__str__" { "texto" } sino { metodo.nombre }}")
+        }
+        bucle metodo en clase.sueltos { self.define(metodo.funcion, metodo.id, metodo.de, "{en_minuscula(clase.nombre)}_{metodo.nombre}") }
     }
 
     accion atributo_de_clase(self, clase: text, nombre: text) -> text => "{en_minuscula(clase)}_{nombre}"
@@ -1140,12 +1367,15 @@ estructura Conversor {
         }
         si len(nombres) == 0 {
             fijo local = alias ?? split(modulo, ".")[0]
+            si alias == nulo { self.modulos[modulo] = verdadero }
             self.importados[local] = si alias == nulo { local } sino { modulo }
             dar
         }
         bucle importado en nombres {
             si importado.nombre == "*" {
-                self.nota("'from {modulo} import *' no dice qué nombres trae: escríbelos uno por uno")
+                fijo suyos = self.idioma.nombres_del_modulo(modulo)
+                bucle nombre en suyos { self.importados[nombre] = "{modulo}.{nombre}" }
+                si len(suyos) == 0 { self.nota("'from {modulo} import *' no dice qué nombres trae: escríbelos uno por uno") }
                 seguir
             }
             self.importados[importado.alias ?? importado.nombre] = "{modulo}.{importado.nombre}"
@@ -1194,7 +1424,7 @@ estructura Conversor {
         Ex.AsignaValor(destino, _, _) => self.expr(destino)
         Ex.Espera(valor) => self.expr(valor)
         Ex.Esparcido(valor, _) => cod("...{con_fuerza(self.expr(valor), 100)}")
-        Ex.Produce(_, _) => self.raro("un 'yield' que recibe un valor")
+        Ex.Produce(_, _) => si self.ambito().cede != "" { self.idioma.otra(self, expr, esperado) } sino { self.raro("un 'yield' que recibe un valor") }
         Ex.Raro(motivo) => self.raro(motivo)
         _ => self.idioma.otra(self, expr, esperado)
     }
@@ -1237,9 +1467,14 @@ estructura Conversor {
     }
 
     accion eleccion(self, condicion: Ex, si_es: Ex, si_no: Ex, esperado: Tipo) -> Codigo {
-        fijo a = self.expr(si_es, esperado)
-        fijo b = self.expr(si_no, esperado)
-        dar cod("si {self.condicion(condicion).t} \{ {a.t} \} sino \{ {b.t} \}", unir_tipos(a.tipo, b.tipo), 0)
+        fijo es_js = self.idioma.lenguaje == "JavaScript"
+        fijo a = si es_js { self.idioma.valor(self, si_es, esperado) } sino { self.expr(si_es, esperado) }
+        fijo b = si es_js { self.idioma.valor(self, si_no, esperado) } sino { self.expr(si_no, esperado) }
+        # 'v ? v.version : null': si no hay valor es null, aunque el campo también pueda faltar.
+        fijo nada = filter([a.tipo, b.tipo], \t => t.n == "nulo" && t.vacio != "")
+        fijo junto = unir_tipos(a.tipo, b.tipo)
+        fijo tipo = si es_js && len(nada) == 1 { Tipo { n: junto.n, d: junto.d, nombre: junto.nombre, nulo: junto.nulo, campos: junto.campos, vacio: nada[0].vacio } } sino { junto }
+        dar cod("si {self.condicion(condicion).t} \{ {a.t} \} sino \{ {b.t} \}", tipo, 0)
     }
 
     # ---------- Verdadero o falso ----------
@@ -1279,12 +1514,18 @@ estructura Conversor {
     # ---------- Acciones como valores ----------
     # 'lambda x: x + 1'. Los tipos son los de quien la va a llamar, si se saben.
     accion anonima(self, funcion: Funcion, tipos: [Tipo]) -> Codigo {
+        fijo especial = len(filter(funcion.parametros, \p => p.defecto != nulo || p.clase != "")) > 0
+        si especial && self.idioma.lenguaje == "JavaScript" { dar self.anonima_definida(funcion, tipos) }
         si len(funcion.cuerpo) > 0 { dar self.anonima_con_cuerpo(funcion, tipos) }
+        si self.idioma.lenguaje == "Python" && len(filter(funcion.parametros, \p => p.defecto != nulo || p.clase != "")) > 0 {
+            dar self.anonima_con_nombre(funcion, tipos)
+        }
         fijo nombres = {}
         fijo escritos: [text] = []
         bucle i, p en funcion.parametros {
             fijo nombre = nombres_de(p.nombre)[0]
-            nombres[nombre] = self.tipo_del_dato(p, tipos[i] ?? NADA_AUN)
+            fijo suyo = self.tipo_del_dato(p, tipos[i] ?? NADA_AUN)
+            nombres[nombre] = si self.completa && suyo.n == "-" && suyo.nombre == "" { CUALQUIERA } sino { suyo }
             push(escritos, nombre_libre(nombre))
             si p.defecto != nulo || p.clase != "" { self.nota("una acción anónima de Umbrix no tiene valores por defecto ni parámetros variables") }
         }
@@ -1293,6 +1534,59 @@ estructura Conversor {
         fijo valor = self.expr(funcion.valor ?? Ex.Nada)
         pop(self.ambito().tapados)
         dar cod("{_cabeza_anonima(escritos)} => {si valor.t == "" { "nulo" } sino { valor.t }}", Tipo { n: "accion anonima", d: [valor.tipo], nombre: text(len(escritos)) }, 0)
+    }
+
+    # '(a, b = 2, ...c) => { … }': una acción con nombre, definida ahí mismo.
+    accion anonima_definida(self, funcion: Funcion, tipos: [Tipo]) -> Codigo {
+        fijo id = "{funcion.nombre}.{self.numero}"
+        fijo variadica = len(filter(funcion.parametros, \p => p.clase != "")) > 0
+        si variadica { self.marcar_dinamica(id) }
+        bucle i, p en funcion.parametros { self.anotar("{id}:{nombres_de(p.nombre)[0]}", si p.clase == "" { self.tipo_del_dato(p, tipos[i] ?? CUALQUIERA) } sino { lista_de(CUALQUIERA) }) }
+        fijo antes = self.hoja
+        self.hoja = Hoja {}
+        self.define(Funcion {
+            nombre: "anonima", parametros: funcion.parametros, resultado: funcion.resultado, es_asincrona: funcion.es_asincrona, marcas: funcion.marcas,
+            cuerpo: si funcion.valor == nulo { funcion.cuerpo } sino { [Orden { clase: Or.Devuelve(funcion.valor), linea: self.linea }] }
+        }, id, "")
+        fijo escrito = trim(self.hoja.texto())
+        self.hoja = antes
+        dar cod("(\\ \{\n{escrito}\ndar anonima\n\})()", Tipo { n: "accion anonima", d: [self.sabido("{id}=")], nombre: si variadica { "variadica" } sino { "" } })
+    }
+
+    # 'lambda x, y=2, *z: x': las acciones sin nombre de Umbrix no tienen valores por defecto.
+    accion anonima_con_nombre(self, funcion: Funcion, tipos: [Tipo]) -> Codigo {
+        fijo nombres = {}
+        fijo recibe: [text] = []
+        fijo primeras: [text] = []
+        dato variadica = falso
+        bucle i, p en funcion.parametros {
+            fijo nombre = nombres_de(p.nombre)[0]
+            fijo defecto = si p.defecto == nulo { nulo } sino { self.expr(p.defecto) }
+            nombres[nombre] = segun p.clase {
+                "*" => Tipo { n: "tuplas", d: [CUALQUIERA] }
+                "**" => mapa_de(TEXTO, CUALQUIERA)
+                _ => si (tipos[i] ?? nulo) != nulo { unir_tipos(tipos[i], defecto?.tipo ?? NADA_AUN) } sino { CUALQUIERA }
+            }
+            si p.clase != "" {
+                variadica = verdadero
+                self.marcar("hay dinamicas")
+                push(primeras, "fijo {nombre_libre(nombre)} = {self.del_resto(p.clase)}")
+            }
+            push(recibe, segun p.clase {
+                "*" => "py_varios: [any] = []"
+                "**" => "py_nombrados: map = \{\}"
+                _ => nombre_libre(nombre) + si defecto == nulo { "" } sino { ": any = {defecto.t}" }
+            })
+        }
+        push(self.ambito().tapados, nombres)
+        self.como_orden()
+        fijo valor = self.expr(funcion.valor ?? Ex.Nada)
+        pop(self.ambito().tapados)
+        fijo cuerpo = si len(primeras) == 0 { "=> {valor.t}" } sino { "\{\n{join([...primeras, "dar {valor.t}"], "\n")}\n\}" }
+        dar cod(
+            "(\\ \{\naccion anonima({join(recibe, ", ")}) {cuerpo}\ndar anonima\n\})()",
+            Tipo { n: "accion anonima", d: [valor.tipo], nombre: si variadica { "variadica" } sino { "" } }
+        )
     }
 
     accion tipo_del_dato(self, p: Parametro, dado: Tipo) -> Tipo {
@@ -1312,17 +1606,24 @@ estructura Conversor {
         fijo antes = self.hoja
         self.hoja = Hoja {}
         fijo ajenas = declaradas_afuera(funcion.cuerpo)
+        fijo es_generador = produce(funcion.cuerpo) || contains(funcion.marcas, "genera")
+        fijo de_a_uno = es_generador && self.idioma.lenguaje == "JavaScript" && (self.idioma.pide_uno || se_pide_de_a_uno(funcion)) && len(solo_globales(funcion.cuerpo)) == 0
         push(self.ambitos, Ambito {
             id: id, plan: self.plan_de(id, funcion.cuerpo, [...propios, ...ajenas]), funcion: funcion, parametros: propios, globales: ajenas, clase: "",
-            genera: produce(funcion.cuerpo)
+            genera: es_generador && !de_a_uno, cede: si de_a_uno { "ceder" } sino { "" }
         })
         self.definir_acciones(funcion.cuerpo)
         fijo cambiados = filter(propios, \p => escribe_en(funcion.cuerpo, p))
-        self.cuerpo_de_accion("{_cabeza_anonima(map(propios, nombre_libre))} \{", funcion.cuerpo, \() {
+        fijo cabeza = _cabeza_anonima(map(propios, nombre_libre))
+        self.cuerpo_de_accion(si de_a_uno { "{cabeza} => {self.idioma.prefijo}generador(\\ceder \{" } sino { "{cabeza} \{" }, funcion.cuerpo, \() {
             bucle cambiado en cambiados { self.poner("dato {nombre_libre(cambiado)}: any = {nombre_libre(cambiado)}") }
-        })
+        }, si de_a_uno { "\})" } sino { "\}" })
         pop(self.ambitos)
-        si !siempre_sale(funcion.cuerpo) { self.anotar("{id}=", Tipo { n: "nulo", vacio: "undefined" }) }
+        si de_a_uno {
+            self.ayuda = verdadero
+            self.anotar("{id}=", Tipo { n: self.idioma.tipo_de_generador, d: [NADA_AUN] })
+        }
+        si !de_a_uno && !siempre_sale(funcion.cuerpo) { self.anotar("{id}=", Tipo { n: "nulo", vacio: "undefined" }) }
         fijo escrito = self.hoja.texto()
         self.hoja = antes
         dar cod(escrito, Tipo { n: "accion anonima", d: [self.sabido("{id}=")], nombre: text(len(propios)) }, 0)
@@ -1367,12 +1668,12 @@ estructura Conversor {
         si hay_resto {
             fijo resto = filter(parametros, \p => p.clase == "*")[0]
             fijo lista = si len(sobran) == 1 && es_resto(sobran[0]) { self.idioma.como_lista(self, sin_asterisco(sobran[0])) } sino { self.lista(sobran, NADA_AUN) }
-            self.anotar("{id}:{nombres_de(resto.nombre)[0]}", lista_de(lista.tipo.dentro()))
+            self.anotar("{id}:{nombres_de(resto.nombre)[0]}", si self.idioma.lenguaje == "Python" { Tipo { n: "tuplas", d: [lista.tipo.dentro()] } } sino { lista_de(lista.tipo.dentro()) })
             # Un parámetro que se saltó, antes de los que sobran.
             si i < posicion(map(parametros, \p => p.clase), "*") && len(sobran) > 0 { self.nota("esta llamada mezcla '*' con otros datos: revisa cuál recibe cada parámetro") }
             si len(sobran) > 0 {
                 fijo le_toca = len(escritos) == posicion(map(parametros, \p => p.clase), "*")
-                push(escritos, si le_toca { lista.t } sino { "{nombre_libre(nombres_de(resto.nombre)[0])}: {lista.t}" })
+                push(escritos, si le_toca { lista.t } sino { "{si self.marcada("dinamica {id}") { self.del_resto("*") } sino { nombre_libre(nombres_de(resto.nombre)[0]) }}: {lista.t}" })
             }
         } sino si len(sobran) > 0 {
             self.nota("esta llamada da más datos de los que la acción recibe")
@@ -1396,7 +1697,8 @@ estructura Conversor {
             }
         }
         si len(mapa_final) > 0 && len(extras) > 0 {
-            push(escritos, "{nombre_libre(nombres_de(mapa_final[0].nombre)[0])}: \{ {join(extras, ", ")} \}")
+            fijo suyo = si self.marcada("dinamica {id}") { self.del_resto("**") } sino { nombre_libre(nombres_de(mapa_final[0].nombre)[0]) }
+            push(escritos, "{suyo}: \{ {join(extras, ", ")} \}")
         } sino si len(extras) > 0 {
             self.nota("esta llamada da nombres que la acción no tiene")
         }
@@ -1412,16 +1714,31 @@ estructura Conversor {
             si metodo == "__init__" { dar cod("nulo", Tipo { n: "vacio" }) }
             dar self.raro("'super().{metodo}()'")
         }
+        si self.idioma.lenguaje == "Python" && self.idioma.es_dificil(suyo.funcion, datos, con_nombre) { dar self.idioma.metodo_sin_saber(self, "self", suyo, datos, con_nombre) }
         dar cod("self.{suyo.escrito}({self.argumentos(suyo.funcion, suyo.id, datos, con_nombre, verdadero)})", self.sabido("{suyo.id}="))
     }
 
     # ---------- match ----------
-    accion elige(self, sujeto: Ex, casos: [Caso]) {
-        fijo valor = self.expr(sujeto)
+    accion elige(self, dado: Ex, casos: [Caso]) {
+        fijo con_clases = len(filter(casos, \k => mira_clases(k.patron))) > 0
+        dato valor = self.expr(dado)
+        dato sujeto = dado
+        # Para mirar adentro hace falta que el valor tenga un nombre.
+        si con_clases && !regex.is_match("^\\w+$", valor.t) {
+            fijo suyo = self.temporal("valor")
+            self.poner("fijo {suyo} = {valor.t}")
+            valor = cod(suyo, valor.tipo)
+            sujeto = Ex.Nombre(suyo)
+            push(self.ambito().tapados, con_uno(suyo, valor.tipo))
+        }
         self.hoja.bloque("segun {valor.t} \{", \() {
             bucle i, caso en casos {
                 self.linea = caso.linea
                 fijo nombres = {}
+                si mira_clases(caso.patron) {
+                    self.caso_con_clases(caso, sujeto, "caso{i}")
+                    seguir
+                }
                 # 'case x if x > 5': Umbrix no le da nombre al valor entero, que ya tiene uno.
                 fijo suelto = segun caso.patron { Ex.Nombre(nombre) si nombre != "_" => nombre, _ => "" }
                 fijo patron = si suelto != "" { "_" } sino { self.patron(caso.patron, valor.tipo, nombres) }
@@ -1436,6 +1753,102 @@ estructura Conversor {
             }
             si len(casos) == 0 || !atrapa_todo(casos[len(casos) - 1]) { self.poner("_ => \{\}") }
         })
+        si con_clases && sujeto != dado { pop(self.ambito().tapados) }
+    }
+
+    # 'case Punto(x=0, y=alto)': lo que se pide va como condición, y los nombres se toman del
+    # valor al empezar el bloque.
+    accion caso_con_clases(self, caso: Caso, sujeto: Ex, lugar: text) {
+        fijo ligados = {}
+        fijo tipos = {}
+        fijo pedido = self.mirar_patron(caso.patron, sujeto, ligados, tipos)
+        dato todo = pedido
+        si caso.condicion != nulo {
+            dato suya = caso.condicion ?? Ex.Nada
+            bucle nombre, camino en ligados { suya = cambiar_nombre(suya, nombre, camino) }
+            todo = si pedido == nulo { suya } sino { Ex.Logica(pedido, "&&", suya) }
+        }
+        push(self.ambito().tapados, tipos)
+        fijo condicion = si todo == nulo { "" } sino { " si {self.condicion(todo).t}" }
+        fijo nombres = {}
+        fijo primeros: [text] = []
+        bucle nombre, camino en ligados {
+            fijo codigo = self.expr(camino)
+            nombres[nombre] = codigo.tipo
+            si codigo.t != nombre_libre(nombre) { push(primeros, "fijo {nombre_libre(nombre)} = {codigo.t}") }
+        }
+        push(self.ambito().tapados, nombres)
+        self.bloque("_{condicion} => \{", caso.cuerpo, lugar, \() { bucle primero en primeros { self.poner(primero) } })
+        pop(self.ambito().tapados)
+        pop(self.ambito().tapados)
+    }
+
+    # Lo que hay que cumplir para que 'camino' tenga la forma del patrón. Los nombres que el
+    # patrón da quedan en 'ligados', y los tipos que asegura, en 'tipos'.
+    accion mirar_patron(self, patron: Ex, camino: Ex, ligados: map, tipos: map) -> Ex? {
+        fijo juntas = \a, b => si a == nulo { b } sino si b == nulo { a } sino { Ex.Logica(a, "&&", b) }
+        fijo es_de = \clase => Ex.Llamada(Ex.Nombre("isinstance"), [camino, clase], [], falso)
+        fijo largo = Ex.Llamada(Ex.Nombre("len"), [camino], [], falso)
+        segun patron {
+            Ex.Nombre("_") => dar nulo
+            Ex.Nombre(nombre) => {
+                ligados[nombre] = camino
+                dar nulo
+            }
+            Ex.AsignaValor(Ex.Nombre(nombre), "as", adentro) => {
+                ligados[nombre] = camino
+                dar self.mirar_patron(adentro, camino, ligados, tipos)
+            }
+            Ex.Binaria(izq, "|", der) => {
+                fijo a = self.mirar_patron(izq, camino, ligados, {})
+                fijo b = self.mirar_patron(der, camino, ligados, {})
+                dar si a == nulo || b == nulo { nulo } sino { Ex.Logica(a, "||", b) }
+            }
+            Ex.Lista(varios) | Ex.Tupla(varios) => {
+                fijo resto = posicion(map(varios, es_resto), verdadero)
+                fijo fijos = si resto < 0 { len(varios) } sino { len(varios) - 1 }
+                dato todo: Ex? = Ex.Logica(es_de(Ex.Tupla([Ex.Nombre("list"), Ex.Nombre("tuple")])), "&&", Ex.Compara(largo, [Comparado { op: si resto < 0 { "==" } sino { ">=" }, valor: Ex.Entero(text(fijos)) }]))
+                bucle i, uno en varios {
+                    si i == resto {
+                        fijo final = si i == len(varios) - 1 { nulo } sino { Ex.Unaria("-", Ex.Entero(text(len(varios) - 1 - i))) }
+                        todo = juntas(todo, self.mirar_patron(sin_asterisco(uno), Ex.Corte(camino, Ex.Entero(text(i)), final, nulo), ligados, tipos))
+                    } sino {
+                        fijo lugar = si resto >= 0 && i > resto { Ex.Unaria("-", Ex.Entero(text(len(varios) - i))) } sino { Ex.Entero(text(i)) }
+                        todo = juntas(todo, self.mirar_patron(uno, Ex.Indice(camino, lugar, falso), ligados, tipos))
+                    }
+                }
+                dar todo
+            }
+            Ex.Mapa(entradas) => {
+                dato todo: Ex? = es_de(Ex.Nombre("dict"))
+                bucle entrada en entradas {
+                    si entrada.clave == nulo { dar Ex.Raro("un 'case' que junta el resto de un diccionario") }
+                    fijo clave = entrada.clave ?? Ex.Nada
+                    todo = juntas(todo, Ex.Compara(clave, [Comparado { op: "in", valor: camino }]))
+                    todo = juntas(todo, self.mirar_patron(entrada.valor, Ex.Indice(camino, clave, falso), ligados, tipos))
+                }
+                dar todo
+            }
+            Ex.Llamada(clase, datos, con_nombre, _) => {
+                fijo nombre = nombre_de_clase(clase)
+                fijo suya = self.clases[nombre] ?? nulo
+                segun camino {
+                    Ex.Nombre(suyo) => { tipos[suyo] = si suya == nulo { self.idioma.tipo_anotado(self, TipoEscrito { nombre: nombre }) } sino { Tipo { n: "clase", nombre: nombre } } }
+                    _ => {}
+                }
+                dato todo: Ex? = es_de(clase)
+                fijo campos = si suya == nulo { [] } sino { self.idioma.campos_en_orden(suya) }
+                bucle i, uno en datos {
+                    # 'int(x)' le da nombre al valor entero.
+                    fijo adentro = si suya == nulo { camino } sino { Ex.Campo(camino, campos[i] ?? "?", falso) }
+                    todo = juntas(todo, self.mirar_patron(uno, adentro, ligados, tipos))
+                }
+                bucle par en con_nombre { todo = juntas(todo, self.mirar_patron(par.valor, Ex.Campo(camino, nombre_de_par(par), falso), ligados, tipos)) }
+                dar todo
+            }
+            Ex.Nada => dar Ex.Compara(camino, [Comparado { op: "is", valor: patron }])
+            _ => dar Ex.Compara(camino, [Comparado { op: "==", valor: patron }])
+        }
     }
 
     accion patron(self, patron: Ex, tipo: Tipo, nombres: map) -> text => segun patron {
@@ -1475,9 +1888,21 @@ estructura Conversor {
         fijo tipo = Tipo { n: "clase", nombre: clase.nombre }
         fijo nombre = nombre_libre(clase.nombre)
         si clase.es_error { dar cod(self.idioma.error_de(self, Ex.Llamada(Ex.Nombre(clase.nombre), datos, con_nombre, falso)), Tipo { n: "error" }) }
-        si clase.es_enum { dar self.raro("buscar una opción por su valor") }
+        si clase.es_enum {
+            si len(datos) != 1 { dar self.raro("crear una opción de '{clase.nombre}'") }
+            self.marcar("por valor {clase.nombre}")
+            dar cod("{clase.nombre}_con_valor({self.expr(datos[0]).t})", tipo)
+        }
         si clase.forma == "crear" {
+            si self.idioma.lenguaje == "Python" && self.idioma.es_dificil(clase.inicio.funcion, datos, con_nombre) {
+                self.marcar_dinamica(clase.inicio.id)
+                dar self.idioma.crear_sin_saber(self, clase, datos, con_nombre)
+            }
             dar cod("{clase.creador}({self.argumentos(clase.inicio.funcion, clase.inicio.id, datos, con_nombre, verdadero)})", tipo)
+        }
+        # Con '*datos' o '**datos' no se ve qué campo recibe cada uno.
+        si len(filter(datos, es_resto)) > 0 || len(filter(con_nombre, \p => p.clave == nulo)) > 0 {
+            dar self.idioma.crear_sin_saber(self, clase, datos, con_nombre)
         }
         # 'Persona \{ nombre: "Ana" \}'
         fijo parametros = filter(clase.campos, \x => x.se_da)
@@ -1502,8 +1927,35 @@ estructura Conversor {
         dar "{nombre_de_campo(campo.nombre)}: {codigo.t}"
     }
 
+    # Los métodos de un error son acciones que lo reciben: en Umbrix un error es un texto.
+    accion metodos_de_error(self, clase: any) {
+        bucle metodo en clase.metodos {
+            si metodo.de != clase.nombre || metodo.nombre == "__init__" || len(metodo.funcion.parametros) == 0 { seguir }
+            self.linea = metodo.linea
+            self.anotar("{metodo.id}:{nombres_de(metodo.funcion.parametros[0].nombre)[0]}", Tipo { n: "error" })
+            fijo suya = Funcion { nombre: metodo.funcion.nombre, parametros: metodo.funcion.parametros, cuerpo: metodo.funcion.cuerpo, resultado: metodo.funcion.resultado }
+            self.define(suya, metodo.id, "", "_{clase.nombre}_{si metodo.nombre == "__str__" { "texto" } sino { metodo.nombre }}")
+        }
+    }
+
     accion define_error(self, clase: any) {
+        # Los métodos propios de un error de JavaScript van con sus datos.
+        fijo metodos = si self.idioma.lenguaje == "JavaScript" { self.acciones_de_error(clase) } sino { "" }
+        si clase.inicio == nulo && metodos != "" {
+            self.ayuda = verdadero
+            self.poner("accion mensaje_de_{clase.nombre}(mensaje = \"\") -> text => js_error_con_metodos(\"{clase.nombre}: \{mensaje\}\", \\self => {metodos})")
+            dar
+        }
         si clase.inicio == nulo {
+            fijo heredado = si self.idioma.lenguaje == "Python" { self.idioma.inicio_heredado(self, clase) } sino { nulo }
+            # Se crea como la clase de la que hereda, con otro nombre.
+            si heredado != nulo {
+                self.ayuda = verdadero
+                fijo recibe = map(cortar(heredado.funcion.parametros, 1), \p => self.parametro(p, heredado.id, heredado.funcion))
+                fijo dados = join(map(recibe, \r => split(split(r, ":")[0], " ")[0]), ", ")
+                self.poner("accion mensaje_de_{clase.nombre}({join(recibe, ", ")}) -> text => {self.idioma.prefijo}error_de_clase(\"{clase.nombre}\", mensaje_de_{clase.padre}({dados}))")
+                dar
+            }
             si self.hoja.renglones == [] { self.poner("# El error '{clase.nombre}' se reconoce por su nombre.") }
             dar
         }
@@ -1522,22 +1974,65 @@ estructura Conversor {
                 _ => {}
             }
         }
-        si len(datos) > 0 { self.ayuda = verdadero }
-        self.poner("accion mensaje_de_{clase.nombre}({join(escritos, ", ")}) -> text => {si len(datos) == 0 { texto } sino { "{self.idioma.prefijo}error_con_datos({texto}, \{ {join(datos, ", ")} \})" }}")
+        si len(datos) > 0 || metodos != "" { self.ayuda = verdadero }
+        fijo con_metodos = \dado => si metodos == "" { dado } sino { "js_error_con_metodos({dado}, \\self => {metodos})" }
+        # super().__init__(...) de otra clase del programa que arma su propio mensaje.
+        fijo de_arriba = si self.idioma.lenguaje == "Python" { self.idioma.mensaje_de_arriba(self, clase) } sino { "" }
+        si de_arriba != "" {
+            self.ayuda = verdadero
+            fijo suyos = si len(datos) == 0 { "" } sino { ", \{ {join(datos, ", ")} \}" }
+            self.poner("accion mensaje_de_{clase.nombre}({join(escritos, ", ")}) -> text => {self.idioma.prefijo}error_de_clase(\"{clase.nombre}\", {de_arriba}{suyos})")
+            pop(self.ambitos)
+            dar
+        }
+        fijo renombrados = filter(clase.inicio.funcion.parametros, \p => p.clase != "")
+        si len(renombrados) > 0 && self.marcada("dinamica {clase.inicio.id}") {
+            self.hoja.bloque("accion mensaje_de_{clase.nombre}({join(escritos, ", ")}) -> text \{", \() {
+                bucle p en renombrados { self.poner("fijo {nombre_libre(nombres_de(p.nombre)[0])} = {self.del_resto(p.clase)}") }
+                self.poner("dar {si len(datos) == 0 { texto } sino { "{self.idioma.prefijo}error_con_datos({texto}, \{ {join(datos, ", ")} \})" }}")
+            })
+            pop(self.ambitos)
+            dar
+        }
+        self.poner("accion mensaje_de_{clase.nombre}({join(escritos, ", ")}) -> text => {con_metodos(si len(datos) == 0 { texto } sino { "{self.idioma.prefijo}error_con_datos({texto}, \{ {join(datos, ", ")} \})" })}")
         pop(self.ambitos)
+    }
+
+    # Los métodos y 'get' de una clase de error, y los de las que hereda: "" si no tiene.
+    accion acciones_de_error(self, clase: any) -> text {
+        fijo escritos = {}
+        dato actual = clase
+        bucle mientras actual != nulo {
+            bucle metodo en actual.metodos {
+                fijo nombre = metodo.funcion.nombre
+                si contains(escritos, nombre) || starts_with(nombre, "__") || nombre == "a_texto" { seguir }
+                fijo f = metodo.funcion
+                push(self.ambitos, Ambito { id: metodo.id, plan: Plan {}, parametros: [] })
+                push(self.ambito().tapados, { self: Tipo { n: "error" } })
+                fijo suya = self.anonima(Funcion {
+                    nombre: nombre, parametros: cortar(f.parametros, 1), resultado: f.resultado, cuerpo: f.cuerpo, es_asincrona: f.es_asincrona, marcas: f.marcas
+                }, []).t
+                pop(self.ambitos)
+                escritos[nombre] = si contains(map(f.decoradores, nombre_de_decorador), "property") { "JsPropiedad \{ leer: {suya} \}" } sino { suya }
+            }
+            actual = self.clases[actual.padre] ?? nulo
+        }
+        dar si len(escritos) == 0 { "" } sino { "\{ {join(map(claves(escritos), \n => "{n}: {escritos[n]}"), ", ")} \}" }
     }
 
     accion atiende(self, atrapados: [Atrapa], nombre: text) {
         dato abierto = falso
         dato atrapa_todo = falso
         bucle i, atrapa en atrapados {
-            fijo clases = map(atrapa.clases, nombre_de_clase)
-            fijo todas = len(clases) == 0 || contains(clases, "Exception") || contains(clases, "BaseException")
+            fijo guardadas = si self.idioma.lenguaje == "Python" { self.idioma.clases_guardadas(self, atrapa.clases) } sino { [] }
+            fijo clases = map(si len(guardadas) == 0 { atrapa.clases } sino { filter(atrapa.clases, \x => segun x { Ex.Nombre(n) => self.clave_de(n) == nulo && self.tipo_tapado(n) == nulo, _ => falso }) }, nombre_de_clase)
+            fijo todas = len(clases) == 0 && len(guardadas) == 0 || contains(clases, "Exception") || contains(clases, "BaseException")
             atrapa_todo = atrapa_todo || todas
-            fijo condicion = self.idioma.es_de_clase(self, nombre, clases)
+            fijo condicion = si len(guardadas) == 0 { self.idioma.es_de_clase(self, nombre, clases) } sino { self.idioma.es_de_clase(self, nombre, clases, guardadas) }
             push(self.ambito().tapados, si atrapa.nombre == nulo { {} } sino { con_uno(atrapa.nombre, Tipo { n: "error" }) })
             fijo otro_nombre = si atrapa.nombre == nulo { nombre } sino { nombre_libre(atrapa.nombre) }
-            fijo primero = \() { si otro_nombre != nombre { self.poner("fijo {otro_nombre} = {nombre}") } }
+            fijo cambia = atrapa.nombre != nulo && escribe_en(atrapa.cuerpo, atrapa.nombre ?? "")
+            fijo primero = \() { si otro_nombre != nombre || cambia { self.poner("{si cambia { "dato" } sino { "fijo" }} {otro_nombre}{si cambia { ": any" } sino { "" }} = {nombre}") } }
             si todas && !abierto {
                 primero()
                 self.en_bloque("atrapa{i}", \() { self.ordenes(atrapa.cuerpo) })

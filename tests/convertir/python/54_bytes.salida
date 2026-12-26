@@ -1,0 +1,16 @@
+b'Hola\x00\xff' 6 72 255 b'ol' True
+[97, 98, 99] b'AB' b'\x00\x00\x00' bytearray(b'xy')
+b'\xc3\xb1and\xc3\xba' ñandú
+616263 b'abc' [b'a', b'b', b'c'] b'x-y'
+bytearray(b'Hola!!!?') b'HOLA!!!?' 2 True
+b'\x01\x00\x00\x00\xfe\xff\x03' (1, -2, 3) 7
+b'\x00\x00\x01\x00\x00\x00\x00\x00' (770,)
+258 b'\x02\x01'
+True 891568578
+b'aG9sYQ==' b'hola'
+ba7816bf8f01cfea 900150983cd24fb0d6963f7d28e17f72
+0 97
+1 98
+b'abcd' b'abab' True b'x' True [b'a', b'b']
+b'x5' b'q' b'cba' b'h0la'
+98

@@ -60,6 +60,10 @@ accion _unir(a: Tipo, b: Tipo, hondo: int) -> Tipo {
     }
     # Dos acciones con otra cantidad de parámetros.
     si a.n == "accion anonima" && b.n == a.n && a.nombre != b.nombre { dar _unir(Tipo { n: a.n, d: a.d, nulo: a.nulo }, Tipo { n: b.n, d: b.d, nulo: b.nulo }, hondo) }
+    # Una lista que a veces es algo que da sus valores de a uno.
+    si a.n == "iterador" && b.n == "lista" || a.n == "lista" && b.n == "iterador" {
+        dar Tipo { n: "iterador", d: [_unir(a.dentro(), b.dentro(), hondo + 1)], nulo: quizas, vacio: vacio }
+    }
     si a.n != b.n || a.nombre != b.nombre { dar _DESCONOCIDO }
     fijo juntos: [Tipo] = []
     bucle i en 0..math.max(len(a.d), len(b.d)) {

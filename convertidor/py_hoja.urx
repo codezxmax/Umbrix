@@ -1,0 +1,189 @@
+###
+  Hoja: el texto del programa en Python, con su sangría y sus renglones de un largo cómodo.
+###
+
+usar "std/collections"
+usar "std/text"
+
+# Un trozo de código y con qué fuerza están unidas sus partes: si es menos de la que pide el
+# lugar donde va, lleva paréntesis.
+estructura Py { t: text, f: int = 100 }
+
+fijo LAMBDA = 10
+fijo ELIGE = 20
+fijo O = 30
+fijo Y = 40
+fijo NO = 50
+fijo COMPARA = 60
+fijo BIT_O = 65
+fijo BIT_X = 66
+fijo BIT_Y = 67
+fijo MUEVE = 68
+fijo SUMA = 70
+fijo MULTIPLICA = 80
+fijo SIGNO = 90
+fijo LLAMA = 100
+
+accion py(texto: text, fuerza: int = 100) -> Py => Py { t: texto, f: fuerza }
+
+accion con_fuerza(codigo: Py, minima: int) -> text => si codigo.f < minima { "({codigo.t})" } sino { codigo.t }
+
+accion unidos(partes: [Py]) -> text => join(map(partes, \p => p.t), ", ")
+
+# Un texto entre comillas, dobles si se puede.
+accion escrito(texto: text, comilla: text = "\"") -> text {
+    fijo usa = si contains(texto, comilla) && comilla == "\"" && !contains(texto, "'") { "'" } sino { comilla }
+    dar usa + escapado(texto, usa) + usa
+}
+
+accion escapado(texto: text, comilla: text) -> text {
+    dato listo = replace(texto, "\\", "\\\\") |> replace("\n", "\\n") |> replace("\t", "\\t") |> replace("\r", "\\r")
+    si comilla != "" { listo = replace(listo, comilla, "\\" + comilla) }
+    bucle letra en split(listo, "") {
+        fijo valor = codigo(letra)
+        # Lo que no se ve se escribe con su número.
+        si valor < 32 || (valor >= 127 && valor < 160) || (valor >= 0x2028 && valor <= 0x202e) || (valor >= 0xe000 && valor < 0xf900) || valor == 0xfeff {
+            listo = replace(listo, letra, "\\u{valor:04x}")
+        }
+    }
+    dar listo
+}
+
+fijo _ANCHO = 100
+
+estructura Hoja {
+    renglones: [text] = [],
+    nivel: int = 0
+
+    accion poner(self, texto: text) {
+        bucle renglon en split(texto, "\n") { push(self.renglones, _con_margen(renglon, self.nivel)) }
+    }
+
+    # Una orden, en varios renglones si es muy larga.
+    accion orden(self, texto: text) {
+        bucle renglon en _doblar(_con_margen(texto, self.nivel)) { push(self.renglones, renglon) }
+    }
+
+    accion separar(self, cuantos: int = 1) {
+        si len(self.renglones) == 0 { dar }
+        dato hay = 0
+        bucle mientras hay < len(self.renglones) && self.renglones[len(self.renglones) - 1 - hay] == "" { hay += 1 }
+        si hay == len(self.renglones) || ends_with(self.renglones[len(self.renglones) - 1 - hay], ":") { dar }
+        bucle mientras hay < cuantos {
+            push(self.renglones, "")
+            hay += 1
+        }
+    }
+
+    accion texto(self) -> text => join(self.renglones, "\n")
+}
+
+accion _con_margen(renglon: text, nivel: int) -> text => si renglon == "" { "" } sino { repetir("    ", nivel) + renglon }
+
+# ---------- Renglones largos ----------
+
+# Dónde empieza y termina cada texto entre comillas, para no tocar lo que lleva dentro.
+accion _es_de_un_texto(letras: [text]) -> [bool] {
+    fijo dentro: [bool] = []
+    dato comilla = ""
+    dato i = 0
+    bucle mientras i < len(letras) {
+        fijo letra = letras[i]
+        si comilla == "" {
+            si letra == "\"" || letra == "'" {
+                comilla = letra
+                push(dentro, verdadero)
+            } sino {
+                push(dentro, falso)
+            }
+        } sino {
+            push(dentro, verdadero)
+            si letra == "\\" {
+                push(dentro, verdadero)
+                i += 1
+            } sino si letra == comilla {
+                comilla = ""
+            }
+        }
+        i += 1
+    }
+    dar dentro
+}
+
+# Un par de paréntesis de afuera, y dónde están las comas que separan lo que lleva dentro.
+estructura _Grupo { abre: int, cierra: int, comas: [int] }
+
+accion _grupos(letras: [text], dentro: [bool]) -> [_Grupo] {
+    fijo grupos: [_Grupo] = []
+    fijo abiertos: [int] = []
+    dato comas: [int] = []
+    # Las comas de 'lambda a, b: a + b' no separan argumentos. Aquí van los niveles donde se está
+    # leyendo lo que recibe una.
+    fijo lambdas: [int] = []
+    bucle i, letra en letras {
+        si dentro[i] { seguir }
+        si letra == "l" && _empieza_lambda(letras, i) { push(lambdas, len(abiertos)) }
+        si len(lambdas) > 0 && lambdas[len(lambdas) - 1] == len(abiertos) {
+            si letra == ":" { pop(lambdas) }
+            si letra == "," { seguir }
+        }
+        segun letra {
+            "(" | "[" | "\{" => {
+                si len(abiertos) == 0 { comas = [] }
+                push(abiertos, i)
+            }
+            ")" | "]" | "\}" => si len(abiertos) > 0 {
+                fijo abre = pop(abiertos)
+                si len(abiertos) == 0 { push(grupos, _Grupo { abre: abre, cierra: i, comas: comas }) }
+            }
+            "," => si len(abiertos) == 1 { push(comas, i) }
+            _ => {}
+        }
+    }
+    dar grupos
+}
+
+accion _empieza_lambda(letras: [text], i: int) -> bool =>
+    join(cortar(letras, i, i + 6), "") == "lambda" && (i == 0 || !regex.is_match("\\w", letras[i - 1]))
+    && !regex.is_match("\\w", letras[i + 6] ?? " ")
+
+accion _doblar(renglon: text) -> [text] {
+    si len(renglon) <= _ANCHO || contains(renglon, "\n") { dar split(renglon, "\n") }
+    fijo letras = split(renglon, "")
+    fijo dentro = _es_de_un_texto(letras)
+    # El último grupo que valga la pena: 'x = f(a)(b, c)' se abre en '(b, c)'.
+    fijo grupos = filter(_grupos(letras, dentro), \g => g.cierra - g.abre > 20 && !_es_de_lambda(letras, g))
+    si len(grupos) == 0 { dar [renglon] }
+    fijo grupo = reducir(cortar(grupos, 1), grupos[0], \mejor, g => si g.cierra - g.abre >= mejor.cierra - mejor.abre { g } sino { mejor })
+    fijo margen = len(renglon) - len(trim(renglon))
+    fijo sangria = repetir(" ", margen)
+    fijo partes: [text] = []
+    dato desde = grupo.abre + 1
+    bucle coma en grupo.comas {
+        push(partes, trim(cortar(renglon, desde, coma)) + ",")
+        desde = coma + 1
+    }
+    fijo resto = trim(cortar(renglon, desde, grupo.cierra))
+    # Una coma al final sobra detrás de '*valores' solo en algunos lugares: basta no ponerla si
+    # hay una sola parte, que puede ser un 'x for x in xs' o algo entre paréntesis.
+    si resto != "" { push(partes, si len(grupo.comas) > 0 && !_es_generador(resto) { resto + "," } sino { resto }) }
+    fijo salida = [cortar(renglon, 0, grupo.abre + 1)]
+    fijo juntas = join(partes, " ")
+    si len(juntas) + margen + 4 <= _ANCHO && len(grupo.comas) > 0 && !_es_generador(resto) && letras[grupo.abre] == "(" {
+        # Los argumentos caben en un renglón propio.
+        push(salida, sangria + "    " + _sin_coma_final(juntas))
+    } sino {
+        bucle parte en partes {
+            bucle otro en _doblar(sangria + "    " + parte) { push(salida, otro) }
+        }
+    }
+    fijo cola = _doblar(sangria + cortar(renglon, grupo.cierra))
+    dar [...salida, ...cola]
+}
+
+accion _sin_coma_final(texto: text) -> text => si ends_with(texto, ",") { cortar(texto, 0, -1) } sino { texto }
+
+accion _es_generador(parte: text) -> bool => contains(parte, " for ")
+
+# '(x)' de 'lambda x: ...' no lleva paréntesis, pero '\{' de un texto con valores sí es de otra cosa.
+accion _es_de_lambda(letras: [text], grupo: _Grupo) -> bool => grupo.abre == 0 && letras[0] == "@"

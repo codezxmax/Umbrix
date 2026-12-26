@@ -925,10 +925,13 @@ impl Interpreter {
             Value::Channel(c) => Walk::Channel(Arc::clone(c)),
             this if is_remote(this) => Walk::Remote(self.remote_iter(this, false, span)?),
             Value::Tensor(t) if t.axes() > 0 => Walk::Tensor(Arc::clone(t), 0),
-            Value::Shape(s) => match s.def.method_named(["siguiente", "next"]) {
-                Some(next) => Walk::Shape(source.clone(), Arc::clone(next)),
-                None => return Err(not_iterable(source, span)),
-            },
+            Value::Shape(s) => {
+                let boxed = s.def.method_named(["proximo", "try_next"]);
+                match boxed.or_else(|| s.def.method_named(["siguiente", "next"])) {
+                    Some(next) => Walk::Shape(source.clone(), Arc::clone(next), boxed.is_some()),
+                    None => return Err(not_iterable(source, span)),
+                }
+            }
             other => return Err(not_iterable(other, span)),
         })
     }
@@ -1517,11 +1520,7 @@ impl Interpreter {
                     return Ok(v);
                 }
                 match s.def.method(name) {
-                    Some(proto) => Ok(Value::Action(Rc::new(Closure {
-                        proto: Arc::clone(proto),
-                        upvalues: Rc::from([]),
-                        this: Some(this.clone()),
-                    }))),
+                    Some(proto) => Ok(bound(proto, this)),
                     None => Err(fail(
                         format!(
                             "La estructura '{}' no tiene el campo ni método '{}'",
@@ -1828,6 +1827,10 @@ impl Interpreter {
             out.extend_from_slice(&y.borrow());
             return Ok(crate::bytes::new(out));
         }
+        if let (Value::List(x), Value::List(y), BinaryOp::Add) = (&a, &b, op) {
+            let both = x.borrow().iter().chain(y.borrow().iter()).cloned().collect();
+            return Ok(Value::list(both));
+        }
         let number = |v: &Value| match v {
             Value::Int(n) => Some(*n as f64),
             Value::Float(n) => Some(*n),
@@ -2069,7 +2072,7 @@ pub enum Walk {
     /// Along its first axis, from the position it is at.
     Tensor(Arc<tensor::Tensor>, usize),
     /// A shape that knows its next element gives them until it gives nothing.
-    Shape(Value, Arc<Proto>),
+    Shape(Value, Arc<Proto>, bool),
     /// An iterator of another language.
     Remote(Value),
 }
@@ -2091,10 +2094,19 @@ impl Walk {
                 tensor::at(t, *i - 1).map(Some).map_err(|e| fail(e, span))
             }
             Walk::Remote(items) => program.remote_next(items, span),
-            Walk::Shape(this, next) => match program.call_method(this.clone(), next, 0, span)? {
-                Value::Void => Ok(None),
-                v => Ok(Some(v)),
-            },
+            Walk::Shape(this, next, boxed) => {
+                let given = program.call_method(this.clone(), next, 0, span)?;
+                match given {
+                    Value::List(l) if *boxed => Ok(l.borrow().first().cloned()),
+                    other if *boxed => Err(fail_with(
+                        format!("proximo() dio '{}' y no una lista", other.type_name()),
+                        "Da [valor], o [] cuando ya no queda nada",
+                        span,
+                    )),
+                    Value::Void => Ok(None),
+                    v => Ok(Some(v)),
+                }
+            }
         }
     }
 }
@@ -2401,6 +2413,15 @@ pub(crate) fn out_of_range(i: i64, len: usize, span: Span) -> Fail {
     )
 }
 
+/// A method taken as a value: it carries its `self`.
+fn bound(proto: &Arc<Proto>, this: &Value) -> Value {
+    Value::Action(Rc::new(Closure {
+        proto: Arc::clone(proto),
+        upvalues: Rc::from([]),
+        this: Some(this.clone()),
+    }))
+}
+
 pub(crate) fn get_index(this: &Value, index: &Value, index_span: Span, span: Span) -> Res<Value> {
     match this {
         Value::List(l) => {
@@ -2429,7 +2450,9 @@ pub(crate) fn get_index(this: &Value, index: &Value, index_span: Span, span: Spa
         }
         Value::Shape(s) => {
             let key = text_key(index, index_span)?;
-            s.get(key).ok_or_else(|| {
+            // Its methods too: `caja["abrir"]()` is `caja.abrir()`.
+            let method = || s.def.method(key).map(|proto| bound(proto, this));
+            s.get(key).or_else(method).ok_or_else(|| {
                 fail(
                     format!("La estructura '{}' no tiene el campo '{}'", s.def.name, key),
                     span,

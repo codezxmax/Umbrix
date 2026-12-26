@@ -1,0 +1,23 @@
+Animal(Rex) 5 p5 ...guau 1 true Perro mix
+true edad mala RangeError: edad mala
+ErrorHttp 503 caido true ErrorHttp: caido true true
+8 5 7
+[ 1, 2, 3 ] 2
+0
+1
+[ 1, 2, 3 ] [ 2, 4, 6 ]
+0 1 { value: 1, done: false } [ 1, 2, 3 ]
+1
+1
+3
+5
+13
+listo hola! { value: 'adios', done: true }
+2
+6 20
+3 3 3
+12586269025
+2 2
+Pio vuela ave
+[ 'a1', 'b2' ] { x: 1 } { a: 1, b: 2 } 1 { a: [ 1 ] }
+1 2 [ 'a', 'b' ] a

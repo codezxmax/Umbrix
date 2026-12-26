@@ -1,0 +1,66 @@
+###
+  Los acentos de las letras latinas: quitarlos, separarlos de su letra y volver a juntarlos.
+  Sirve para buscar o comparar textos sin que importe cómo se escribieron.
+
+  Ejemplo:
+    usar "std/acentos"
+    decir sin_acentos("Ñandú en Coquimbó")          # Nandu en Coquimbo
+    decir len(separar_acentos("á"))                 # 2: la letra y su acento
+    decir juntar_acentos(separar_acentos("á")) == "á"
+###
+
+# Cada letra con acento, su letra sola y cuál de las marcas lleva.
+fijo _LETRAS = join([
+    "ÀA0ÁA1ÂA2ÃA3ÄA4ÅA5ÇC6ÈE0ÉE1ÊE2ËE4ÌI0ÍI1ÎI2ÏI4ÑN3ÒO0ÓO1ÔO2ÕO3ÖO4ÙU0ÚU1ÛU2ÜU4ÝY1àa0áa1âa2ãa3äa4åa5çc6èe0ée1êe2ëe4ìi0íi1îi2",
+    "ïi4ñn3òo0óo1ôo2õo3öo4ùu0úu1ûu2üu4ýy1ÿy4ĀA7āa7ĂA8ăa8ĄA9ąa9ĆC1ćc1ĈC2ĉc2ĊCaċcaČCbčcbĎDbďdbĒE7ēe7ĔE8ĕe8ĖEaėeaĘE9ęe9ĚEběebĜG2",
+    "ĝg2ĞG8ğg8ĠGaġgaĢG6ģg6ĤH2ĥh2ĨI3ĩi3ĪI7īi7ĬI8ĭi8ĮI9įi9İIaĴJ2ĵj2ĶK6ķk6ĹL1ĺl1ĻL6ļl6ĽLbľlbŃN1ńn1ŅN6ņn6ŇNbňnbŌO7ōo7ŎO8ŏo8ŐOcőoc",
+    "ŔR1ŕr1ŖR6ŗr6ŘRbřrbŚS1śs1ŜS2ŝs2ŞS6şs6ŠSbšsbŢT6ţt6ŤTbťtbŨU3ũu3ŪU7ūu7ŬU8ŭu8ŮU5ůu5ŰUcűucŲU9ųu9ŴW2ŵw2ŶY2ŷy2ŸY4ŹZ1źz1ŻZażzaŽZb",
+    "žzbƠOdơodƯUdưudǍAbǎabǏIbǐibǑObǒobǓUbǔubǕÜ7ǖü7ǗÜ1ǘü1ǙÜbǚübǛÜ0ǜü0ǞÄ7ǟä7ǠȦ7ǡȧ7ǢÆ7ǣæ7ǦGbǧgbǨKbǩkbǪO9ǫo9ǬǪ7ǭǫ7ǮƷbǯʒbǰjbǴG1ǵg1",
+    "ǸN0ǹn0ǺÅ1ǻå1ǼÆ1ǽæ1ǾØ1ǿø1ȀAeȁaeȂAfȃafȄEeȅeeȆEfȇefȈIeȉieȊIfȋifȌOeȍoeȎOfȏofȐReȑreȒRfȓrfȔUeȕueȖUfȗufȘSgșsgȚTgțtgȞHbȟhbȦAaȧaa",
+    "ȨE6ȩe6ȪÖ7ȫö7ȬÕ7ȭõ7ȮOaȯoaȰȮ7ȱȯ7ȲY7ȳy7ḀAhḁahḂBaḃbaḄBiḅbiḆBjḇbjḈÇ1ḉç1ḊDaḋdaḌDiḍdiḎDjḏdjḐD6ḑd6ḒDkḓdkḔĒ0ḕē0ḖĒ1ḗē1ḘEkḙekḚElḛel",
+    "ḜȨ8ḝȩ8ḞFaḟfaḠG7ḡg7ḢHaḣhaḤHiḥhiḦH4ḧh4ḨH6ḩh6ḪHmḫhmḬIlḭilḮÏ1ḯï1ḰK1ḱk1ḲKiḳkiḴKjḵkjḶLiḷliḸḶ7ḹḷ7ḺLjḻljḼLkḽlkḾM1ḿm1ṀMaṁmaṂMiṃmi",
+    "ṄNaṅnaṆNiṇniṈNjṉnjṊNkṋnkṌÕ1ṍõ1ṎÕ4ṏõ4ṐŌ0ṑō0ṒŌ1ṓō1ṔP1ṕp1ṖPaṗpaṘRaṙraṚRiṛriṜṚ7ṝṛ7ṞRjṟrjṠSaṡsaṢSiṣsiṤŚaṥśaṦŠaṧšaṨṢaṩṣaṪTaṫta",
+    "ṬTiṭtiṮTjṯtjṰTkṱtkṲUnṳunṴUlṵulṶUkṷukṸŨ1ṹũ1ṺŪ4ṻū4ṼV3ṽv3ṾViṿviẀW0ẁw0ẂW1ẃw1ẄW4ẅw4ẆWaẇwaẈWiẉwiẊXaẋxaẌX4ẍx4ẎYaẏyaẐZ2ẑz2ẒZiẓzi",
+    "ẔZjẕzjẖhjẗt4ẘw5ẙy5ẛſaẠAiạaiẢAoảaoẤÂ1ấâ1ẦÂ0ầâ0ẨÂoẩâoẪÂ3ẫâ3ẬẠ2ậạ2ẮĂ1ắă1ẰĂ0ằă0ẲĂoẳăoẴĂ3ẵă3ẶẠ8ặạ8ẸEiẹeiẺEoẻeoẼE3ẽe3ẾÊ1ếê1ỀÊ0",
+    "ềê0ỂÊoểêoỄÊ3ễê3ỆẸ2ệẹ2ỈIoỉioỊIiịiiỌOiọoiỎOoỏooỐÔ1ốô1ỒÔ0ồô0ỔÔoổôoỖÔ3ỗô3ỘỌ2ộọ2ỚƠ1ớơ1ỜƠ0ờơ0ỞƠoởơoỠƠ3ỡơ3ỢƠiợơiỤUiụuiỦUoủuoỨƯ1",
+    "ứư1ỪƯ0ừư0ỬƯoửưoỮƯ3ữư3ỰƯiựưiỲY0ỳy0ỴYiỵyiỶYoỷyoỸY3ỹy3"
+], "")
+fijo _MARCAS = [768, 769, 770, 771, 776, 778, 807, 772, 774, 808, 775, 780, 779, 795, 783, 785, 806, 805, 803, 817, 813, 816, 814, 804, 777]
+fijo _CIFRAS = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+fijo _separadas: map<text, text> = {}
+fijo _juntas: map<text, text> = {}
+
+accion _preparar() {
+    si len(_separadas) > 0 { dar }
+    bucle i en 0..len(_LETRAS) paso 3 {
+        fijo par = _LETRAS[i + 1] + caracter(_MARCAS[posicion(_CIFRAS, _LETRAS[i + 2])])
+        _separadas[_LETRAS[i]] = par
+        _juntas[par] = _LETRAS[i]
+    }
+}
+
+# Cada letra con acento queda como su letra y, después, la marca del acento.
+accion separar_acentos(texto: text) -> text {
+    _preparar()
+    dato salida = texto
+    # Algunas letras llevan dos marcas: 'ấ'.
+    bucle _vez en 0..2 { salida = join(map(split(salida, ""), \letra => _separadas[letra] ?? letra), "") }
+    dar salida
+}
+
+# Lo contrario: cada letra con la marca que la sigue vuelve a ser una sola.
+accion juntar_acentos(texto: text) -> text {
+    _preparar()
+    fijo salida: [text] = []
+    bucle letra en split(texto, "") {
+        fijo junta = si len(salida) == 0 { nulo } sino { _juntas[salida[len(salida) - 1] + letra] ?? nulo }
+        si junta == nulo { push(salida, letra) } sino { salida[len(salida) - 1] = junta }
+    }
+    dar join(salida, "")
+}
+
+accion sin_acentos(texto: text) -> text => join(filter(split(separar_acentos(texto), ""), \letra => !es_marca(letra)), "")
+
+# Si es una marca que se escribe sobre la letra anterior.
+accion es_marca(letra: text) -> bool => codigo(letra) >= 768 && codigo(letra) < 880

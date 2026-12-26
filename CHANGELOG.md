@@ -1,5 +1,34 @@
 # Cambios
 
+## 1.6.0 — 2026-12-26
+
+El convertidor entiende el código difícil, y ahora también va de Umbrix a Python.
+
+### De Umbrix a Python
+
+- `umbrix convertir ventas.urx` escribe `ventas.py`, y con una carpeta convierte el proyecto entero. El resultado funciona con Python 3.10 o más nuevo, sin instalar nada y sin tener Umbrix.
+- Es Python del que escribiría una persona: clases con `@dataclass`, `match`, listas por comprensión y pistas de tipo, con tus nombres y tus comentarios.
+- Lo que usa de la librería de Umbrix va aparte, en `umbrix_std`, y solo lo que hace falta. Lo que Python no tiene, como `tensor` o `lienzo`, queda avisado.
+
+### De Python, JavaScript y TypeScript a Umbrix
+
+- Python: `*args` y `**kwargs` que pasan de una función a otra, decoradores con y sin datos, generadores que no terminan o reciben valores, `with` con todos sus casos, `getattr` y `setattr`, propiedades, clases que heredan de `dict` o `list`, `functools`, `itertools`, `collections`, `pathlib`, `struct`, `re` completo, archivos binarios, números complejos y fracciones.
+- JavaScript: prototipos, `call`, `apply` y `bind`, `arguments`, `this` como dato, `get` y `set`, etiquetas en los bucles, `switch` que sigue en el caso de abajo, plantillas con etiqueta, clases como valor, bloques `static`, `Symbol.iterator`, generadores de verdad, funciones con campos propios, `Map` y `Set` con objetos como clave, `Promise.race`, `any` y `allSettled`, y los atajos con que se escriben las librerías (`var max = Math.max`, `root.Symbol`).
+- `===` entre objetos y `is` preguntan si son el mismo, y no solo iguales.
+- Si a una función a veces le llega algo que no se sabe qué es, el resultado ya no supone que siempre es lo mismo.
+- Probado con código de otros: dan lo mismo que el original 475 de 479 programas del paquete `algorithms` de Python y 209 de los 231 ejemplos de la documentación de `lodash` que se compararon. Los demás se detienen y lo dicen, o muestran distinto un `undefined`.
+
+### Lenguaje
+
+- `[1] + [2]` une dos listas en una nueva.
+- Una estructura puede declarar `proximo(self)`, que da `[valor]` o `[]` al terminar: así `bucle x en` también recorre valores nulos.
+- `valor["metodo"]` da el método de una estructura por su nombre, igual que sus campos.
+- `math.asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh` y `tanh`.
+- Expresiones regulares: lo que hay alrededor (`(?=…)`, `(?<!…)`), grupos repetidos (`\1`, `\k<nombre>`), y los escapes `\A`, `\z`, `\xHH` y `\uHHHH`.
+- `umbrix.llamar(accion, valores, { nombre: valor })` llama a una acción con los datos de una lista y un mapa, y `umbrix.identidad(valor)` dice si dos valores son el mismo.
+- `std/generador`, `std/complejo` y `std/acentos`.
+- Un programa termina aunque queden tareas esperando algo que ya nadie les va a mandar.
+
 ## 1.5.0 — 2026-12-25
 
 La versión que abre Umbrix a los demás lenguajes: usa sus bibliotecas, convierte sus programas y habla con cualquier API. Además es seguro por defecto, entrena modelos, trae 29 módulos nuevos y se compila a código nativo.

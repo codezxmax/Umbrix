@@ -15,7 +15,9 @@ estructura FichaJs {
     # De una plantilla: sus textos y, entre ellos, las fichas de cada ${...}.
     partes: [any] = [],
     # De una expresión regular: lo que va después de la última barra.
-    marcas: text = ""
+    marcas: text = "",
+    # De una plantilla: sus textos como se escribieron, para String.raw.
+    crudos: [text] = []
 }
 
 estructura FichasJs {
@@ -216,6 +218,7 @@ estructura _LectorJs {
         fijo linea = self.linea
         fijo tras_salto = self.tras_salto
         fijo partes: [any] = []
+        fijo crudos: [text] = []
         self.pos += 1
         self.hondo += 1
         si self.hondo > 40 { error_de_origen("hay demasiadas plantillas una dentro de otra", linea) }
@@ -223,6 +226,7 @@ estructura _LectorJs {
         bucle mientras self.letra() != "`" {
             si self.letra() == "" { error_de_origen("falta cerrar una plantilla", linea) }
             si self.letra() == "$" && self.letra(1) == "\{" {
+                push(crudos, self.trozo(desde, self.pos))
                 push(partes, sin_escapes_js(self.trozo(desde, self.pos), linea))
                 self.pos += 2
                 fijo afuera = self.fichas
@@ -242,10 +246,11 @@ estructura _LectorJs {
             }
             self.pos += 1
         }
+        push(crudos, self.trozo(desde, self.pos))
         push(partes, sin_escapes_js(self.trozo(desde, self.pos), linea))
         self.pos += 1
         self.hondo -= 1
-        push(self.fichas, FichaJs { clase: "plantilla", texto: "`", linea: linea, tras_salto: tras_salto, partes: partes })
+        push(self.fichas, FichaJs { clase: "plantilla", texto: "`", linea: linea, tras_salto: tras_salto, partes: partes, crudos: crudos })
         self.tras_salto = falso
     }
 

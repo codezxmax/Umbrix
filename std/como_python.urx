@@ -11,12 +11,17 @@
 ###
 
 usar "std/conjunto"
+usar "std/generador"
 
 # ---------- Mostrar ----------
 
 # Lo que muestra print(valor). La forma dice dónde hay tuplas, que en Umbrix son listas:
 # "[()]" es una lista de tuplas.
-accion py_texto(valor: any, forma: text = "") -> text => si type_of(valor) == "text" { valor } sino { py_repr(valor, forma) }
+accion py_texto(valor: any, forma: text = "") -> text => segun type_of(valor) {
+    "text" => valor
+    "Fraccion" | "PyRuta" => text(valor)
+    _ => py_repr(valor, forma)
+}
 
 # Lo que da repr(valor).
 accion py_repr(valor: any, forma: text = "") -> text {
@@ -34,11 +39,22 @@ accion py_repr(valor: any, forma: text = "") -> text {
             dar "\{" + join(map(valor.lista(), \x => si adentro == "" { _clave(x) } sino { py_repr(x, adentro) }), ", ") + "\}"
         }
         "PyDiccionario" => dar valor.escrito(_adentro(forma))
+        "bytes" => dar py_repr_bytes(valor)
+        "Fraccion" => dar py_repr_fraccion(valor)
+        "Complejo" => dar _complejo(valor)
+        "PyRuta" => dar "PosixPath({_entre_comillas(valor._ruta)})"
         "act" => dar "<function>"
         _ => {}
     }
     # Una clase con __repr__ propio, además de __str__.
     dar valor.py_repr() ?? text(valor)
+}
+
+# (1+2j)
+accion _complejo(z: any) -> text {
+    fijo sin_punto = \x => si math.abs(x) < 1e16 && float(math.trunc(x)) == x { text(math.trunc(x)) } sino { _decimal(x) }
+    si z.real == 0.0 { dar "{sin_punto(z.imag)}j" }
+    dar "({sin_punto(z.real)}{si z.imag < 0.0 { "" } sino { "+" }}{sin_punto(z.imag)}j)"
 }
 
 accion _lista(lista: [any], forma: text) -> text {
@@ -232,7 +248,7 @@ accion py_en_base(valor: int, base: int) -> text {
 # ---------- Números ----------
 
 # a // b: redondea hacia abajo, también con negativos.
-accion py_div(a: any, b: any) {
+accion py_div(a: any, b: any) -> any {
     si b == 0 { fallar("ZeroDivisionError: division by zero") }
     si type_of(a) == "int" && type_of(b) == "int" {
         fijo cociente = a / b
@@ -248,14 +264,14 @@ accion _parte_decimal(valor: float) -> float {
 }
 
 # a % b: el resto tiene el signo de b.
-accion py_resto(a: any, b: any) {
+accion py_resto(a: any, b: any) -> any {
     si b == 0 { fallar("ZeroDivisionError: integer modulo by zero") }
     fijo resto = a % b
     dar si resto != 0 && (resto < 0) != (b < 0) { resto + b } sino { resto }
 }
 
 # a ** b: entero si los dos lo son.
-accion py_potencia(a: any, b: any) {
+accion py_potencia(a: any, b: any) -> any {
     si type_of(a) != "int" || type_of(b) != "int" || b < 0 { dar math.pow(a, b) }
     dato total = 1
     dato base = a
@@ -269,7 +285,7 @@ accion py_potencia(a: any, b: any) {
 }
 
 # round(x, n): a la cifra par si está justo en medio, así que round(2.5) es 2.
-accion py_redondear(valor: any, decimales: any = nulo) {
+accion py_redondear(valor: any, decimales: any = nulo) -> any {
     si type_of(valor) == "int" { dar valor }
     si decimales != nulo { dar float(formatear(valor, ".{decimales}")) }
     fijo abajo = math.floor(valor)
@@ -307,6 +323,7 @@ accion py_cierto(valor: any) -> bool => segun type_of(valor) {
     "text" | "list" | "map" => len(valor) > 0
     "Conjunto" => valor.cuantos() > 0
     "PyDiccionario" => valor.cuantos() > 0
+    "bytes" => len(valor) > 0
     _ => verdadero
 }
 
@@ -316,13 +333,17 @@ accion py_o(a: any, b: any) => si py_cierto(a) { a } sino { b }
 accion py_contiene(donde: any, que: any) -> bool => segun type_of(donde) {
     "Conjunto" => donde.tiene(que)
     "PyDiccionario" => donde.tiene(que)
-    _ => contains(donde, que)
+    "map" => type_of(que) == "text" && contains(donde, que)
+    "text" | "list" | "bytes" => contains(donde, que)
+    # Una clase del programa con '__contains__', o algo que se recorre.
+    _ => si !es_de_a_uno(donde) && _tiene_metodo(donde, "tiene") { donde.tiene(que) } sino { contains(py_lista(donde), que) }
 }
 
 accion py_largo(valor: any) -> int => segun type_of(valor) {
     "Conjunto" => valor.cuantos()
     "PyDiccionario" => valor.cuantos()
-    _ => len(valor)
+    "list" | "text" | "map" | "bytes" => len(valor)
+    _ => si _tiene_metodo(valor, "largo") { valor.largo() } sino { fallar("TypeError: object of type '{py_tipo(valor)}' has no len()") }
 }
 
 # ---------- Listas ----------
@@ -335,12 +356,30 @@ accion py_lista(valor: any) -> [any] => segun type_of(valor) {
     "Conjunto" => valor.lista()
     "PyDiccionario" => valor.claves()
     "PyArchivo" => valor.readlines()
-    _ => fallar("TypeError: '{type_of(valor)}' object is not iterable")
+    "PyIterador" | "Generador" | "PyCuenta" | "PyDeAUno" => _lo_que_queda(valor)
+    "bytes" => bytes.a_lista(valor)
+    _ => py_recorrer(valor)
+}
+
+# Un objeto con '__next__', o con un '__iter__' que da otra cosa.
+accion py_recorrer(valor: any) -> [any] {
+    si type_of(valor) == "act" { fallar("TypeError: 'function' object is not iterable") }
+    fijo tiene = \metodo => intentar(metodo).ok
+    si tiene(\=> valor.elementos) { dar py_lista(valor.elementos()) }
+    fijo recorrido = si tiene(\=> valor.empezar) { valor.empezar() } sino { valor }
+    fijo todos: [any] = []
+    intentar {
+        bucle x en recorrido { push(todos, x) }
+    } si_falla motivo {
+        fallar(si starts_with(motivo, "No se puede iterar") { "TypeError: '{type_of(valor)}' object is not iterable" } sino { motivo })
+    }
+    dar todos
 }
 
 # lista[i], donde i puede contar desde el final.
-accion py_en(lista: any, i: any) {
-    si type_of(lista) == "PyDiccionario" { dar lista.obtener(i) }
+accion py_en(lista: any, i: any) -> any {
+    si type_of(i) == "PyCorte" { dar py_cortar(lista, i.start, i.stop_, i.step) }
+    si contains(["PyDiccionario", "PyCola", "PyCoincidencia"], type_of(lista)) { dar lista.obtener(i) }
     dar si type_of(i) == "int" && i < 0 { lista[len(lista) + i] } sino { lista[i] }
 }
 
@@ -446,6 +485,7 @@ accion py_comparar(a: any, b: any) -> int {
         dar len(a) - len(b)
     }
     si type_of(a) == "bool" && type_of(b) == "bool" { dar int(a) - int(b) }
+    si type_of(a) == "bytes" && type_of(b) == "bytes" { dar py_comparar(bytes.a_lista(a), bytes.a_lista(b)) }
     dar si a < b { -1 } sino si a == b { 0 } sino { 1 }
 }
 
@@ -503,48 +543,44 @@ accion _extremo(origen: any, clave: any, signo: int, nombre: text) {
     dar mejor
 }
 
-accion py_minimo(lista: any, clave: any = nulo) => _extremo(lista, clave, -1, "min")
-accion py_maximo(lista: any, clave: any = nulo) => _extremo(lista, clave, 1, "max")
+accion py_minimo(lista: any, clave: any = nulo) -> any => _extremo(lista, clave, -1, "min")
+accion py_maximo(lista: any, clave: any = nulo) -> any => _extremo(lista, clave, 1, "max")
 
-accion py_sumar(lista: any, inicial: any = 0) => reducir(py_lista(lista), inicial, \total, x => total + x)
+accion py_sumar(lista: any, inicial: any = 0) -> any => reducir(py_lista(lista), inicial, \total, x => total + x)
 
-accion py_enumerar(lista: any, desde: int = 0) -> [[any]] {
+accion py_enumerar(lista: any, desde: int = 0) -> any {
+    si es_de_a_uno(lista) { dar py_paso(lista, \x, i => [[desde + i, x]]) }
     fijo pares = []
     bucle i, x en py_lista(lista) { push(pares, [desde + i, x]) }
     dar pares
 }
 
 # zip(a, b, c…)
+# Una lista de grupos. Si alguna de las partes da de a uno, termina con la más corta.
 accion py_juntar(listas: [any]) -> [[any]] {
+    si _varios_de_a_uno(listas) { dar py_lista(_juntar_de_a_uno(listas)) }
     fijo todas = map(listas, py_lista)
     fijo largo = si len(todas) == 0 { 0 } sino { py_minimo(map(todas, len)) }
     dar map(0..largo, \i => map(todas, \lista => lista[i]))
 }
 
+# Lo mismo, pero de a uno: para cuando ninguna termina, o no se quiere gastar de más.
+accion py_juntar_de_a_uno(listas: [any]) -> any => _juntar_de_a_uno(listas)
+
 accion py_alguno(lista: any) -> bool {
-    bucle x en py_lista(lista) { si py_cierto(x) { dar verdadero } }
-    dar falso
+    fijo ciertos = py_paso(lista, \x, _i => si py_cierto(x) { [x] } sino { [] })
+    dar len(ciertos.proximo()) > 0
 }
 
 accion py_todos(lista: any) -> bool {
-    bucle x en py_lista(lista) { si !py_cierto(x) { dar falso } }
-    dar verdadero
+    fijo falsos = py_paso(lista, \x, _i => si py_cierto(x) { [] } sino { [x] })
+    dar len(falsos.proximo()) == 0
 }
 
 accion py_aplanar(listas: any) -> [any] {
     fijo todos = []
     bucle lista en py_lista(listas) { py_extender(todos, lista) }
     dar todos
-}
-
-accion py_combinar(listas: [any]) -> [[any]] =>
-    reducir(listas, [[]], \hechas, lista => py_aplanar(map(hechas, \h => map(py_lista(lista), \x => [...h, x]))))
-
-accion py_acumular(lista: any, con: any = nulo) -> [any] {
-    fijo parciales = []
-    fijo unir = si con == nulo { \a, b => a + b } sino { con }
-    bucle i, x en py_lista(lista) { push(parciales, si i == 0 { x } sino { unir(parciales[i - 1], x) }) }
-    dar parciales
 }
 
 # copy.deepcopy
@@ -577,6 +613,18 @@ estructura PyDiccionario {
         si self._nombre == "Counter" { dar 0 }
         fijo nuevo = self._defecto()
         self.poner(clave, nuevo)
+        dar nuevo
+    }
+
+    # Contar menos o contar más: 'a - b' y 'a + b' de dos Counter.
+    accion menos(self, otro: any) -> PyDiccionario => self._contar(otro, -1)
+    accion mas(self, otro: any) -> PyDiccionario => self._contar(otro, 1)
+    accion _contar(self, otro: any, signo: int) -> PyDiccionario {
+        fijo nuevo = py_contador([])
+        bucle clave en [...self.claves(), ...filter(otro.claves(), \c => !self.tiene(c))] {
+            fijo cuantas = self.buscar(clave, 0) + signo * otro.buscar(clave, 0)
+            si cuantas > 0 { nuevo.poner(clave, cuantas) }
+        }
         dar nuevo
     }
 
@@ -706,7 +754,14 @@ accion py_contador(elementos: any = nulo) -> PyDiccionario {
 accion py_pares(valor: any) -> [any] => segun type_of(valor) {
     "map" => map(claves(valor), \c => [c, valor[c]])
     "PyDiccionario" => valor.pares()
-    _ => py_lista(valor)
+    "list" => valor
+    # Una clase que hereda de dict guarda su diccionario en '_base'.
+    _ => _pares_de_su_base(valor)
+}
+
+accion _pares_de_su_base(valor: any) -> [any] {
+    fijo base = intentar(\=> valor._base)
+    dar si base.ok && type_of(base.valor) == "PyDiccionario" { base.valor.pares() } sino { py_lista(valor) }
 }
 
 # mapa.get(clave, respaldo)
@@ -718,13 +773,20 @@ accion py_obtener(mapa: any, clave: any, respaldo: any = nulo) => si type_of(map
     respaldo
 }
 
-accion py_sacar_clave(mapa: any, clave: any, respaldo: any) => si type_of(mapa) == "PyDiccionario" {
-    mapa.sacar(clave, respaldo, falso)
-} sino si contains(mapa, clave) {
+accion py_sacar_clave(mapa: any, clave: any, respaldo: any = _SIN_RESPALDO) {
+    fijo obligado = respaldo == _SIN_RESPALDO
+    si type_of(mapa) == "PyDiccionario" { dar mapa.sacar(clave, si obligado { nulo } sino { respaldo }, obligado) }
+    si !contains(mapa, clave) {
+        si obligado { fallar("KeyError: {py_repr(clave)}") }
+        dar respaldo
+    }
+    fijo valor = mapa[clave]
     quitar(mapa, clave)
-} sino {
-    respaldo
+    dar valor
 }
+
+# Lo que recibe quien no dio un respaldo: así None también puede serlo.
+fijo _SIN_RESPALDO = "{caracter(1)}sin respaldo{caracter(1)}"
 
 accion py_poner_si_falta(mapa: any, clave: any, valor: any) {
     si !py_contiene(mapa, clave) { py_poner(mapa, clave, valor) }
@@ -855,6 +917,34 @@ accion py_error_con_datos(motivo: text, datos: map) -> text {
     dar motivo
 }
 
+# El mismo error, contado como de otra clase: la que hereda llama a la de arriba.
+accion py_error_de_clase(clase: text, motivo: text, datos: map = {}) -> text {
+    fijo suyos = _datos_de_errores[motivo] ?? {}
+    dar py_error_con_datos("{clase}: {py_mensaje(motivo)}", { ...suyos, ...datos })
+}
+
+# 'raise error from causa'
+accion py_con_causa(motivo: text, causa: any) -> text => py_error_de_clase(py_clase_de_error(motivo), motivo, { __cause__: causa })
+
+# Una clase de error guardada como un valor: la acción que crea su texto.
+accion py_crea_error(clase: text) {
+    accion mensaje_de(py_varios: [any] = [], _py_nombrados: map = {}) -> text {
+        si len(py_varios) == 0 { dar "{clase}: " }
+        si len(py_varios) > 1 { dar "{clase}: {py_repr(py_varios, "()")}" }
+        dar "{clase}: {si clase == "KeyError" { py_repr(py_varios[0]) } sino { py_texto(py_varios[0]) }}"
+    }
+    dar mensaje_de
+}
+
+# 'raise x', donde x puede ser un error o una clase de error.
+accion py_lanzable(valor: any) -> text => si type_of(valor) == "act" { valor() } sino { text(valor) }
+
+# 'a is b': las listas, los mapas y los objetos son el mismo o no, aunque contengan lo mismo.
+accion py_es_el_mismo(a: any, b: any) -> bool {
+    fijo suya = umbrix.identidad(a)
+    dar si suya == 0 { a == b } sino { suya == umbrix.identidad(b) }
+}
+
 accion py_dato_de_error(motivo: text, nombre: text) => (_datos_de_errores[motivo] ?? {})[nombre] ?? nulo
 
 fijo _PADRES = {
@@ -874,7 +964,7 @@ fijo _CONOCIDOS = [
     ["^No se puede convertir '(.*)' a float$", "ValueError", "could not convert string to float: '$1'"],
     ["^(?:Clave|El mapa no contiene la clave) '(.*?)'", "KeyError", "'$1'"],
     ["^No se encontró la clave '(.*?)'", "KeyError", "'$1'"],
-    ["^Índice -?[0-9]+ fuera de rango", "IndexError", "list index out of range"],
+    ["^Índice (-?[0-9]+ )?fuera de rango", "IndexError", "list index out of range"],
     ["pop\\(\\) en una lista vacía", "IndexError", "pop from empty list"],
     ["^fs\\.[a-z_]+\\('(.*)'.*\\) falló: .*(?:os error 2|os error 3)\\)", "FileNotFoundError", "[Errno 2] No such file or directory: '$1'"],
     ["^fs\\.", "OSError", ""],
@@ -896,10 +986,13 @@ accion py_clase_de_error(motivo: text) -> text {
 
 # Si 'except clase' atrapa este error. 'propias' dice de quién hereda cada clase del programa.
 accion py_es_error(motivo: text, clases: [text], propias: map = {}) -> bool {
-    dato clase = py_clase_de_error(motivo)
-    bucle mientras clase != "" {
+    # Una clase puede heredar de varias, separadas por un espacio.
+    fijo faltan = [py_clase_de_error(motivo)]
+    bucle mientras len(faltan) > 0 {
+        fijo clase = pop(faltan)
         si contains(clases, clase) { dar verdadero }
-        clase = propias[clase] ?? _PADRES[clase] ?? ""
+        fijo padres = propias[clase] ?? _PADRES[clase] ?? ""
+        si padres != "" { bucle padre en split(padres, " ") { push(faltan, padre) } }
     }
     dar contains(clases, "Exception") || contains(clases, "BaseException")
 }
@@ -923,10 +1016,14 @@ estructura PyArchivo {
     _lineas: [text] = [],
     _lugar: int = 0
 
-    accion read(self) -> text {
+    accion read(self, cuantas: any = nulo) -> text {
         fijo queda = join(cortar(self._lineas, self._lugar), "")
         self._lugar = len(self._lineas)
-        dar queda
+        si cuantas == nulo || cuantas < 0 || cuantas >= len(queda) { dar queda }
+        # Lo que sobra vuelve a quedar por leer.
+        self._lineas = _en_lineas(cortar(queda, cuantas))
+        self._lugar = 0
+        dar cortar(queda, 0, cuantas)
     }
 
     accion readline(self) -> text => self.siguiente() ?? ""
@@ -954,17 +1051,228 @@ estructura PyArchivo {
     accion flush(self) {}
 }
 
-accion py_abrir(ruta: text, modo: text = "r") -> PyArchivo {
-    si contains(modo, "b") || contains(modo, "+") { fallar("ValueError: el modo '{modo}' de open() no se convierte") }
+accion py_abrir(donde: any, modo: text = "r") -> any {
+    fijo ruta = text(donde)
+    si contains(modo, "b") { dar _abrir_bytes(ruta, modo) }
+    si contains(modo, "+") { fallar("ValueError: el modo '{modo}' de open() no se convierte") }
     si contains(modo, "x") && fs.exists(ruta) { fallar("FileExistsError: [Errno 17] File exists: '{ruta}'") }
     si contains(modo, "w") || contains(modo, "x") { fs.write(ruta, "") }
     si contains(modo, "a") { fs.append(ruta, "") }
     si !contains(modo, "r") { dar PyArchivo { ruta: ruta } }
-    fijo lineas = split(replace(fs.read(ruta), "\r\n", "\n"), "\n")
+    dar PyArchivo { ruta: ruta, _lineas: _en_lineas(replace(fs.read(ruta), "\r\n", "\n")) }
+}
+
+# Cada línea con su salto al final.
+accion _en_lineas(texto: text) -> [text] {
+    fijo lineas = split(texto, "\n")
     fijo ultima = pop(lineas)
     fijo con_salto = map(lineas, \l => l + "\n")
     si ultima != "" { push(con_salto, ultima) }
-    dar PyArchivo { ruta: ruta, _lineas: con_salto }
+    dar con_salto
+}
+
+accion _abrir_bytes(ruta: text, modo: text) -> PyMemoria {
+    si contains(modo, "x") && fs.exists(ruta) { fallar("FileExistsError: [Errno 17] File exists: '{ruta}'") }
+    si contains(modo, "w") || contains(modo, "x") || (contains(modo, "a") && !fs.exists(ruta)) { fs.write_bytes(ruta, []) }
+    fijo datos = bytes.leer(ruta)
+    dar PyMemoria { _datos: datos, _lugar: si contains(modo, "a") { len(datos) } sino { 0 }, _ruta: ruta }
+}
+
+# io.StringIO, io.BytesIO y los archivos abiertos como bytes.
+estructura PyMemoria {
+    _datos: any,
+    _lugar: int = 0,
+    # El archivo donde también se guarda, si es uno.
+    _ruta: text = ""
+
+    accion read(self, cuantos: any = nulo) -> any {
+        fijo hasta = si cuantos == nulo || cuantos < 0 { len(self._datos) } sino { int(math.min(self._lugar + cuantos, len(self._datos))) }
+        fijo leido = cortar(self._datos, self._lugar, hasta)
+        self._lugar = int(math.max(hasta, self._lugar))
+        dar leido
+    }
+
+    accion readline(self) -> any {
+        fijo queda = cortar(self._datos, self._lugar)
+        fijo salto = si type_of(queda) == "text" { posicion(queda, "\n") } sino { bytes.buscar(queda, bytes.de_lista([10])) }
+        dar self.read(si salto < 0 { nulo } sino { salto + 1 })
+    }
+
+    accion readlines(self) -> [any] {
+        fijo todas: [any] = []
+        bucle mientras self._lugar < len(self._datos) { push(todas, self.readline()) }
+        dar todas
+    }
+
+    accion siguiente(self) => si self._lugar >= len(self._datos) { nulo } sino { self.readline() }
+
+    accion write(self, nuevo: any) -> int {
+        fijo final = self._lugar + len(nuevo)
+        fijo falta = self._lugar - len(self._datos)
+        fijo relleno = si falta <= 0 { cortar(self._datos, 0, self._lugar) } sino si type_of(self._datos) == "text" {
+            self._datos + _veces(caracter(0) ?? "", falta)
+        } sino {
+            self._datos + bytes.de_lista(py_repetir([0], falta))
+        }
+        self._datos = relleno + nuevo + cortar(self._datos, int(math.min(final, len(self._datos))))
+        self._lugar = final
+        si self._ruta != "" { bytes.escribir(self._ruta, self._datos) }
+        dar len(nuevo)
+    }
+
+    accion writelines(self, varios: any) { bucle x en py_lista(varios) { self.write(x) } }
+    accion getvalue(self) => self._datos
+    accion tell(self) -> int => self._lugar
+    accion seek(self, donde: int, desde: int = 0) -> int {
+        self._lugar = donde + segun desde { 1 => self._lugar, 2 => len(self._datos), _ => 0 }
+        dar self._lugar
+    }
+    accion truncate(self, largo: any = nulo) -> int {
+        self._datos = cortar(self._datos, 0, largo ?? self._lugar)
+        si self._ruta != "" { bytes.escribir(self._ruta, self._datos) }
+        dar len(self._datos)
+    }
+    accion close(self) {}
+    accion flush(self) {}
+    accion __enter__(self) => self
+    accion __exit__(self, _tipo: any = nulo, _error: any = nulo, _traza: any = nulo) => falso
+}
+
+# ---------- pathlib ----------
+
+estructura PyRuta {
+    _ruta: text,
+    # Lo que en Python se lee sin paréntesis.
+    name: text = "",
+    stem: text = "",
+    suffix: text = ""
+
+    accion a_texto(self) -> text => self._ruta
+    accion igual(self, otra: any) -> bool => type_of(otra) == "PyRuta" && self._ruta == otra._ruta
+    accion comparar(self, otra: PyRuta) -> int => py_comparar(self._ruta, otra._ruta)
+    # ruta / "archivo"
+    accion entre(self, otra: any) -> PyRuta => py_ruta([self, otra])
+    accion joinpath(self, varias: [any]) -> PyRuta => py_ruta([self, ...varias])
+    accion padre(self) -> PyRuta {
+        fijo donde = posicion(reverse(self._ruta), "/")
+        si donde < 0 { dar py_ruta(["."]) }
+        fijo corte = len(self._ruta) - donde - 1
+        dar py_ruta([si corte == 0 { "/" } sino { cortar(self._ruta, 0, corte) }])
+    }
+    accion padres(self) -> [PyRuta] {
+        fijo todos: [PyRuta] = []
+        dato actual = self
+        bucle mientras actual.padre()._ruta != actual._ruta {
+            actual = actual.padre()
+            push(todos, actual)
+        }
+        dar todos
+    }
+    accion partes(self) -> [text] {
+        fijo suyas = filter(split(self._ruta, "/"), \p => p != "")
+        dar si starts_with(self._ruta, "/") { ["/", ...suyas] } sino { suyas }
+    }
+    accion exists(self) -> bool => fs.exists(self._ruta)
+    accion is_file(self) -> bool => fs.exists(self._ruta) && fs.stat(self._ruta).is_file
+    accion is_dir(self) -> bool => fs.exists(self._ruta) && fs.stat(self._ruta).is_dir
+    accion is_absolute(self) -> bool => starts_with(self._ruta, "/")
+    accion as_posix(self) -> text => self._ruta
+    accion read_text(self, _codificacion: any = nulo) -> text => replace(fs.read(self._ruta), "\r\n", "\n")
+    accion write_text(self, texto: text, _codificacion: any = nulo) -> int {
+        fs.write(self._ruta, texto)
+        dar len(texto)
+    }
+    accion read_bytes(self) => bytes.leer(self._ruta)
+    accion write_bytes(self, datos: any) -> int {
+        bytes.escribir(self._ruta, datos)
+        dar len(datos)
+    }
+    accion open(self, modo: text = "r") => py_abrir(self._ruta, modo)
+    accion mkdir(self, parents: bool = falso, exist_ok: bool = falso, _mode: any = nulo) {
+        si fs.exists(self._ruta) {
+            si exist_ok { dar }
+            fallar("FileExistsError: [Errno 17] File exists: '{self._ruta}'")
+        }
+        si !parents && !self.padre().exists() { fallar("FileNotFoundError: [Errno 2] No such file or directory: '{self._ruta}'") }
+        fs.mkdir(self._ruta)
+    }
+    accion touch(self) { si !fs.exists(self._ruta) { fs.write(self._ruta, "") } }
+    accion unlink(self, missing_ok: bool = falso) {
+        si !fs.exists(self._ruta) {
+            si missing_ok { dar }
+            fallar("FileNotFoundError: [Errno 2] No such file or directory: '{self._ruta}'")
+        }
+        fs.remove(self._ruta)
+    }
+    accion rmdir(self) { fs.remove_dir(self._ruta) }
+    accion rename(self, nueva: any) -> PyRuta {
+        fs.rename(self._ruta, text(nueva))
+        dar py_ruta([nueva])
+    }
+    accion iterdir(self) -> [PyRuta] => map(fs.list(self._ruta), \x => py_ruta([self, x.name]))
+    accion glob(self, patron: text) -> [PyRuta] {
+        si starts_with(patron, "**/") { dar self.rglob(cortar(patron, 3)) }
+        fijo primero = split(patron, "/")[0]
+        fijo iguales = filter(self.iterdir(), \r => regex.is_match(_patron_de_nombre(primero), r.name))
+        si primero == patron { dar iguales }
+        dar py_aplanar(map(filter(iguales, \r => r.is_dir()), \r => r.glob(cortar(patron, len(primero) + 1))))
+    }
+    accion rglob(self, patron: text) -> [PyRuta] {
+        fijo carpetas = filter(self.iterdir(), \r => r.is_dir())
+        dar [...self.glob(patron), ...py_aplanar(map(carpetas, \r => r.rglob(patron)))]
+    }
+    accion with_suffix(self, final: text) -> PyRuta => self.with_name(self.stem + final)
+    accion with_stem(self, nombre: text) -> PyRuta => self.with_name(nombre + self.suffix)
+    accion with_name(self, nombre: text) -> PyRuta => si contains(self._ruta, "/") { py_ruta([self.padre(), nombre]) } sino { py_ruta([nombre]) }
+    accion resolve(self) -> PyRuta => si self.is_absolute() { py_ruta([_sin_puntos(self._ruta)]) } sino { py_ruta([_sin_puntos(os.cwd() + "/" + self._ruta)]) }
+    accion absolute(self) -> PyRuta => py_ruta([os.cwd(), self])
+    accion relative_to(self, base: any) -> PyRuta {
+        fijo desde = text(py_ruta([base]))
+        si desde == "." && !self.is_absolute() { dar self }
+        si self._ruta == desde { dar py_ruta(["."]) }
+        fijo inicio = si ends_with(desde, "/") { desde } sino { desde + "/" }
+        si !starts_with(self._ruta, inicio) { fallar("ValueError: '{self._ruta}' is not in the subpath of '{desde}'") }
+        dar py_ruta([cortar(self._ruta, len(inicio))])
+    }
+}
+
+# Un patrón de nombres de archivo (*.txt) como expresión regular.
+accion _patron_de_nombre(patron: text) -> text =>
+    "^" + join(map(split(patron, ""), \l => segun l { "*" => "[^/]*", "?" => "[^/]", "" => "", _ => py_escapar_patron(l) }), "") + "$"
+
+accion _sin_puntos(ruta: text) -> text {
+    fijo partes: [text] = []
+    bucle parte en split(ruta, "/") {
+        si parte == "" || parte == "." { seguir }
+        si parte == ".." { si len(partes) > 0 { pop(partes) } } sino { push(partes, parte) }
+    }
+    dar "/" + join(partes, "/")
+}
+
+# Path("a", "b") y Path("a") / "b"
+accion py_ruta(varias: [any]) -> PyRuta {
+    dato ruta = ""
+    bucle una en varias {
+        fijo parte = replace(text(una), "\\", "/")
+        ruta = si starts_with(parte, "/") || ruta == "" { parte } sino si parte == "" { ruta } sino { ruta + "/" + parte }
+    }
+    fijo es_entera = starts_with(ruta, "/")
+    fijo limpias = filter(split(ruta, "/"), \p => p != "" && p != ".")
+    fijo limpia = (si es_entera { "/" } sino { "" }) + join(limpias, "/")
+    fijo nombre = limpias[len(limpias) - 1] ?? ""
+    fijo punto = len(nombre) - 1 - posicion(reverse(nombre), ".")
+    fijo con_punto = contains(nombre, ".") && punto > 0 && punto < len(nombre) - 1
+    dar PyRuta {
+        _ruta: si limpia == "" { "." } sino { limpia }, name: nombre,
+        stem: si con_punto { cortar(nombre, 0, punto) } sino { nombre }, suffix: si con_punto { cortar(nombre, punto) } sino { "" }
+    }
+}
+
+# x / y, donde x puede ser una ruta o un número.
+accion py_entre(x: any, y: any) -> any => si contains(["PyRuta", "Fraccion", "Complejo"], type_of(x)) || !contains(["int", "float", "bool"], type_of(x)) {
+    x / y
+} sino {
+    float(x) / y
 }
 
 # ---------- json, re, random y datetime ----------
@@ -1010,26 +1318,88 @@ accion _texto_json(texto: text, solo_ascii: bool) -> text {
 # Lo que dan re.match() y re.search().
 estructura PyCoincidencia {
     _grupos: [any],
-    _inicio: int
+    _inicio: int,
+    _patron: text = ""
 
-    accion group(self, i: int = 0) => self._grupos[i]
-    accion groups(self) -> [any] => cortar(self._grupos, 1)
+    accion group(self, i: any = 0, otro: any = nulo) {
+        si otro != nulo { dar [self.group(i), self.group(otro)] }
+        fijo lugar = si type_of(i) == "text" { py_nombres_de_grupos(self._patron)[i] ?? -1 } sino { i }
+        si lugar < 0 || lugar >= len(self._grupos) { fallar("IndexError: no such group") }
+        dar self._grupos[lugar]
+    }
+    accion obtener(self, i: any) => self.group(i)
+    accion groups(self, falta: any = nulo) -> [any] => map(cortar(self._grupos, 1), \g => g ?? falta)
+    accion groupdict(self) -> map {
+        fijo todos = {}
+        bucle nombre, i en py_nombres_de_grupos(self._patron) { todos[nombre] = self._grupos[i] }
+        dar todos
+    }
     accion start(self) -> int => self._inicio
     accion end(self) -> int => self._inicio + len(self._grupos[0])
     accion span(self) -> [int] => [self.start(), self.end()]
 }
 
-accion py_re_buscar(patron: text, texto: text, desde: int = 0) -> PyCoincidencia? {
-    fijo encontrado = regex.search(patron, texto, desde)
-    si encontrado == nulo { dar nulo }
-    dar PyCoincidencia { _grupos: [encontrado.texto, ...encontrado.grupos], _inicio: encontrado.inicio }
+# El número de cada grupo con nombre: '(?P<anio>\d+)-(\d+)' da \{ anio: 1 \}.
+accion py_nombres_de_grupos(patron: text) -> map {
+    fijo nombres = {}
+    fijo letras = split(patron, "")
+    dato numero = 0
+    dato en_clase = falso
+    dato i = 0
+    bucle mientras i < len(letras) {
+        fijo letra = letras[i]
+        si letra == "\\" {
+            i += 2
+            seguir
+        }
+        si letra == "[" && !en_clase {
+            en_clase = verdadero
+            # ']' al principio es una letra más.
+            si contains(["]", "^"], letras[i + 1] ?? "") { i += 1 }
+        } sino si letra == "]" {
+            en_clase = falso
+        } sino si letra == "(" && !en_clase {
+            fijo sigue = join(cortar(letras, i + 1, i + 60), "")
+            fijo con_nombre = regex.search("^\\?P?<([A-Za-z_]\\w*)>", sigue)
+            si !starts_with(sigue, "?") || con_nombre != nulo { numero += 1 }
+            si con_nombre != nulo { nombres[con_nombre.grupos[0]] = numero }
+        }
+        i += 1
+    }
+    dar nombres
 }
 
-accion py_re_empieza(patron: text, texto: text) -> PyCoincidencia? => py_re_buscar("^(?:{patron})", texto)
-accion py_re_completo(patron: text, texto: text) -> PyCoincidencia? => py_re_buscar("^(?:{patron})$", texto)
+# Da 'any' y no un 'PyCoincidencia?': Python deja llamar '.group()' sin mirar antes si encontró.
+accion py_re_buscar(patron: text, texto: text, desde: int = 0) -> any {
+    fijo encontrado = regex.search(patron, texto, desde)
+    si encontrado == nulo { dar nulo }
+    dar PyCoincidencia { _grupos: [encontrado.texto, ...encontrado.grupos], _inicio: encontrado.inicio, _patron: patron }
+}
+
+accion py_re_empieza(patron: text, texto: text, desde: int = 0) -> any => _en_el_lugar(_pegado(patron, ""), texto, desde)
+accion py_re_completo(patron: text, texto: text, desde: int = 0) -> any => _en_el_lugar(_pegado(patron, "\\z"), texto, desde)
+
+accion _en_el_lugar(patron: text, texto: text, desde: int) -> any {
+    fijo hallada = py_re_buscar(patron, si desde == 0 { texto } sino { cortar(texto, desde) })
+    si hallada != nulo { hallada._inicio += desde }
+    dar hallada
+}
+
+# patron.match como un valor: se llama con el texto y, si se quiere, desde dónde.
+accion py_metodo_de_patron(patron: text, nombre: text) {
+    accion con_lugar(texto: text, desde: int = 0) => segun nombre {
+        "match" => py_re_empieza(patron, texto, desde)
+        "search" => py_re_buscar(patron, texto, desde)
+        "fullmatch" => py_re_completo(patron, texto, desde)
+        "findall" => py_re_textos(patron, cortar(texto, desde))
+        "finditer" => py_re_todas(patron, cortar(texto, desde))
+        _ => py_re_partir(patron, texto, desde)
+    }
+    dar si nombre == "sub" { \por, texto => py_re_cambiar(patron, por, texto) } sino { con_lugar }
+}
 
 accion py_re_todas(patron: text, texto: text) -> [PyCoincidencia] => map(
-    regex.matches(patron, texto), \m => PyCoincidencia { _grupos: [m.texto, ...m.grupos], _inicio: m.inicio }
+    regex.matches(patron, texto), \m => PyCoincidencia { _grupos: [m.texto, ...m.grupos], _inicio: m.inicio, _patron: patron }
 )
 
 # re.findall: el texto, el grupo si hay uno, o la lista de grupos.
@@ -1040,10 +1410,11 @@ accion py_re_textos(patron: text, texto: text) -> [any] => map(regex.matches(pat
 })
 
 # re.sub. El reemplazo puede llevar \1 o ser una acción que recibe la coincidencia.
-accion py_re_cambiar(patron: text, por: any, texto: text) -> text {
+accion py_re_cambiar(patron: text, por: any, texto: text, veces: int = 0) -> text {
     fijo partes: [text] = []
     dato lugar = 0
-    bucle m en py_re_todas(patron, texto) {
+    fijo todas = py_re_todas(patron, texto)
+    bucle m en si veces > 0 { cortar(todas, 0, veces) } sino { todas } {
         push(partes, cortar(texto, lugar, m.start()))
         push(partes, si type_of(por) == "act" { por(m) } sino { _con_grupos(por, m) })
         lugar = m.end()
@@ -1052,11 +1423,21 @@ accion py_re_cambiar(patron: text, por: any, texto: text) -> text {
 }
 
 accion _con_grupos(plantilla: text, m: PyCoincidencia) -> text {
-    dato escrito = plantilla
-    bucle i en 1..len(m._grupos) {
-        escrito = replace(escrito, "\\{i}", m._grupos[i] ?? "") |> replace("\\g<{i}>", m._grupos[i] ?? "")
+    si !contains(plantilla, "\\") { dar plantilla }
+    fijo partes: [text] = []
+    dato lugar = 0
+    bucle pieza en regex.matches("\\\\(?:(\\d\\d?)|g<(\\w+)>|(.))", plantilla) {
+        push(partes, cortar(plantilla, lugar, pieza.inicio))
+        fijo [numero, nombre, letra] = pieza.grupos
+        fijo cual = numero ?? nombre
+        push(partes, si cual != nulo {
+            m.group(si regex.is_match("^\\d+$", cual) { int(cual) } sino { cual }) ?? ""
+        } sino {
+            segun letra { "n" => "\n", "t" => "\t", "r" => "\r", "\\" => "\\", _ => pieza.texto }
+        })
+        lugar = pieza.inicio + len(pieza.texto)
     }
-    dar escrito
+    dar join(partes, "") + cortar(plantilla, lugar)
 }
 
 accion py_mezclar(lista: [any]) {
@@ -1083,6 +1464,8 @@ estructura PyFecha {
     _partes: map
 
     accion parte(self, nombre: text) -> int => self._partes[nombre]
+    # fecha.replace(day=1)
+    accion cambiada(self, partes: map) -> PyFecha => _fecha(time.make({ ...self._partes, ...partes }, verdadero), self._con_hora)
     accion weekday(self) -> int => (self._partes.dia_semana + 6) % 7
     accion isoweekday(self) -> int => self.weekday() + 1
     accion isoformat(self, separador: text = "T") -> text => time.format(self._ms, "YYYY-MM-DD", verdadero)
@@ -1219,9 +1602,1329 @@ accion py_permutaciones(lista: any) -> [[any]] {
 }
 
 # statistics.mean: entero si la media lo es y todos los datos lo son.
-accion py_media(lista: any) {
+accion py_media(lista: any) -> any {
     fijo todos = py_lista(lista)
     si len(todos) == 0 { fallar("StatisticsError: mean requires at least one data point") }
     fijo total = py_sumar(todos)
     dar si type_of(total) == "int" && total % len(todos) == 0 { total / len(todos) } sino { float(total) / float(len(todos)) }
+}
+
+# itertools.permutations(lista, n)
+accion py_permutar(lista: any, n: any) -> [[any]] {
+    si n == nulo { dar py_permutaciones(lista) }
+    fijo todos = py_lista(lista)
+    si n == 0 { dar [[]] }
+    dar py_aplanar(map(0..len(todos), \i {
+        fijo otros = [...cortar(todos, 0, i), ...cortar(todos, i + 1)]
+        dar map(py_permutar(otros, n - 1), \resto => [todos[i], ...resto])
+    }))
+}
+
+accion py_combinar_con_repetidos(lista: any, n: int) -> [[any]] {
+    fijo todos = py_lista(lista)
+    si n == 0 { dar [[]] }
+    dar py_aplanar(map(0..len(todos), \i => map(py_combinar_con_repetidos(cortar(todos, i), n - 1), \resto => [todos[i], ...resto])))
+}
+
+# ---------- De a uno: iter, next y yield ----------
+
+# Lo que da iter(lista): recuerda por dónde va.
+estructura PyIterador {
+    lista: [any],
+    lugar: int = 0
+
+    # [valor], o [] si ya no queda nada: así un None también es un valor.
+    accion proximo(self, _enviado: any = nulo) -> [any] {
+        si self.lugar >= len(self.lista) { dar [] }
+        self.lugar += 1
+        dar [self.lista[self.lugar - 1]]
+    }
+
+    accion siguiente(self) => self.proximo()[0] ?? nulo
+    accion cerrar(self) { self.lugar = len(self.lista) }
+}
+
+# itertools.count(desde, paso) e itertools.repeat(valor), que nunca terminan.
+estructura PyCuenta {
+    actual: any,
+    paso: any = 1
+
+    accion proximo(self, _enviado: any = nulo) -> [any] {
+        fijo dado = self.actual
+        si self.paso != nulo { self.actual = dado + self.paso }
+        dar [dado]
+    }
+
+    accion siguiente(self) => self.proximo()[0]
+    accion cerrar(self) {}
+}
+
+# Una acción con 'yield': se detiene en cada uno hasta que le piden el siguiente valor.
+accion py_generador(cuerpo: any) -> Generador => generador(cuerpo)
+
+# Un iterador hecho con una acción, que da [valor] cada vez que se la llama, y [] al terminar.
+estructura PyDeAUno {
+    _dar: any,
+    _termino: bool = falso
+
+    accion proximo(self, _enviado: any = nulo) -> [any] {
+        si self._termino { dar [] }
+        fijo dado = self._dar()
+        si len(dado) == 0 { self._termino = verdadero }
+        dar dado
+    }
+
+    accion siguiente(self) => self.proximo()[0] ?? nulo
+    accion cerrar(self) { self._termino = verdadero }
+}
+
+accion py_de_a_uno(siguiente: any) -> PyDeAUno => PyDeAUno { _dar: siguiente }
+
+# Lo que otro da de a uno, cambiado al pasar: 'hacer' recibe cada valor y su lugar, y da [valor],
+# o [] para saltarlo.
+accion py_paso(origen: any, hacer: any) -> PyDeAUno {
+    fijo fuente = py_iterador(origen)
+    dato lugar = -1
+    dar py_de_a_uno(\ {
+        bucle mientras verdadero {
+            fijo dado = fuente.proximo()
+            si len(dado) == 0 { dar [] }
+            lugar += 1
+            fijo hecho = hacer(dado[0], lugar)
+            si len(hecho) > 0 { dar hecho }
+        }
+        dar []
+    })
+}
+
+accion es_de_a_uno(valor: any) -> bool => contains(["PyIterador", "Generador", "PyCuenta", "PyDeAUno"], type_of(valor))
+
+# Lo que da iter(valor).
+accion py_iterador(valor: any) => si es_de_a_uno(valor) { valor } sino { PyIterador { lista: py_lista(valor) } }
+
+accion _lo_que_queda(iterador: any) -> [any] {
+    si type_of(iterador) == "PyCuenta" { fallar("OverflowError: itertools.count() y repeat() no terminan nunca: no caben en una lista") }
+    fijo quedan: [any] = []
+    bucle mientras verdadero {
+        fijo dado = iterador.proximo()
+        si len(dado) == 0 { parar }
+        push(quedan, dado[0])
+    }
+    dar quedan
+}
+
+# next(iterador), o next(iterador, respaldo) con el respaldo en una lista.
+accion py_siguiente(iterador: any, respaldo: [any]? = nulo) {
+    fijo dado = si es_de_a_uno(iterador) { iterador.proximo() } sino { [iterador.siguiente()] }
+    si len(dado) > 0 && (dado[0] != nulo || es_de_a_uno(iterador)) { dar dado[0] }
+    si respaldo == nulo { fallar("StopIteration: ") }
+    dar respaldo[0]
+}
+
+accion py_enviar(iterador: any, valor: any) {
+    fijo dado = iterador.proximo(valor)
+    si len(dado) == 0 { fallar("StopIteration: ") }
+    dar dado[0]
+}
+
+# 'x += y': una lista crece ella misma, y lo demás se suma.
+accion py_agregar(x: any, y: any) -> any {
+    si type_of(x) != "list" { dar x + y }
+    bucle uno en py_lista(y) { push(x, uno) }
+    dar x
+}
+
+accion py_juntar_todo(listas: [any], relleno: any = nulo) -> [[any]] {
+    fijo todas = map(listas, py_lista)
+    fijo largo = reducir(todas, 0, \m, l => math.max(m, len(l)))
+    dar map(0..largo, \i => map(todas, \l => si i < len(l) { l[i] } sino { relleno }))
+}
+
+# ---------- itertools ----------
+# Si reciben algo que da sus valores de a uno, dan los suyos de a uno: así sirven con lo que no
+# termina nunca, y no gastan más de lo que se les pide.
+
+accion _varios_de_a_uno(varios: [any]) -> bool => len(filter(varios, es_de_a_uno)) > 0
+
+# itertools.islice(origen, desde, hasta, paso)
+accion py_porcion(origen: any, desde: any, hasta: any, paso: any = nulo) -> any {
+    fijo inicio = desde ?? 0
+    fijo salto = paso ?? 1
+    si !es_de_a_uno(origen) { dar py_cortar(py_lista(origen), inicio, hasta, salto) }
+    dato i = 0
+    dar py_de_a_uno(\ {
+        bucle mientras hasta == nulo || i < hasta {
+            fijo dado = origen.proximo()
+            si len(dado) == 0 { dar [] }
+            i += 1
+            si i > inicio && (i - 1 - inicio) % salto == 0 { dar dado }
+        }
+        dar []
+    })
+}
+
+accion py_mientras_cumpla(cumple: any, origen: any) -> any {
+    fijo fuente = py_iterador(origen)
+    fijo uno_a_uno = py_de_a_uno(\ {
+        fijo dado = fuente.proximo()
+        dar si len(dado) == 0 || !py_cierto(cumple(dado[0])) { [] } sino { dado }
+    })
+    dar si es_de_a_uno(origen) { uno_a_uno } sino { py_lista(uno_a_uno) }
+}
+
+accion py_desde_que_no_cumpla(cumple: any, origen: any) -> any {
+    dato empezo = falso
+    fijo uno_a_uno = py_paso(origen, \x, _i {
+        si !empezo && py_cierto(cumple(x)) { dar [] }
+        empezo = verdadero
+        dar [x]
+    })
+    dar si es_de_a_uno(origen) { uno_a_uno } sino { py_lista(uno_a_uno) }
+}
+
+# itertools.accumulate. 'inicial' va en una lista, porque también puede ser None.
+accion py_acumular(origen: any, con: any = nulo, inicial: [any] = []) -> any {
+    fijo unir = si con == nulo { \a, b => a + b } sino { con }
+    dato total = inicial
+    fijo sumados = py_paso(origen, \x, _i {
+        total = [si len(total) == 0 { x } sino { unir(total[0], x) }]
+        dar total
+    })
+    fijo uno_a_uno = si len(inicial) == 0 { sumados } sino { py_cadena([inicial, sumados]) }
+    dar si es_de_a_uno(origen) { uno_a_uno } sino { py_lista(uno_a_uno) }
+}
+
+# itertools.groupby(lista, clave): [clave, [elementos seguidos con esa clave]]
+accion py_agrupar(origen: any, clave: any = nulo) -> any {
+    fijo fuente = py_iterador(origen)
+    fijo suya = \x => si clave == nulo { x } sino { clave(x) }
+    dato el_que_sigue = fuente.proximo()
+    fijo uno_a_uno = py_de_a_uno(\ {
+        si len(el_que_sigue) == 0 { dar [] }
+        fijo actual = suya(el_que_sigue[0])
+        fijo grupo: [any] = []
+        bucle mientras len(el_que_sigue) > 0 && suya(el_que_sigue[0]) == actual {
+            push(grupo, el_que_sigue[0])
+            el_que_sigue = fuente.proximo()
+        }
+        dar [[actual, grupo]]
+    })
+    dar si es_de_a_uno(origen) { uno_a_uno } sino { py_lista(uno_a_uno) }
+}
+
+accion py_de_a_dos(origen: any) -> any {
+    fijo fuente = py_iterador(origen)
+    dato antes = fuente.proximo()
+    fijo uno_a_uno = py_de_a_uno(\ {
+        fijo dado = si len(antes) == 0 { [] } sino { fuente.proximo() }
+        si len(dado) == 0 { dar [] }
+        fijo par = [antes[0], dado[0]]
+        antes = dado
+        dar [par]
+    })
+    dar si es_de_a_uno(origen) { uno_a_uno } sino { py_lista(uno_a_uno) }
+}
+
+accion py_por_lotes(origen: any, cuantos: int) -> any {
+    si cuantos < 1 { fallar("ValueError: n must be at least one") }
+    fijo fuente = py_iterador(origen)
+    fijo uno_a_uno = py_de_a_uno(\ {
+        fijo lote = py_lista(py_porcion(fuente, 0, cuantos))
+        dar si len(lote) == 0 { [] } sino { [lote] }
+    })
+    dar si es_de_a_uno(origen) { uno_a_uno } sino { py_lista(uno_a_uno) }
+}
+
+# itertools.chain cuando alguna de sus partes da de a uno.
+accion py_cadena(partes: any) -> any {
+    fijo faltan = py_iterador(partes)
+    dato actual: any = nulo
+    dar py_de_a_uno(\ {
+        bucle mientras verdadero {
+            si actual == nulo {
+                fijo otra = faltan.proximo()
+                si len(otra) == 0 { dar [] }
+                actual = py_iterador(otra[0])
+            }
+            fijo dado = actual.proximo()
+            si len(dado) > 0 { dar dado }
+            actual = nulo
+        }
+        dar []
+    })
+}
+
+# itertools.cycle
+accion py_ciclo(origen: any) -> any {
+    fijo fuente = py_iterador(origen)
+    fijo vistos: [any] = []
+    dato i = 0
+    dar py_de_a_uno(\ {
+        fijo dado = fuente.proximo()
+        si len(dado) > 0 {
+            push(vistos, dado[0])
+            dar dado
+        }
+        si len(vistos) == 0 { dar [] }
+        i += 1
+        dar [vistos[(i - 1) % len(vistos)]]
+    })
+}
+
+# itertools.tee: varios que dan lo mismo, cada uno a su ritmo.
+accion py_duplicar(origen: any, cuantos: int = 2) -> [any] {
+    fijo fuente = py_iterador(origen)
+    fijo vistos: [any] = []
+    dar map(0..cuantos, \_i {
+        dato lugar = 0
+        dar py_de_a_uno(\ {
+            si lugar == len(vistos) {
+                fijo dado = fuente.proximo()
+                si len(dado) == 0 { dar [] }
+                push(vistos, dado[0])
+            }
+            lugar += 1
+            dar [vistos[lugar - 1]]
+        })
+    })
+}
+
+# itertools.compress
+accion py_elegidos(origen: any, marcas: any) -> any {
+    fijo cuales = py_iterador(marcas)
+    fijo fuente = py_iterador(origen)
+    fijo uno_a_uno = py_de_a_uno(\ {
+        bucle mientras verdadero {
+            fijo dado = fuente.proximo()
+            si len(dado) == 0 { dar [] }
+            fijo marca = cuales.proximo()
+            si len(marca) == 0 { dar [] }
+            si py_cierto(marca[0]) { dar dado }
+        }
+        dar []
+    })
+    dar si _varios_de_a_uno([origen, marcas]) { uno_a_uno } sino { py_lista(uno_a_uno) }
+}
+
+# zip con algo que da de a uno.
+accion _juntar_de_a_uno(listas: [any]) -> any {
+    fijo fuentes = map(listas, py_iterador)
+    dar py_de_a_uno(\ {
+        fijo fila: [any] = []
+        bucle fuente en fuentes {
+            fijo dado = fuente.proximo()
+            si len(dado) == 0 { dar [] }
+            push(fila, dado[0])
+        }
+        dar [fila]
+    })
+}
+
+# iter(accion, final): la llama hasta que dé 'final'.
+accion py_hasta(accion_dada: any, final: any) -> any => py_de_a_uno(\ {
+    fijo dado = accion_dada()
+    dar si dado == final { [] } sino { [dado] }
+})
+
+# itertools.product
+accion py_combinar(listas: [any], veces: int = 1) -> [[any]] {
+    fijo todas = map(listas, py_lista)
+    fijo repetidas = py_aplanar(map(0..veces, \_i => todas))
+    dar reducir(repetidas, [[]], \hechas, lista => py_aplanar(map(hechas, \h => map(lista, \x => [...h, x]))))
+}
+
+# ---------- heapq y bisect ----------
+
+# Un montón: el menor siempre está primero.
+accion py_monton_meter(monton: [any], x: any) {
+    push(monton, x)
+    dato i = len(monton) - 1
+    bucle mientras i > 0 {
+        fijo padre = (i - 1) / 2
+        si py_comparar(monton[i], monton[padre]) >= 0 { parar }
+        _intercambiar(monton, i, padre)
+        i = padre
+    }
+}
+
+accion _intercambiar(lista: [any], i: int, j: int) {
+    fijo x = lista[i]
+    lista[i] = lista[j]
+    lista[j] = x
+}
+
+accion _hundir(monton: [any], desde: int) {
+    dato i = desde
+    bucle mientras verdadero {
+        dato menor = i
+        bucle hijo en [2 * i + 1, 2 * i + 2] {
+            si hijo < len(monton) && py_comparar(monton[hijo], monton[menor]) < 0 { menor = hijo }
+        }
+        si menor == i { parar }
+        _intercambiar(monton, i, menor)
+        i = menor
+    }
+}
+
+accion py_monton_sacar(monton: [any]) {
+    si len(monton) == 0 { fallar("IndexError: index out of range") }
+    fijo ultimo = pop(monton)
+    si len(monton) == 0 { dar ultimo }
+    fijo menor = monton[0]
+    monton[0] = ultimo
+    _hundir(monton, 0)
+    dar menor
+}
+
+accion py_monton_hacer(lista: [any]) {
+    bucle i en (len(lista) / 2)..=0 paso -1 { _hundir(lista, i) }
+}
+
+# heapq.heapreplace: saca el menor y mete otro en su lugar.
+accion py_monton_cambiar(monton: [any], x: any) {
+    fijo menor = monton[0]
+    monton[0] = x
+    _hundir(monton, 0)
+    dar menor
+}
+
+accion py_monton_meter_y_sacar(monton: [any], x: any) =>
+    si len(monton) > 0 && py_comparar(monton[0], x) < 0 { py_monton_cambiar(monton, x) } sino { x }
+
+# bisect.bisect_left y bisect_right: dónde iría 'x' en una lista ordenada.
+accion py_biseccion(lista: [any], x: any, despues: bool = verdadero, desde: int = 0, hasta: int? = nulo, clave: any = nulo) -> int {
+    dato izquierda = desde
+    dato derecha = hasta ?? len(lista)
+    bucle mientras izquierda < derecha {
+        fijo medio = (izquierda + derecha) / 2
+        fijo c = py_comparar(si clave == nulo { lista[medio] } sino { clave(lista[medio]) }, x)
+        si c < 0 || (despues && c == 0) { izquierda = medio + 1 } sino { derecha = medio }
+    }
+    dar izquierda
+}
+
+accion py_insertar_en_orden(lista: [any], x: any, despues: bool = verdadero) =>
+    py_insertar(lista, py_biseccion(lista, x, despues), x)
+
+# ---------- Bytes ----------
+
+accion py_repr_bytes(datos: any, nombre: text = "") -> text {
+    dato escrito = ""
+    bucle b en datos {
+        escrito += segun b {
+            9 => "\\t"
+            10 => "\\n"
+            13 => "\\r"
+            92 => "\\\\"
+            _ si b < 32 || b > 126 => "\\x{bytes.hex(bytes.de_lista([b]))}"
+            _ => caracter(b)
+        }
+    }
+    fijo comilla = si contains(escrito, "'") && !contains(escrito, "\"") { "\"" } sino { "'" }
+    fijo listo = "b" + comilla + (si comilla == "'" { replace(escrito, "'", "\\'") } sino { escrito }) + comilla
+    dar si nombre == "" { listo } sino { "{nombre}({listo})" }
+}
+
+# bytes(valor): de una cantidad, de una lista de números o de otros bytes.
+accion py_bytes(valor: any = 0) -> bytes => segun type_of(valor) {
+    "int" => bytes.nuevo(valor)
+    "bytes" => bytes.unir([valor])
+    _ => bytes.de_lista(py_lista(valor))
+}
+
+accion py_partir_bytes(datos: bytes, separador: bytes) -> [bytes] {
+    fijo partes: [bytes] = []
+    dato desde = 0
+    bucle mientras verdadero {
+        fijo donde = bytes.buscar(datos, separador, desde)
+        si donde < 0 { parar }
+        push(partes, cortar(datos, desde, donde))
+        desde = donde + len(separador)
+    }
+    dar [...partes, cortar(datos, desde)]
+}
+
+accion py_unir_bytes(separador: bytes, partes: [any]) -> bytes {
+    fijo todas: [any] = []
+    bucle i, parte en partes {
+        si i > 0 { push(todas, separador) }
+        push(todas, parte)
+    }
+    dar bytes.unir(todas)
+}
+
+# Los métodos de los textos sirven igual para unos bytes si cada uno pasa por la letra con su
+# número.
+accion py_como_latin(datos: bytes) -> text => bytes.a_texto(datos, "latin-1")
+accion py_de_latin(texto: text) -> bytes => bytes.de_texto(texto, "latin-1")
+
+# n.to_bytes(cuantos, orden) e int.from_bytes(datos, orden), de cualquier tamaño que quepa.
+accion py_a_bytes(n: int, cuantos: int, orden: text = "big") -> bytes {
+    fijo lista: [int] = []
+    dato queda = n
+    bucle cuantos {
+        push(lista, bits.y(queda, 255))
+        queda = bits.derecha(queda, 8)
+    }
+    si queda != 0 && queda != -1 { fallar("OverflowError: int too big to convert") }
+    dar bytes.de_lista(si orden == "big" { reverse(lista) } sino { lista })
+}
+
+accion py_de_bytes(datos: any, orden: text = "big", con_signo: bool = falso) -> int {
+    fijo lista = bytes.a_lista(datos)
+    fijo en_orden = si orden == "big" { lista } sino { reverse(lista) }
+    fijo total = reducir(en_orden, 0, \total, b => total * 256 + b)
+    fijo es_negativo = con_signo && len(en_orden) > 0 && en_orden[0] > 127
+    dar si es_negativo { total - bits.izquierda(1, 8 * len(en_orden)) } sino { total }
+}
+
+fijo _TAMANOS = { b: 1, B: 1, "?": 1, c: 1, x: 1, h: 2, H: 2, i: 4, I: 4, l: 4, L: 4, q: 8, Q: 8, f: 4, d: 8 }
+
+# Lo que pide un formato de 'struct': [letra, cuántos], y si va con el byte mayor primero.
+accion _formato_de_struct(formato: text) {
+    fijo primera = cortar(formato, 0, 1)
+    fijo al_reves = primera == ">" || primera == "!"
+    fijo alineado = !contains("<>!=", primera)
+    fijo piezas = map(regex.matches("([0-9]*)([a-zA-Z?])", formato), \m => [m.grupos[1], int(m.grupos[0]) ?? 1])
+    dar { al_reves, alineado, piezas }
+}
+
+accion _relleno(lugar: int, letra: text, alineado: bool) -> int {
+    fijo tamano = _TAMANOS[letra] ?? 1
+    dar si alineado { (tamano - lugar % tamano) % tamano } sino { 0 }
+}
+
+accion py_struct_tamano(formato: text) -> int {
+    fijo { alineado, piezas } = _formato_de_struct(formato)
+    dato total = 0
+    bucle pieza en piezas {
+        fijo [letra, cuantos] = pieza
+        total += _relleno(total, letra, alineado) + (_TAMANOS[letra] ?? 1) * cuantos
+    }
+    dar total
+}
+
+accion py_struct_armar(formato: text, valores: [any]) -> bytes {
+    fijo { al_reves, alineado, piezas } = _formato_de_struct(formato)
+    fijo datos = bytes.nuevo()
+    dato i = 0
+    bucle pieza en piezas {
+        fijo [letra, cuantos] = pieza
+        bucle _relleno(len(datos), letra, alineado) { push(datos, 0) }
+        si letra == "s" {
+            fijo texto = bytes.a_lista(valores[i])
+            bucle j en 0..cuantos { push(datos, texto[j] ?? 0) }
+            i += 1
+            seguir
+        }
+        bucle cuantos {
+            segun letra {
+                "x" => push(datos, 0)
+                "f" | "d" => bytes.agregar_decimal(datos, valores[i], _TAMANOS[letra], al_reves)
+                "?" => push(datos, si valores[i] { 1 } sino { 0 })
+                "c" => bytes.agregar(datos, valores[i])
+                _ => bytes.agregar_entero(datos, valores[i], _TAMANOS[letra], al_reves)
+            }
+            si letra != "x" { i += 1 }
+        }
+    }
+    dar datos
+}
+
+accion py_struct_leer(formato: text, datos: any, desde: int = 0) -> [any] {
+    fijo { al_reves, alineado, piezas } = _formato_de_struct(formato)
+    fijo leidos: [any] = []
+    dato lugar = desde
+    bucle pieza en piezas {
+        fijo [letra, cuantos] = pieza
+        lugar += _relleno(lugar - desde, letra, alineado)
+        si letra == "s" {
+            push(leidos, cortar(datos, lugar, lugar + cuantos))
+            lugar += cuantos
+            seguir
+        }
+        fijo tamano = _TAMANOS[letra] ?? fallar("struct.error: bad char in struct format")
+        bucle cuantos {
+            si letra != "x" {
+                push(leidos, segun letra {
+                    "f" | "d" => bytes.decimal(datos, lugar, tamano, al_reves)
+                    "?" => bytes.entero(datos, lugar, 1) != 0
+                    "c" => cortar(datos, lugar, lugar + 1)
+                    _ => bytes.entero(datos, lugar, tamano, al_reves, lower(letra) == letra)
+                })
+            }
+            lugar += tamano
+        }
+    }
+    dar leidos
+}
+
+# ---------- Objetos ----------
+
+# Los campos de un objeto, como los da vars(objeto).
+accion py_campos(objeto: any) -> map => { ...objeto }
+
+# objeto.__dict__.update(datos)
+accion py_dar_campos(objeto: any, datos: any) {
+    bucle par en py_pares(datos) { objeto[par[0]] = par[1] }
+}
+
+# Una clase con '__call__', o una acción, que recibe lo que '*args' y '**kwargs' tengan adentro.
+accion py_llamar(accion_dada: any, varios: [any], con_nombre: map = {}) {
+    si type_of(accion_dada) != "act" { dar accion_dada.llamar(...varios) }
+    fijo firma = intentar(\=> umbrix.firma(accion_dada).parametros)
+    si !firma.ok { dar accion_dada(...varios) }
+    fijo pide = firma.valor
+    fijo resto = posicion(map(pide, \p => p.nombre), "py_varios")
+    fijo del_mapa = posicion(map(pide, \p => p.nombre), "py_nombrados")
+    si resto < 0 && del_mapa < 0 && len(con_nombre) == 0 { dar accion_dada(...varios) }
+    fijo quedan = { ...con_nombre }
+    fijo dados: [any] = []
+    bucle i, p en pide {
+        si i == resto {
+            push(dados, cortar(varios, i))
+        } sino si i == del_mapa {
+            push(dados, quedan)
+        } sino si i < len(varios) && (resto < 0 || i < resto) {
+            push(dados, varios[i])
+        } sino si contains(quedan, p.nombre) {
+            push(dados, quitar(quedan, p.nombre))
+        } sino {
+            si !p.opcional { fallar("TypeError: missing 1 required positional argument: '{p.nombre}'") }
+            # Toma su valor por defecto, y los que siguen se dan por su nombre.
+            dar umbrix.llamar(accion_dada, dados, _por_nombre(cortar(pide, i + 1), quedan, resto, si resto < 0 { [] } sino { cortar(varios, resto) }))
+        }
+    }
+    dar accion_dada(...dados)
+}
+
+accion _por_nombre(pide: [any], quedan: map, resto: int, sobran: [any]) -> map {
+    fijo dados: map = {}
+    bucle p en pide {
+        si p.nombre == "py_varios" {
+            dados.py_varios = sobran
+        } sino si p.nombre == "py_nombrados" {
+            seguir
+        } sino si contains(quedan, p.nombre) {
+            dados[p.nombre] = quitar(quedan, p.nombre)
+        } sino si !p.opcional {
+            fallar("TypeError: missing 1 required keyword-only argument: '{p.nombre}'")
+        }
+    }
+    si _alguno_se_llama(pide, "py_nombrados") { dados.py_nombrados = quedan }
+    dar dados
+}
+
+accion _alguno_se_llama(pide: [any], nombre: text) -> bool => posicion(map(pide, \p => p.nombre), nombre) >= 0
+
+# f.__name__
+accion py_nombre(valor: any) -> text {
+    si type_of(valor) == "text" { dar valor }
+    si type_of(valor) != "act" { dar py_dato(valor, "__name__") }
+    fijo suyo = umbrix.firma(valor).nombre ?? ""
+    si suyo == "mensaje_de" { dar py_clase_de_error(valor()) }
+    si suyo == "" { dar "<lambda>" }
+    si starts_with(suyo, "py_clase_") { dar cortar(suyo, 9) }
+    si starts_with(suyo, "nueva_") { dar cortar(suyo, 6) }
+    si starts_with(suyo, "mensaje_de_") { dar cortar(suyo, 11) }
+    dar si starts_with(suyo, "_") && ends_with(suyo, "_original") { cortar(suyo, 1, len(suyo) - 9) } sino { suyo }
+}
+
+# objeto.nombre, con el mensaje de Python si no lo tiene.
+accion py_dato(objeto: any, nombre: text) {
+    fijo leido = intentar(\=> objeto[nombre])
+    si leido.ok { dar leido.valor }
+    fallar("AttributeError: '{py_tipo(objeto)}' object has no attribute '{nombre}'")
+}
+
+# lista.rotate(n)
+accion py_rotar(lista: [any], veces: int = 1) {
+    si len(lista) == 0 { dar }
+    fijo corte = py_resto(-veces, len(lista))
+    fijo girada = [...cortar(lista, corte), ...cortar(lista, 0, corte)]
+    bucle i, x en girada { lista[i] = x }
+}
+
+# collections.deque con un largo máximo: al llegar a él, lo que entra por un lado saca lo del otro.
+estructura PyCola {
+    datos: [any],
+    maximo: int
+
+    accion append(self, valor: any) {
+        push(self.datos, valor)
+        si len(self.datos) > self.maximo { quitar(self.datos, 0) }
+    }
+    accion appendleft(self, valor: any) {
+        py_insertar(self.datos, 0, valor)
+        si len(self.datos) > self.maximo { pop(self.datos) }
+    }
+    accion extend(self, varios: any) { bucle x en py_lista(varios) { self.append(x) } }
+    accion extendleft(self, varios: any) { bucle x en py_lista(varios) { self.appendleft(x) } }
+    accion _hay(self) { si len(self.datos) == 0 { fallar("IndexError: pop from an empty deque") } }
+    accion pop(self) {
+        self._hay()
+        dar pop(self.datos)
+    }
+    accion popleft(self) {
+        self._hay()
+        fijo primero = self.datos[0]
+        quitar(self.datos, 0)
+        dar primero
+    }
+    accion rotate(self, veces: int = 1) { py_rotar(self.datos, veces) }
+    accion clear(self) { bucle mientras len(self.datos) > 0 { pop(self.datos) } }
+    accion count(self, valor: any) -> int => len(filter(self.datos, \x => x == valor))
+    accion index(self, valor: any) -> int => py_indice(self.datos, valor)
+    accion remove(self, valor: any) { quitar(self.datos, py_indice(self.datos, valor)) }
+    accion copy(self) -> PyCola => PyCola { datos: [...self.datos], maximo: self.maximo }
+    accion obtener(self, i: int) => py_en(self.datos, i)
+    accion poner(self, i: int, valor: any) { py_poner(self.datos, i, valor) }
+    accion tiene(self, valor: any) -> bool => contains(self.datos, valor)
+    accion largo(self) -> int => len(self.datos)
+    accion elementos(self) -> [any] => [...self.datos]
+    accion a_texto(self) -> text => "deque({py_repr(self.datos)}, maxlen={self.maximo})"
+}
+
+accion py_cola(varios: any, maximo: int) -> PyCola {
+    fijo cola = PyCola { datos: [], maximo: maximo }
+    cola.extend(varios)
+    dar cola
+}
+
+# dataclasses.asdict(objeto), también con los objetos que tenga adentro.
+accion py_como_diccionario(valor: any) => segun type_of(valor) {
+    "text" | "int" | "float" | "bool" | "void" | "bytes" | "act" => valor
+    "list" => map(valor, py_como_diccionario)
+    "Conjunto" => valor
+    "PyDiccionario" => valor.copia()
+    _ => _campos_como_diccionario(valor)
+}
+
+accion _campos_como_diccionario(objeto: any) -> map {
+    fijo campos = {}
+    bucle nombre, valor en { ...objeto } { campos[nombre] = py_como_diccionario(valor) }
+    dar campos
+}
+
+# hash(valor): el mismo número para valores iguales.
+accion py_huella(valor: any) -> int {
+    si type_of(valor) == "int" { dar valor }
+    dato total = 5381
+    bucle letra en split(py_repr(valor), "") { total = (total * 33 + codigo(letra)) % 1000000007 }
+    dar total
+}
+
+# re.escape(texto)
+accion py_escapar_patron(texto: text) -> text =>
+    join(map(split(texto, ""), \letra => si contains("()[]\{\}?*+-|^$\\.&~# \t\n\r", letra) { "\\" + letra } sino { letra }), "")
+
+# textwrap.dedent(texto): quita la sangría que tienen todas las líneas.
+accion py_sin_sangria(texto: text) -> text {
+    fijo lineas = map(split(texto, "\n"), \l => si trim(l) == "" { "" } sino { l })
+    fijo anchos = map(filter(lineas, \l => l != ""), \l => len(l) - len(regex.replace("^[ \t]+", "", l)))
+    si len(anchos) == 0 { dar join(lineas, "\n") }
+    fijo sobra = math.min(...anchos)
+    dar join(map(lineas, \l => cortar(l, math.min(sobra, len(l)))), "\n")
+}
+
+accion py_con_sangria(texto: text, sangria: text) -> text =>
+    join(map(split(texto, "\n"), \l => si trim(l) == "" { l } sino { sangria + l }), "\n")
+
+# str.maketrans(...) y texto.translate(tabla)
+accion py_tabla(de: any, a: any = nulo, sobran: text = "") {
+    fijo tabla = py_diccionario()
+    si a == nulo {
+        bucle par en py_pares(de) { tabla.poner(si type_of(par[0]) == "text" { codigo(par[0]) } sino { par[0] }, par[1]) }
+        dar tabla
+    }
+    fijo nuevas = split(a, "")
+    bucle i, letra en split(de, "") { tabla.poner(codigo(letra), nuevas[i]) }
+    bucle letra en split(sobran, "") { si letra != "" { tabla.poner(codigo(letra), nulo) } }
+    dar tabla
+}
+
+accion py_traducir(texto: text, tabla: any) -> text => join(map(split(texto, ""), \letra {
+    si letra == "" { dar "" }
+    fijo clave = codigo(letra)
+    si !py_contiene(tabla, clave) { dar letra }
+    fijo nueva = py_en(tabla, clave)
+    dar si nueva == nulo { "" } sino si type_of(nueva) == "int" { caracter(nueva) ?? "" } sino { nueva }
+}), "")
+
+accion py_dividir_del_final(texto: text, separador: text, veces: int) -> [text] {
+    fijo partes = split(texto, separador)
+    si veces < 0 || len(partes) <= veces + 1 { dar partes }
+    fijo corte = len(partes) - veces
+    dar [join(cortar(partes, 0, corte), separador), ...cortar(partes, corte)]
+}
+
+accion py_partir_del_final(texto: text, separador: text) -> [text] {
+    fijo partes = py_dividir_del_final(texto, separador, 1)
+    dar si len(partes) == 1 { ["", "", texto] } sino { [partes[0], separador, partes[1]] }
+}
+
+accion py_indice_ultimo(texto: text, busca: text) -> int {
+    fijo donde = py_buscar_ultimo(texto, busca)
+    si donde < 0 { fallar("ValueError: substring not found") }
+    dar donde
+}
+
+accion py_sin_tabulaciones(texto: text, ancho: int = 8) -> text {
+    dato salida = ""
+    dato columna = 0
+    bucle letra en split(texto, "") {
+        si letra == "\t" {
+            fijo faltan = si ancho <= 0 { 0 } sino { ancho - columna % ancho }
+            salida += join(py_repetir([" "], faltan), "")
+            columna += faltan
+        } sino {
+            salida += letra
+            columna = si letra == "\n" { 0 } sino { columna + 1 }
+        }
+    }
+    dar salida
+}
+
+# formato.format(...), cuando el formato solo se conoce al ejecutar.
+accion py_dar_formato(formato: text, datos: [any], con_nombre: map = {}) -> text {
+    fijo letras = split(formato, "")
+    fijo partes: [text] = []
+    dato siguiente = 0
+    dato i = 0
+    bucle mientras i < len(letras) {
+        fijo letra = letras[i]
+        si (letra == "\{" || letra == "\}") && letras[i + 1] == letra {
+            push(partes, letra)
+            i += 2
+            seguir
+        }
+        si letra != "\{" {
+            si letra == "\}" { fallar("ValueError: Single '\}' encountered in format string") }
+            push(partes, letra)
+            i += 1
+            seguir
+        }
+        # Hasta la llave que la cierra: el formato puede llevar otros campos adentro.
+        dato hondo = 1
+        dato fin = i + 1
+        bucle mientras fin < len(letras) && hondo > 0 {
+            si letras[fin] == "\{" { hondo += 1 }
+            si letras[fin] == "\}" { hondo -= 1 }
+            fin += 1
+        }
+        si hondo > 0 { fallar("ValueError: expected '\}' before end of string") }
+        fijo adentro = join(cortar(letras, i + 1, fin - 1), "")
+        i = fin
+        fijo piezas = regex.search("^([^!:]*)(?:!([rsa]))?(?::((?:.|\n)*))?$", adentro)
+        si piezas == nulo { fallar("ValueError: Invalid format string") }
+        fijo campo = piezas.grupos[0] ?? ""
+        fijo nombre = regex.search("^[^.\\[]*", campo)?.texto ?? ""
+        dato valor = nulo
+        si nombre == "" {
+            si siguiente >= len(datos) { fallar("IndexError: Replacement index {siguiente} out of range for positional args tuple") }
+            valor = datos[siguiente]
+            siguiente += 1
+        } sino si regex.is_match("^\\d+$", nombre) {
+            si int(nombre) >= len(datos) { fallar("IndexError: Replacement index {nombre} out of range for positional args tuple") }
+            valor = datos[int(nombre)]
+        } sino {
+            si !contains(con_nombre, nombre) { fallar("KeyError: {py_repr(nombre)}") }
+            valor = con_nombre[nombre]
+        }
+        bucle paso en regex.matches("\\.(\\w+)|\\[([^\\]]*)\\]", cortar(campo, len(nombre))) {
+            fijo [de_campo, clave] = paso.grupos
+            valor = si de_campo != nulo { valor[de_campo] } sino { py_en(valor, si regex.is_match("^\\d+$", clave) { int(clave) } sino { clave }) }
+        }
+        fijo como = py_dar_formato(piezas.grupos[2] ?? "", cortar(datos, siguiente), con_nombre)
+        fijo mostrado = segun piezas.grupos[1] { "r" | "a" => py_repr(valor), "s" => py_texto(valor), _ => valor }
+        push(partes, si como == "" { py_texto(mostrado) } sino { py_formato(mostrado, como) })
+    }
+    dar join(partes, "")
+}
+
+# 'formato % datos', cuando el formato solo se conoce al ejecutar.
+accion py_con_porcentaje(formato: text, datos: any) -> text {
+    fijo varios = si type_of(datos) == "list" { datos } sino { [datos] }
+    fijo partes: [text] = []
+    dato lugar = 0
+    dato cual = 0
+    bucle m en regex.matches("%(?:\\((\\w+)\\))?([-+ 0#]*)(\\*|\\d+)?(?:\\.(\\d+))?([diouxXeEfFgGcrsa%])", formato) {
+        push(partes, cortar(formato, lugar, m.inicio))
+        lugar = m.inicio + len(m.texto)
+        fijo [nombre, marcas, ancho, cifras, clase] = m.grupos
+        si clase == "%" {
+            push(partes, "%")
+            seguir
+        }
+        si nombre == nulo && cual >= len(varios) { fallar("TypeError: not enough arguments for format string") }
+        fijo valor = si nombre != nulo { py_en(datos, nombre) } sino { varios[cual] }
+        si nombre == nulo { cual += 1 }
+        dato escrito = segun clase {
+            "s" => py_texto(valor)
+            "r" | "a" => py_repr(valor)
+            "d" | "i" | "u" => text(int(valor))
+            "c" => si type_of(valor) == "int" { caracter(valor) ?? "" } sino { valor }
+            _ => py_formato(valor, (si cifras == nulo { "" } sino { "." + cifras }) + clase)
+        }
+        si contains(["s", "r", "a"], clase) && cifras != nulo { escrito = cortar(escrito, 0, int(cifras)) }
+        si contains(marcas ?? "", "+") && !starts_with(escrito, "-") && !contains(["s", "r", "c"], clase) { escrito = "+" + escrito }
+        fijo falta = int(ancho ?? "0") - len(escrito)
+        si falta > 0 {
+            escrito = si contains(marcas ?? "", "-") {
+                escrito + join(py_repetir([" "], falta), "")
+            } sino si contains(marcas ?? "", "0") && !contains(["s", "r", "c"], clase) {
+                (si regex.is_match("^[-+]", escrito) { escrito[0] } sino { "" }) + join(py_repetir(["0"], falta), "") + regex.replace("^[-+]", "", escrito)
+            } sino {
+                join(py_repetir([" "], falta), "") + escrito
+            }
+        }
+        push(partes, escrito)
+    }
+    dar join(partes, "") + cortar(formato, lugar)
+}
+
+# object(): solo es igual a sí mismo.
+estructura PyObjeto { _numero: int }
+
+fijo _objetos = [0]
+
+accion py_objeto() -> PyObjeto {
+    _objetos[0] += 1
+    dar PyObjeto { _numero: _objetos[0] }
+}
+
+# pow(base, exponente, modulo)
+accion py_potencia_modulo(base: int, exponente: int, modulo: int) -> int {
+    si exponente < 0 { dar py_potencia_modulo(_inverso(base, modulo), -exponente, modulo) }
+    dato total = 1
+    dato actual = py_resto(base, modulo)
+    dato quedan = exponente
+    bucle mientras quedan > 0 {
+        si quedan % 2 == 1 { total = _por_modulo(total, actual, modulo) }
+        actual = _por_modulo(actual, actual, modulo)
+        quedan = quedan / 2
+    }
+    dar py_resto(total, modulo)
+}
+
+# a * b % modulo, sin pasarse de los 64 bits.
+accion _por_modulo(a: int, b: int, modulo: int) -> int {
+    si math.abs(modulo) < 3037000499 { dar a * b % modulo }
+    dato total = 0
+    dato x = a % modulo
+    dato y = b
+    bucle mientras y > 0 {
+        si y % 2 == 1 { total = si total >= modulo - x { total - (modulo - x) } sino { total + x } }
+        x = si x >= modulo - x { x - (modulo - x) } sino { x + x }
+        y = y / 2
+    }
+    dar total
+}
+
+accion _inverso(a: int, modulo: int) -> int {
+    dato r = [modulo, py_resto(a, modulo)]
+    dato t = [0, 1]
+    bucle mientras r[1] != 0 {
+        fijo veces = r[0] / r[1]
+        r = [r[1], r[0] - veces * r[1]]
+        t = [t[1], t[0] - veces * t[1]]
+    }
+    si r[0] != 1 { fallar("ValueError: base is not invertible for the given modulus") }
+    dar py_resto(t[0], modulo)
+}
+
+# del x[i]
+accion py_borrar(donde: any, i: any) {
+    segun type_of(donde) {
+        "list" => py_sacar(donde, i)
+        "map" => {
+            si !contains(donde, i) { fallar("KeyError: {py_repr(i)}") }
+            quitar(donde, i)
+        }
+        "PyDiccionario" => donde.sacar(i)
+        _ => donde.borrar(i)
+    }
+}
+
+# a << b: un resultado de más de 64 bits es un error, no otro número.
+accion py_izquierda(a: int, b: int) -> int {
+    si b < 63 && math.abs(a) < bits.izquierda(1, 62 - math.min(b, 62)) { dar bits.izquierda(a, b) }
+    dato total = a
+    bucle _i en 0..(si a == 0 { 0 } sino { b }) { total = total * 2 }
+    dar total
+}
+
+# lista[desde:hasta:salto] = nuevos, y 'del lista[desde:hasta]' con nuevos vacío.
+accion py_poner_corte(lista: [any], nuevos: any, desde: any = nulo, hasta: any = nulo, salto: any = nulo) {
+    fijo entran = py_lista(nuevos)
+    fijo largo = len(lista)
+    fijo dentro = \i => si i < 0 { math.max(largo + i, 0) } sino { math.min(i, largo) }
+    si (salto ?? 1) != 1 {
+        fijo lugares = py_cortar(map(0..largo, \i => i), desde, hasta, salto)
+        si len(entran) == 0 {
+            bucle i en reverse(ordenar(lugares)) { quitar(lista, i) }
+            dar
+        }
+        si len(entran) != len(lugares) {
+            fallar("ValueError: attempt to assign sequence of size {len(entran)} to extended slice of size {len(lugares)}")
+        }
+        bucle orden, i en lugares { lista[i] = entran[orden] }
+        dar
+    }
+    fijo inicio = int(dentro(desde ?? 0))
+    fijo final = int(math.max(dentro(hasta ?? largo), inicio))
+    fijo todos = [...cortar(lista, 0, inicio), ...entran, ...cortar(lista, final)]
+    bucle mientras len(lista) > len(todos) { pop(lista) }
+    bucle i, x en todos { si i < len(lista) { lista[i] = x } sino { push(lista, x) } }
+}
+
+# functools.partial de una función que puede recibir cualquier cantidad de datos.
+accion py_parcial(accion_dada: any, primeros: [any], fijados: map = {}) {
+    accion parcial(py_varios: [any] = [], py_nombrados: map = {}) =>
+        py_llamar(accion_dada, [...primeros, ...py_varios], { ...fijados, ...py_nombrados })
+    dar parcial
+}
+
+# max, min y print dados a otra función.
+accion py_funcion_max(py_varios: [any] = [], _py_nombrados: map = {}) -> any =>
+    py_maximo(si len(py_varios) == 1 { py_varios[0] } sino { py_varios })
+accion py_funcion_min(py_varios: [any] = [], _py_nombrados: map = {}) -> any =>
+    py_minimo(si len(py_varios) == 1 { py_varios[0] } sino { py_varios })
+accion py_funcion_print(py_varios: [any] = [], _py_nombrados: map = {}) {
+    decir join(map(py_varios, \x => py_texto(x)), " ")
+}
+
+accion py_absoluto(x: any) -> any => segun type_of(x) {
+    "int" | "float" => math.abs(x)
+    "bool" => int(x)
+    "Complejo" => x.modulo()
+    "Fraccion" => x.absoluto()
+    _ => x.__abs__()
+}
+
+accion py_es_entero(x: any) -> bool => type_of(x) == "int" || (x - x == 0.0 && float(math.trunc(x)) == x)
+
+accion py_repr_fraccion(x: any) -> text => "Fraction({x.arriba}, {x.abajo})"
+
+accion _tiene_metodo(valor: any, nombre: text) -> bool => segun nombre {
+    "elementos" => intentar(\=> valor.elementos).ok
+    "siguiente" => intentar(\=> valor.siguiente).ok
+    "largo" => intentar(\=> valor.largo).ok
+    "tiene" => intentar(\=> valor.tiene).ok
+    "obtener" => intentar(\=> valor.obtener).ok
+    _ => intentar(\=> valor.llamar).ok
+}
+
+# isinstance(valor, clase) con las clases de collections.abc y numbers, o con una que se guardó en
+# una variable.
+accion py_es_de(valor: any, clase: any) -> bool {
+    fijo tipo = type_of(valor)
+    si type_of(clase) == "list" { dar py_alguno(map(clase, \c => py_es_de(valor, c))) }
+    si type_of(clase) == "act" {
+        fijo suya = py_nombre(clase)
+        dar py_tipo(valor) == suya || (tipo == "text" && py_es_error(valor, [suya]))
+    }
+    fijo basico = contains(["int", "float", "bool", "text", "void", "act", "list", "map", "bytes", "Conjunto", "PyDiccionario"], tipo)
+    dar segun clase {
+        "object" => verdadero
+        "NoneType" => valor == nulo
+        "Number" | "Complex" => contains(["int", "float", "bool", "Complejo", "Fraccion"], tipo)
+        "Real" => contains(["int", "float", "bool", "Fraccion"], tipo)
+        "Rational" => contains(["int", "bool", "Fraccion"], tipo)
+        "Integral" => contains(["int", "bool"], tipo)
+        "complex" => tipo == "Complejo"
+        "Fraction" => tipo == "Fraccion"
+        "Callable" | "FunctionType" => tipo == "act" || (!basico && clase == "Callable" && _tiene_metodo(valor, "llamar"))
+        "type" => tipo == "act"
+        "Sequence" | "ByteString" => contains(["list", "text", "bytes"], tipo)
+        "MutableSequence" | "range" => tipo == "list"
+        "Mapping" | "MutableMapping" => contains(["map", "PyDiccionario"], tipo)
+        "Counter" | "defaultdict" | "OrderedDict" => tipo == "PyDiccionario" && valor._nombre == clase
+        "deque" => contains(["list", "PyCola"], tipo)
+        "Set" | "MutableSet" | "frozenset" => tipo == "Conjunto"
+        # Una tupla es una lista en Umbrix: solo se sabe que no lo es lo que cambia siempre.
+        "Hashable" => !contains(["list", "map", "Conjunto", "PyDiccionario"], tipo)
+        "Iterator" | "Generator" => es_de_a_uno(valor) || (!basico && _tiene_metodo(valor, "siguiente"))
+        "Iterable" => contains(["list", "text", "map", "bytes", "Conjunto", "PyDiccionario", "PyArchivo", "PyCola"], tipo) || es_de_a_uno(valor)
+            || (!basico && (_tiene_metodo(valor, "elementos") || _tiene_metodo(valor, "siguiente")))
+        "Sized" | "Collection" => contains(["list", "text", "map", "bytes", "Conjunto", "PyDiccionario", "PyCola"], tipo) || (!basico && _tiene_metodo(valor, "largo"))
+        "Container" => contains(["list", "text", "map", "bytes", "Conjunto", "PyDiccionario", "PyCola"], tipo) || (!basico && _tiene_metodo(valor, "tiene"))
+        _ => tipo == clase
+    }
+}
+
+# slice(desde, hasta, paso)
+estructura PyCorte {
+    start: any = nulo,
+    stop_: any = nulo,
+    step: any = nulo
+
+    # Los tres límites para una lista de ese largo.
+    accion indices(self, largo: int) -> [int] {
+        fijo paso = self.step ?? 1
+        fijo dentro = \i, menor, mayor => int(math.max(math.min(si i < 0 { i + largo } sino { i }, mayor), menor))
+        si paso > 0 {
+            dar [
+                si self.start == nulo { 0 } sino { dentro(self.start, 0, largo) },
+                si self.stop_ == nulo { largo } sino { dentro(self.stop_, 0, largo) }, paso
+            ]
+        }
+        dar [
+            si self.start == nulo { largo - 1 } sino { dentro(self.start, -1, largo - 1) },
+            si self.stop_ == nulo { -1 } sino { dentro(self.stop_, -1, largo - 1) }, paso
+        ]
+    }
+
+    accion a_texto(self) -> text => "slice({py_repr(self.start)}, {py_repr(self.stop_)}, {py_repr(self.step)})"
+}
+
+accion py_corte(varios: [any]) -> PyCorte => si len(varios) == 1 {
+    PyCorte { stop_: varios[0] }
+} sino {
+    PyCorte { start: varios[0], stop_: varios[1], step: varios[2] ?? nulo }
+}
+
+# Los tipos de Python como un valor: crean uno, y py_nombre y py_es_de saben cuál es.
+accion py_clase_int(x: any = 0) -> any => int(x)
+accion py_clase_float(x: any = 0.0) -> any => float(x)
+accion py_clase_bool(x: any = falso) -> any => py_cierto(x)
+accion py_clase_str(x: any = "") -> any => py_texto(x)
+accion py_clase_list(x: any = []) -> any => py_lista(x)
+accion py_clase_tuple(x: any = []) -> any => py_lista(x)
+accion py_clase_dict(x: any = []) -> any => py_diccionario(x)
+accion py_clase_set(x: any = []) -> any => conjunto(py_lista(x))
+accion py_clase_frozenset(x: any = []) -> any => conjunto(py_lista(x))
+accion py_clase_bytes(x: any = []) -> any => py_bytes(x)
+
+# re.compile(patron, opciones). Las opciones van escritas al principio: (?i).
+accion py_patron(patron: text, marcas: text = "") -> text {
+    fijo escritas = regex.search("^\\(\\?([a-zA-Z]+)\\)", patron)
+    fijo todas = marcas + (si escritas == nulo { "" } sino { escritas.grupos[0] })
+    dato resto = si escritas == nulo { patron } sino { cortar(patron, len(escritas.texto)) }
+    si contains(todas, "x") { resto = _sin_adornos(resto) }
+    fijo quedan = join(filter(["i", "m", "s"], \l => contains(todas, l)), "")
+    dar si quedan == "" { resto } sino { "(?{quedan})" + resto }
+}
+
+# Con re.VERBOSE, los espacios y los comentarios del patrón no cuentan.
+accion _sin_adornos(patron: text) -> text {
+    fijo letras = split(patron, "")
+    fijo partes: [text] = []
+    dato en_clase = falso
+    dato i = 0
+    bucle mientras i < len(letras) {
+        fijo letra = letras[i]
+        si letra == "\\" {
+            push(partes, letra + (letras[i + 1] ?? ""))
+            i += 2
+            seguir
+        }
+        si letra == "#" && !en_clase {
+            bucle mientras i < len(letras) && letras[i] != "\n" { i += 1 }
+            seguir
+        }
+        si letra == "[" { en_clase = verdadero }
+        si letra == "]" { en_clase = falso }
+        si en_clase || trim(letra) != "" { push(partes, letra) }
+        i += 1
+    }
+    dar join(partes, "")
+}
+
+# El mismo patrón, pegado al principio o a los dos extremos del texto.
+accion _pegado(patron: text, final: text) -> text {
+    fijo marcas = regex.search("^\\(\\?[ims]+\\)", patron)?.texto ?? ""
+    dar "{marcas}\\A(?:{cortar(patron, len(marcas))}){final}"
+}
+
+# conjunto.pop(): uno cualquiera.
+accion py_sacar_uno(conjunto_dado: any) {
+    si conjunto_dado.cuantos() == 0 { fallar("KeyError: 'pop from an empty set'") }
+    fijo uno = conjunto_dado.lista()[0]
+    conjunto_dado.quitar(uno)
+    dar uno
+}
+
+# Deja en el conjunto solo los que están en el otro, o solo los que no.
+accion py_dejar(conjunto_dado: any, otro: any, comunes: bool) {
+    bucle x en conjunto_dado.lista() { si otro.tiene(x) != comunes { conjunto_dado.quitar(x) } }
+}
+
+accion py_re_partir(patron: text, texto: text, veces: int = 0) -> [any] {
+    fijo partes: [any] = []
+    dato lugar = 0
+    fijo todas = py_re_todas(patron, texto)
+    bucle m en si veces > 0 { cortar(todas, 0, veces) } sino { todas } {
+        push(partes, cortar(texto, lugar, m.start()))
+        # Los grupos del separador también van.
+        bucle grupo en m.groups() { push(partes, grupo) }
+        lugar = m.end()
+    }
+    dar [...partes, cortar(texto, lugar)]
+}
+
+# Un método de algo que solo al ejecutar se sabe qué es.
+accion py_metodo(valor: any, nombre: text, varios: [any]) -> any {
+    fijo mal = \=> fallar("AttributeError: '{py_tipo(valor)}' object has no attribute '{nombre}'")
+    fijo primero = varios[0] ?? nulo
+    segun type_of(valor) {
+        "text" => si nombre == "encode" { dar py_codificar(valor, primero ?? "utf-8", varios[1] ?? "strict") }
+        "bytes" => {
+            si nombre == "decode" { dar py_decodificar(valor, primero ?? "utf-8", varios[1] ?? "strict") }
+            si nombre == "hex" { dar bytes.hex(valor) }
+        }
+        "Conjunto" => {
+            fijo otro = si len(varios) == 0 { nulo } sino si type_of(primero) == "Conjunto" { primero } sino si contains(["add", "discard"], nombre) { nulo } sino { conjunto(py_lista(primero)) }
+            segun nombre {
+                "add" => dar valor.agregar(primero)
+                "discard" => dar valor.quitar(primero)
+                "union" => dar valor.union(otro)
+                "difference" => dar valor.diferencia(otro)
+                "intersection" => dar valor.interseccion(otro)
+                "symmetric_difference" => dar valor.exclusivos(otro)
+                "issubset" => dar valor.dentro_de(otro)
+                "issuperset" => dar otro.dentro_de(valor)
+                "isdisjoint" => dar valor.interseccion(otro).cuantos() == 0
+                _ => {}
+            }
+        }
+        "list" => segun nombre {
+            "popleft" => dar py_sacar(valor, 0)
+            "appendleft" => dar py_insertar(valor, 0, primero)
+            "extendleft" => {
+                bucle x en py_lista(primero) { py_insertar(valor, 0, x) }
+                dar nulo
+            }
+            "rotate" => dar py_rotar(valor, primero ?? 1)
+            _ => {}
+        }
+        "PyCola" => segun nombre {
+            "popleft" => dar valor.popleft()
+            "appendleft" => dar valor.appendleft(primero)
+            "extendleft" => dar valor.extendleft(primero)
+            "rotate" => dar valor.rotate(primero ?? 1)
+            _ => {}
+        }
+        "PyDiccionario" => segun nombre {
+            "most_common" => dar valor.mas_comunes(primero ?? valor.cuantos())
+            "elements" => dar py_aplanar(map(valor.pares(), \p => py_repetir([p[0]], p[1])))
+            "popitem" => {
+                fijo claves_ = valor.claves()
+                si len(claves_) == 0 { fallar("KeyError: 'popitem(): dictionary is empty'") }
+                fijo ultima = claves_[len(claves_) - 1]
+                dar [ultima, valor.sacar(ultima)]
+            }
+            _ => {}
+        }
+        "map" => si nombre == "popitem" {
+            si len(valor) == 0 { fallar("KeyError: 'popitem(): dictionary is empty'") }
+            fijo ultima = claves(valor)[len(valor) - 1]
+            fijo suyo = valor[ultima]
+            quitar(valor, ultima)
+            dar [ultima, suyo]
+        }
+        "int" | "float" => segun nombre {
+            "is_integer" => dar py_es_entero(valor)
+            "conjugate" => dar valor
+            "bit_length" => dar si valor == 0 { 0 } sino { len(py_en_base(math.abs(valor), 2)) - 2 }
+            _ => {}
+        }
+        "Complejo" => si nombre == "conjugate" { dar valor.conjugado() }
+        _ => {
+            segun nombre {
+                "add" => dar valor.add(...varios)
+                "discard" => dar valor.discard(...varios)
+                "popleft" => dar valor.popleft(...varios)
+                "appendleft" => dar valor.appendleft(...varios)
+                "encode" => dar valor.encode(...varios)
+                "decode" => dar valor.decode(...varios)
+                "hex" => dar valor.hex(...varios)
+                "union" => dar valor.union(...varios)
+                "difference" => dar valor.difference(...varios)
+                "intersection" => dar valor.intersection(...varios)
+                "rotate" => dar valor.rotate(...varios)
+                _ => {}
+            }
+        }
+    }
+    dar mal()
+}
+
+# 'except clases', donde las clases están en una variable: una, o varias en una tupla.
+accion py_es_error_de(motivo: text, clases: any, propias: map = {}) -> bool {
+    fijo todas = si type_of(clases) == "list" { clases } sino { [clases] }
+    dar py_es_error(motivo, map(todas, py_nombre), propias)
+}
+
+# math.comb(n, k): cuántas formas hay de elegir k entre n.
+accion py_elegir(n: int, k: int) -> int {
+    si k < 0 || n < 0 { fallar("ValueError: k must be a non-negative integer") }
+    si k > n { dar 0 }
+    dato total = 1
+    # Cada paso da un entero, y así no hace falta un factorial enorme.
+    bucle i en 1..=int(math.min(k, n - k)) { total = total * (n - i + 1) / i }
+    dar total
+}
+
+# dict(*datos, **mas)
+accion py_dict_de(datos: [any], mas: any = nulo) -> PyDiccionario {
+    fijo nuevo = py_diccionario(datos[0] ?? nulo)
+    si mas != nulo { nuevo.actualizar(mas) }
+    dar nuevo
+}
+
+# filter(accion, lista), donde la acción puede ser None.
+accion py_filtrar(accion_dada: any, lista: [any]) -> [any] =>
+    filter(lista, si accion_dada == nulo { py_cierto } sino { \x => py_cierto(accion_dada(x)) })
+
+# texto.encode(codificacion, errores)
+accion py_codificar(texto: text, codificacion: text = "utf-8", errores: text = "strict") {
+    fijo cual = replace(lower(codificacion), "_", "-")
+    fijo tope = si contains(["ascii", "us-ascii"], cual) { 127 } sino si contains(["latin-1", "latin1", "iso-8859-1", "l1"], cual) { 255 } sino { 1114111 }
+    fijo cabe = \letra => letra == "" || codigo(letra) <= tope
+    fijo letras = split(texto, "")
+    fijo sobran = filter(letras, \l => !cabe(l))
+    dato escrito = texto
+    si len(sobran) > 0 {
+        si errores == "strict" {
+            fallar("UnicodeEncodeError: '{codificacion}' codec can't encode character {_entre_comillas(sobran[0])} in position {posicion(texto, sobran[0])}: ordinal not in range({tope + 1})")
+        }
+        escrito = join(map(letras, \l => si cabe(l) { l } sino { si errores == "ignore" { "" } sino { "?" } }), "")
+    }
+    dar bytes.de_texto(escrito, si tope == 1114111 { cual } sino { "latin-1" })
+}
+
+# datos.decode(codificacion, errores)
+accion py_decodificar(datos: any, codificacion: text = "utf-8", errores: text = "strict") -> text {
+    fijo cual = replace(lower(codificacion), "_", "-")
+    fijo leido = intentar(\=> bytes.a_texto(datos, si contains(["ascii", "us-ascii"], cual) { "utf-8" } sino { cual }))
+    fijo fuera = contains(["ascii", "us-ascii"], cual) && len(filter(bytes.a_lista(datos), \b => b > 127)) > 0
+    si leido.ok && !fuera { dar leido.valor }
+    si errores == "strict" { fallar("UnicodeDecodeError: '{codificacion}' codec can't decode the bytes: invalid data") }
+    # Byte por byte: los que no forman una letra se saltan o se cambian.
+    fijo todos = bytes.a_lista(datos)
+    fijo partes: [text] = []
+    dato i = 0
+    bucle mientras i < len(todos) {
+        fijo largo = si todos[i] < 128 { 1 } sino si todos[i] >= 240 { 4 } sino si todos[i] >= 224 { 3 } sino { 2 }
+        fijo letra = intentar(\=> bytes.a_texto(bytes.de_lista(cortar(todos, i, i + largo)), "utf-8"))
+        fijo bien = letra.ok && i + largo <= len(todos) && !(fuera && largo > 1)
+        push(partes, si bien { letra.valor } sino si errores == "ignore" { "" } sino { caracter(65533) ?? "?" })
+        i += si bien { largo } sino { 1 }
+    }
+    dar join(partes, "")
+}
+
+# os.path.splitext(ruta)
+accion py_sin_extension(ruta: text) -> [text] {
+    fijo final = py_ruta([ruta]).suffix
+    dar [cortar(ruta, 0, len(ruta) - len(final)), final]
+}
+
+# sys.exit(motivo)
+accion py_salir(motivo: any = nulo) {
+    si motivo == nulo { os.exit(0) }
+    si type_of(motivo) == "int" { os.exit(motivo) }
+    decir py_texto(motivo)
+    os.exit(1)
 }

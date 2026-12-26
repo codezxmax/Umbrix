@@ -1,10 +1,11 @@
-//! `umbrix convertir`: turns programs in Python, JavaScript or TypeScript into Umbrix. The
-//! work is done by the programs of `convertidor/`, written in Umbrix; this finds the files,
-//! saves the results and checks them.
+//! `umbrix convertir`: turns programs in Python, JavaScript or TypeScript into Umbrix, and the
+//! ones in Umbrix into Python. The work is done by the programs of `convertidor/`, written in
+//! Umbrix; this finds the files, saves the results and checks them.
 
 use crate::fmt::format_source;
 use crate::lsp::json::{self, Json};
 use crate::program::{base_dir_of, print_errors, shown_path};
+use crate::to_python;
 use std::fs;
 use std::path::{Path, PathBuf};
 use umbrix_eval::modules::{load_tool, Project};
@@ -12,10 +13,12 @@ use umbrix_eval::{stdlib, Interpreter, Value};
 use umbrix_typecheck::TypeChecker;
 
 const USAGE: &str = "\
-USO: umbrix convertir <archivo o carpeta> [-o salida] [--mostrar] [--reemplazar]
+USO: umbrix convertir <archivo o carpeta> [-o salida] [--a python] [--mostrar] [--reemplazar]
 
-  Pasa a Umbrix programas de Python (.py), JavaScript (.js, .mjs, .cjs) y TypeScript (.ts).
-  -o salida       Dónde guardarlo. Si no, queda al lado del original con extensión .urx
+  Pasa a Umbrix programas de Python (.py), JavaScript (.js, .mjs, .cjs) y TypeScript (.ts),
+  y a Python los de Umbrix (.urx).
+  -o salida       Dónde guardarlo. Si no, queda al lado del original
+  --a python      De una carpeta con programas de varios lenguajes, convierte los de Umbrix
   --mostrar       Lo escribe en la pantalla, sin guardar nada
   --reemplazar    Escribe encima de lo que haya";
 
@@ -26,17 +29,25 @@ const FOREIGN: [&str; 6] = ["node_modules", "__pycache__", "venv", "env", "dist"
 struct Options {
     from: PathBuf,
     to: Option<PathBuf>,
+    /// From Umbrix to Python.
+    is_back: bool,
     shows: bool,
     replaces: bool,
 }
 
 fn read_options(args: &[String]) -> Result<Options, String> {
-    let (mut from, mut to, mut shows, mut replaces) = (None, None, false, false);
+    let (mut from, mut to, mut shows, mut replaces, mut is_back) = (None, None, false, false, false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-o" | "--salida" => to = Some(args.next().ok_or("Falta dónde guardarlo después de -o")?.into()),
             "--mostrar" => shows = true,
+            "--a" => match args.next().map(String::as_str) {
+                Some("python") => is_back = true,
+                Some("umbrix") => is_back = false,
+                Some(other) => return Err(format!("No se puede convertir a '{}': solo a python o a umbrix", other)),
+                None => return Err("Falta el lenguaje después de --a: python o umbrix".into()),
+            },
             "--reemplazar" => replaces = true,
             option if option.starts_with('-') => {
                 return Err(format!("'umbrix convertir' no tiene la opción '{}'", option))
@@ -46,17 +57,27 @@ fn read_options(args: &[String]) -> Result<Options, String> {
         }
     }
     let from = from.ok_or("Falta el archivo o la carpeta que quieres convertir")?;
-    Ok(Options { from, to, shows, replaces })
+    let is_back = is_back || (from.is_file() && is_umbrix(&from));
+    Ok(Options { from, to, is_back, shows, replaces })
 }
 
+fn ending_of(path: &Path) -> String {
+    path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase()
+}
+
+fn is_umbrix(path: &Path) -> bool {
+    ending_of(path) == "urx"
+}
+
+/// The programs in Python, JavaScript and TypeScript.
 fn is_program(path: &Path) -> bool {
-    let ending = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
+    let ending = ending_of(path);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     // `.d.ts` only has types.
     ENDINGS.contains(&ending.as_str()) && !name.ends_with(".d.ts")
 }
 
-fn find(folder: &Path, out: &mut Vec<PathBuf>) {
+fn find(folder: &Path, is_wanted: fn(&Path) -> bool, out: &mut Vec<PathBuf>) {
     let mut entries: Vec<PathBuf> =
         fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
     entries.sort();
@@ -66,8 +87,8 @@ fn find(folder: &Path, out: &mut Vec<PathBuf>) {
             continue;
         }
         if path.is_dir() {
-            find(&path, out);
-        } else if is_program(&path) {
+            find(&path, is_wanted, out);
+        } else if is_wanted(&path) {
             out.push(path);
         }
     }
@@ -149,14 +170,26 @@ fn convert_all(options: &Options) -> Result<bool, String> {
     let from = &options.from;
     let mut files = Vec::new();
     if from.is_dir() {
-        find(from, &mut files);
+        if !options.is_back {
+            find(from, is_program, &mut files);
+        }
         if files.is_empty() {
-            return Err(format!("En '{}' no hay programas de Python ni de JavaScript", from.display()));
+            // Only one way makes sense.
+            find(from, is_umbrix, &mut files);
+            if !files.is_empty() {
+                return convert_back(options, &files);
+            }
+            return Err(format!("En '{}' no hay programas de Python, de JavaScript ni de Umbrix", from.display()));
         }
     } else if !from.is_file() {
         return Err(format!("No existe '{}'", from.display()));
+    } else if options.is_back {
+        return convert_back(options, std::slice::from_ref(from));
     } else if !is_program(from) {
-        return Err(format!("'{}' no es un programa de Python (.py), JavaScript (.js) ni TypeScript (.ts)", from.display()));
+        return Err(format!(
+            "'{}' no es un programa de Python (.py), JavaScript (.js), TypeScript (.ts) ni Umbrix (.urx)",
+            from.display()
+        ));
     } else {
         files.push(from.clone());
     }
@@ -213,6 +246,57 @@ fn convert_all(options: &Options) -> Result<bool, String> {
         println!("{} programa(s) convertidos.", results.len());
     }
     Ok(good && broken == 0)
+}
+
+/// Converts programs of Umbrix to Python. Next to them goes a folder with what they use of the
+/// library.
+fn convert_back(options: &Options, files: &[PathBuf]) -> Result<bool, String> {
+    let from = &options.from;
+    let folder_of = |path: &Path| path.parent().filter(|p| !p.as_os_str().is_empty()).map_or(".".into(), Path::to_path_buf);
+    let root = if from.is_dir() { from.clone() } else { folder_of(from) };
+    // `-o programa.py` also says how the program is called.
+    let named = options.to.as_ref().filter(|to| !from.is_dir() && !to.is_dir() && ending_of(to) == "py");
+    let folder = match (&options.to, named) {
+        (_, Some(to)) => folder_of(to),
+        (Some(to), None) => to.clone(),
+        (None, None) => root.clone(),
+    };
+    let made = to_python::convert(files, &root, &folder)?;
+    let target = |file: &to_python::PythonFile| match named {
+        Some(to) if file.from.as_deref() == Some(from.as_path()) => to.clone(),
+        _ => folder.join(&file.path),
+    };
+    if !options.shows && !options.replaces {
+        // The ones of the library keep what they had for other programs.
+        let mut mine = made.iter().filter(|f| f.from.is_some()).map(&target);
+        if let Some(taken) = mine.find(|t| t.exists()) {
+            return Err(format!("Ya existe '{}'. Usa --reemplazar para escribir encima", taken.display()));
+        }
+    }
+    for file in &made {
+        let Some(original) = &file.from else {
+            if !options.shows {
+                save(&target(file), &file.code)?;
+            }
+            continue;
+        };
+        if options.shows {
+            if from.is_dir() || *original == *from {
+                print!("{}", file.code);
+            }
+        } else {
+            let to = target(file);
+            save(&to, &file.code)?;
+            println!("{} -> {}", shown_path(&original.to_string_lossy()), shown_path(&to.to_string_lossy()));
+        }
+        for (line, note) in &file.notes {
+            eprintln!("  línea {}: {}", line, note);
+        }
+    }
+    if !options.shows && made.iter().any(|f| f.from.is_none()) {
+        println!("Lo que usan de Umbrix quedó en {}", shown_path(&folder.join("umbrix_std").to_string_lossy()));
+    }
+    Ok(true)
 }
 
 fn save(path: &Path, code: &str) -> Result<(), String> {

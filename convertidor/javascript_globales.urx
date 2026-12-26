@@ -1,0 +1,257 @@
+###
+  Los atajos a lo que ya trae JavaScript: 'var raiz = global', 'var maximo = Math.max' o
+  'var tiene = Object.prototype.hasOwnProperty'. Las librerías los usan mucho, y Umbrix no necesita
+  una variable para eso: cada uno se cambia por lo que es, también entre archivos.
+###
+
+usar "arbol"
+usar "arbol_cambios"
+usar "ayudas"
+usar "javascript_previo"
+usar "plan"
+
+# El objeto global: 'global', 'globalThis', 'self' o "Function('return this')()".
+fijo OBJETO_GLOBAL = " global"
+fijo _DEL_MODULO = " modulo"
+fijo _LO_EXPORTADO = " exportado"
+
+fijo _QUE_EXISTEN = [
+    OBJETO_GLOBAL, "Object", "Array", "String", "Number", "Boolean", "Math", "Symbol", "Function", "Date", "RegExp", "Map", "Set", "WeakMap", "WeakSet", "Promise",
+    "JSON", "Reflect", "Error", "TypeError", "RangeError", "Buffer", "process", "parseInt", "parseFloat", "isNaN", "isFinite", "setTimeout", "clearTimeout",
+    "setInterval", "clearInterval", "BigInt", "Uint8Array", "ArrayBuffer", "DataView", "Proxy", "Intl"
+]
+
+# De los que no conviene cambiar el nombre: el programa los lee como un dato.
+fijo _SOLO_POR_DENTRO = ["process", "console"]
+
+estructura Atajos {
+    ordenes: [Orden],
+    # Lo que exporta el archivo, si es algo del lenguaje.
+    sale: Ex? = nulo
+}
+
+# 'trae' dice qué exporta otro archivo, si es algo del lenguaje.
+accion con_atajos(ordenes: [Orden], trae: accion(text) -> any) -> Atajos {
+    fijo nombres = _Nombres {}
+    nombres.mirar(ordenes)
+    fijo libres = \n => (nombres.veces[n] ?? 0) == 0
+    fijo doblador = _Doblador { es_libre: libres, atajos: {}, trae: trae }
+    fijo dichos = _escritos_asi(ordenes)
+    dato quedan = ordenes
+    # Un atajo puede usar otro: 'raiz' y después 'raiz.Symbol'.
+    bucle _vez en 0..8 {
+        quedan = cambiar_ordenes_de(quedan, \e => doblador.expr(e))
+        dato hubo = falso
+        fijo siguen: [Orden] = []
+        bucle orden en quedan {
+            fijo suyo = _atajo_de(orden, nombres, trae, dichos)
+            si suyo == nulo {
+                push(siguen, orden)
+                seguir
+            }
+            hubo = verdadero
+            doblador.atajos[suyo.nombre] = suyo.es
+            nombres.veces[suyo.nombre] = 0
+        }
+        quedan = siguen
+        si !hubo { parar }
+    }
+    quedan = cada_bloque(quedan, \bloque => _podar(bloque, doblador))
+    fijo salen: [Ex] = []
+    bucle orden en quedan {
+        segun orden.clase {
+            Or.Asigna([Ex.Campo(Ex.Nombre("module"), "exports", _)], "=", valor, _, _) si valor != nulo && _es_del_lenguaje(valor) && libres(nombre_escrito(_primero(valor))) => push(salen, valor)
+            _ => {}
+        }
+    }
+    dar Atajos { ordenes: quedan, sale: salen[0] ?? nulo }
+}
+
+# Un 'if' cuya respuesta se sabe deja solo la rama que se hace.
+accion _podar(bloque: [Orden], doblador: any) -> [Orden] {
+    fijo quedan: [Orden] = []
+    bucle orden en bloque {
+        fijo rama = segun orden.clase {
+            Or.Si(condicion, a, b) si doblador.vale(condicion) != nulo => si doblador.vale(condicion) == verdadero { a } sino { b }
+            _ => nulo
+        }
+        si rama == nulo {
+            push(quedan, orden)
+            seguir
+        }
+        bucle suya en rama { push(quedan, suya) }
+        # Lo que sigue a un 'return' ya no se hace.
+        si len(rama) > 0 && segun rama[len(rama) - 1].clase { Or.Devuelve(_) | Or.Lanza(_) => verdadero, _ => falso } { parar }
+    }
+    dar quedan
+}
+
+# 'module.exports = Math.max' no hace falta cuando quien lo usa ya sabe qué es.
+accion sin_su_salida(ordenes: [Orden]) -> [Orden] => filter(ordenes, \orden => segun orden.clase {
+    Or.Asigna([Ex.Campo(Ex.Nombre("module"), "exports", _)], "=", valor, _, _) => valor == nulo || !_es_del_lenguaje(valor)
+    _ => verdadero
+})
+
+# Los que nacen con un verdadero o falso escrito por alguien: 'const DEPURAR = true'.
+accion _escritos_asi(ordenes: [Orden]) -> [text] => reducir(ordenes, [], \todos, o => segun o.clase {
+    Or.Asigna([Ex.Nombre(nombre)], "=", Ex.Logico(_), _, _) => [...todos, nombre]
+    _ => todos
+})
+
+accion _atajo_de(orden: Orden, nombres: any, trae: accion(text) -> any, dichos: [text]) -> map? => segun orden.clase {
+    # Lo que resultó de una pregunta sobre lo que hay: 'hayModulos && …'.
+    Or.Asigna([Ex.Nombre(nombre)], "=", Ex.Logico(dicho), _, cual) si contains(["var", "let", "const"], cual) && nombres.veces[nombre] == 1 && !contains(dichos, nombre) => { nombre: nombre, es: Ex.Logico(dicho) }
+    Or.Asigna([Ex.Nombre(nombre)], "=", valor, _, cual) si valor != nulo && contains(["var", "let", "const"], cual) && nombres.veces[nombre] == 1 && _es_del_lenguaje(valor) && (nombres.veces[nombre_escrito(_primero(valor))] ?? 0) == 0 => { nombre: nombre, es: valor }
+    # 'var Symbol = root.Symbol': es el mismo de siempre.
+    Or.Asigna([Ex.Nombre(nombre)], "=", Ex.Campo(Ex.Nombre(raiz), suyo, _), _, cual) si raiz == OBJETO_GLOBAL && suyo == nombre && cual != "" && nombres.veces[nombre] == 1 && contains(_QUE_EXISTEN, suyo) => { nombre: nombre, es: Ex.Nombre(nombre) }
+    Or.Importa(modulo, [], nombre) si nombre != nulo && (nombres.veces[nombre] ?? 0) <= 1 => _importado(nombre, trae(modulo))
+    _ => nulo
+}
+
+accion _importado(nombre: text, suyo: any) -> map? => si suyo == nulo { nulo } sino { { nombre: nombre, es: suyo } }
+
+accion _es_del_lenguaje(expr: Ex) -> bool => segun expr {
+    Ex.Nombre(nombre) => contains(_QUE_EXISTEN, nombre) && !contains(_SOLO_POR_DENTRO, nombre) || contains([_DEL_MODULO, _LO_EXPORTADO], nombre)
+    Ex.Campo(objeto, _, falso) => _es_del_lenguaje(objeto) && segun objeto { Ex.Nombre(n) => !contains([OBJETO_GLOBAL, _DEL_MODULO, _LO_EXPORTADO], n), _ => verdadero }
+    Ex.Logico(_) => falso
+    _ => falso
+}
+
+estructura _Doblador {
+    es_libre: accion(text) -> bool,
+    atajos: map,
+    # Qué exporta otro archivo, si es algo del lenguaje.
+    trae: accion(text) -> any
+
+    accion expr(self, e: Ex) -> Ex {
+        dar segun e {
+            Ex.Nombre(nombre) si contains(self.atajos, nombre) => self.atajos[nombre]
+            Ex.Llamada(Ex.Nombre("require"), [Ex.Texto(modulo)], _, _) => self.trae(modulo) ?? e
+            Ex.Nombre("global" | "globalThis") si self.es_libre(nombre_escrito(e)) => Ex.Nombre(OBJETO_GLOBAL)
+            Ex.Llamada(Ex.Llamada(Ex.Nombre("Function"), [Ex.Texto("return this")], _, _), [], _, _) => Ex.Nombre(OBJETO_GLOBAL)
+            # root.Symbol es Symbol.
+            Ex.Campo(Ex.Nombre(objeto), nombre, _) si objeto == OBJETO_GLOBAL && self.es_libre(nombre) && (contains(_QUE_EXISTEN, nombre)) => Ex.Nombre(nombre)
+            Ex.Campo(Ex.Nombre(objeto), "exports", _) si objeto == _DEL_MODULO => Ex.Nombre(_LO_EXPORTADO)
+            Ex.Campo(Ex.Nombre(objeto), "nodeType", _) si objeto == _DEL_MODULO || objeto == _LO_EXPORTADO => Ex.Nombre("undefined")
+            Ex.Unaria("typeof", Ex.Nombre(nombre)) si contains([OBJETO_GLOBAL, _DEL_MODULO, _LO_EXPORTADO], nombre) => Ex.Texto("object")
+            Ex.Campo(Ex.Nombre("exports" | "module"), "nodeType", _) => Ex.Nombre("undefined")
+            Ex.Unaria("typeof", Ex.Nombre("exports" | "module")) => Ex.Texto("object")
+            Ex.Unaria("typeof", Ex.Nombre("self" | "window" | "define" | "document")) si self.es_libre(nombre_escrito(e)) => Ex.Texto("undefined")
+            Ex.Unaria("typeof", Ex.Nombre(nombre)) si self.es_libre(nombre) && contains(["Symbol", "Map", "Set", "Promise", "WeakMap", "Object", "Array"], nombre) => Ex.Texto("function")
+            Ex.Unaria("!", dentro) si self.vale(dentro) != nulo => Ex.Logico(self.vale(dentro) == falso)
+            Ex.Compara(a, [{ op, valor }]) => self.compara(e, a, op, valor)
+            Ex.Logica(a, op, b) => self.logica(e, a, op, b)
+            Ex.Eleccion(c, a, b) si self.vale(c) != nulo => si self.vale(c) == verdadero { a } sino { b }
+            _ => e
+        }
+    }
+
+    accion compara(self, entera: Ex, a: Ex, op: text, b: Ex) -> Ex {
+        fijo es_igual = starts_with(op, "=")
+        si !contains(["==", "===", "!=", "!=="], op) { dar entera }
+        fijo son = [a, b]
+        fijo iguales = segun a {
+            Ex.Texto(x) => segun b { Ex.Texto(y) => x == y, _ => nulo }
+            _ si son[0] == son[1] && self.vale(a) == verdadero && _es_del_lenguaje(a) => verdadero
+            _ => nulo
+        }
+        dar si iguales == nulo { entera } sino { Ex.Logico(iguales == es_igual) }
+    }
+
+    accion logica(self, entera: Ex, a: Ex, op: text, b: Ex) -> Ex {
+        fijo vale = self.vale(a)
+        si vale == nulo || op == "??" { dar entera }
+        # 'typeof exports == "object" && exports' vale lo que se exporta.
+        dar si op == "&&" { si vale == verdadero { self.del_modulo(b) } sino { a } } sino si vale == verdadero { a } sino { b }
+    }
+
+    accion del_modulo(self, e: Ex) -> Ex => segun e {
+        Ex.Nombre("exports") => Ex.Nombre(_LO_EXPORTADO)
+        Ex.Nombre("module") => Ex.Nombre(_DEL_MODULO)
+        _ => e
+    }
+
+    # Si se sabe que algo es verdadero o falso.
+    accion vale(self, e: Ex) -> bool? => segun e {
+        Ex.Logico(dicho) => dicho
+        Ex.Nombre("undefined") => falso
+        Ex.Nada => falso
+        Ex.Nombre(nombre) => si contains([_DEL_MODULO, _LO_EXPORTADO], nombre) || contains(_QUE_EXISTEN, nombre) && self.es_libre(nombre) { verdadero } sino { nulo }
+        Ex.Campo(_, nombre, _) si _es_del_lenguaje(e) && self.vale(_primero(e)) == verdadero => si contains(_NO_ESTAN, nombre) { falso } sino { verdadero }
+        _ => nulo
+    }
+}
+
+fijo _NO_ESTAN = ["nodeType", "TYPED_ARRAY_SUPPORT", "species"]
+
+accion _primero(e: Ex) -> Ex => segun e {
+    Ex.Campo(objeto, _, _) => _primero(objeto)
+    _ => e
+}
+
+accion nombre_escrito(e: Ex) -> text => segun e {
+    Ex.Nombre(nombre) => nombre
+    Ex.Unaria(_, Ex.Nombre(nombre)) => nombre
+    _ => ""
+}
+
+# Cuántas veces un archivo declara o cambia cada nombre, en cualquier parte.
+estructura _Nombres {
+    veces: map = {}
+
+    accion uno(self, nombre: text) { self.veces[nombre] = (self.veces[nombre] ?? 0) + 1 }
+
+    accion varios(self, destino: Ex) { bucle nombre en nombres_de(destino) { self.uno(nombre) } }
+
+    accion de_funcion(self, f: Funcion) {
+        si f.nombre != "" { self.uno(f.nombre) }
+        bucle p en f.parametros { self.varios(p.nombre) }
+    }
+
+    accion mirar(self, ordenes: [Orden]) {
+        cada_expresion(ordenes, \e {
+            segun e {
+                Ex.Anonima(f) => {
+                    self.de_funcion(f)
+                    self.en_bloque(f.cuerpo)
+                }
+                Ex.AsignaValor(destino, _, _) => self.varios(destino)
+                Ex.Cambia(destino, _, _) => self.varios(destino)
+                _ => {}
+            }
+        })
+        self.en_bloque(ordenes)
+    }
+
+    accion en_bloque(self, ordenes: [Orden]) {
+        bucle orden en ordenes {
+            segun orden.clase {
+                Or.Asigna(destinos, _, _, _, cual) => { si cual != "campo" && cual != "static" { bucle d en destinos { self.varios(d) } } }
+                Or.Recorre(destino, _, _, _, _) => self.varios(destino)
+                Or.Define(f) => {
+                    self.de_funcion(f)
+                    self.en_bloque(f.cuerpo)
+                }
+                Or.DefineClase(definida) => {
+                    self.uno(definida.nombre)
+                    bucle miembro en definida.cuerpo {
+                        segun miembro.clase {
+                            Or.Define(f) => {
+                                bucle p en f.parametros { self.varios(p.nombre) }
+                                self.en_bloque(f.cuerpo)
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Or.Intenta(_, atrapados, _, _) => { bucle a en atrapados { si a.nombre != nulo { self.uno(a.nombre) } } }
+                Or.Importa(_, varios, alias) => {
+                    si alias != nulo { self.uno(alias) }
+                    bucle v en varios { self.uno(v.alias ?? v.nombre) }
+                }
+                _ => {}
+            }
+            bucle bloque en bloques_de(orden) { self.en_bloque(bloque) }
+        }
+    }
+}

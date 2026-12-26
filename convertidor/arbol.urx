@@ -13,6 +13,8 @@ opciones Ex {
     Entero(cifras: text),
     Decimal(cifras: text),
     Texto(valor: text),
+    # b"abc" de Python: cada letra es un byte.
+    Bytes(valor: text),
     Plantilla(partes: [Parte]),
     Logico(valor: bool),
     Nada,

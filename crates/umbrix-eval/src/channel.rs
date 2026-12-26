@@ -4,7 +4,7 @@
 use crate::snapshot::Snapshot;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,59 @@ pub struct Channel {
     changed: Condvar,
     /// Values that may wait to be received; sending more makes the sender wait.
     capacity: usize,
+}
+
+/// What a thread that waits without a limit needs to go on.
+#[derive(Clone, Copy, PartialEq)]
+enum Needs {
+    Value,
+    Room,
+}
+
+/// The channels where someone waits without a limit, by the number of each wait.
+#[derive(Default)]
+struct Waits {
+    next: u64,
+    open: HashMap<u64, (Arc<Channel>, Needs)>,
+}
+
+fn waits() -> MutexGuard<'static, Waits> {
+    static ALL: OnceLock<Mutex<Waits>> = OnceLock::new();
+    ALL.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One of them, which ends when it goes out of scope.
+struct Wait(u64);
+
+impl Wait {
+    fn note(channel: &Arc<Channel>, needs: Needs) -> Self {
+        let mut all = waits();
+        all.next += 1;
+        let id = all.next;
+        all.open.insert(id, (Arc::clone(channel), needs));
+        Self(id)
+    }
+}
+
+impl Drop for Wait {
+    fn drop(&mut self) {
+        waits().open.remove(&self.0);
+    }
+}
+
+/// How many threads wait for something that only another thread could do. If those are all the
+/// ones that are left, they will wait forever.
+pub fn stuck() -> usize {
+    let all = waits();
+    let is_stuck = |(channel, needs): &(Arc<Channel>, Needs)| {
+        let state = channel.lock();
+        !state.closed
+            && match needs {
+                Needs::Value => state.waiting.is_empty(),
+                Needs::Room => state.waiting.len() >= channel.capacity,
+            }
+    };
+    all.open.values().filter(|w| is_stuck(w)).count()
 }
 
 pub enum Received {
@@ -42,8 +95,15 @@ impl Channel {
     }
 
     /// Returns false if the channel is closed.
-    pub fn send(&self, value: Snapshot) -> bool {
+    pub fn send(self: &Arc<Self>, value: Snapshot) -> bool {
+        // It ends after giving back the channel: `stuck` takes them in the other order.
+        let mut _wait = None;
         let mut state = self.lock();
+        if !state.closed && state.waiting.len() >= self.capacity {
+            drop(state);
+            _wait = Some(Wait::note(self, Needs::Room));
+            state = self.lock();
+        }
         while !state.closed && state.waiting.len() >= self.capacity {
             state = self
                 .changed
@@ -58,9 +118,15 @@ impl Channel {
         true
     }
 
-    pub fn receive(&self, limit: Option<Duration>) -> Received {
+    pub fn receive(self: &Arc<Self>, limit: Option<Duration>) -> Received {
         let until = limit.map(|l| Instant::now() + l);
+        let mut _wait = None;
         let mut state = self.lock();
+        if until.is_none() && state.waiting.is_empty() && !state.closed {
+            drop(state);
+            _wait = Some(Wait::note(self, Needs::Value));
+            state = self.lock();
+        }
         loop {
             if let Some(value) = state.waiting.pop_front() {
                 self.changed.notify_all();

@@ -125,14 +125,15 @@ estructura Hoja {
     }
 
     accion bloque(self, inicio: text, adentro: accion(), final: text = "\}") {
+        fijo primero = len(self.renglones)
         self.poner(inicio)
         self.nivel += 1
         fijo antes = len(self.renglones)
         adentro()
         self.nivel -= 1
         si len(self.renglones) == antes {
-            # Un bloque vacío va en una línea.
-            pop(self.renglones)
+            # Un bloque vacío se cierra donde se abrió.
+            bucle mientras len(self.renglones) > primero { pop(self.renglones) }
             self.poner(inicio + final)
         } sino {
             self.poner(final)

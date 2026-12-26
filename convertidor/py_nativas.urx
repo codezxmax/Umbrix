@@ -1,0 +1,383 @@
+###
+  Llamadas: las acciones del programa, y las que trae Umbrix con lo que les corresponde en
+  Python. Las que Python no tiene están en 'nucleo.py', con el nombre de su módulo delante:
+  'fs.read' es 'fs_read'.
+###
+
+usar "std/collections"
+usar "../compiler/arbol"
+usar "py_escritor"
+usar "py_expresiones"
+usar "py_hoja"
+usar "py_nombres"
+usar "py_sabe"
+usar "py_tipos"
+
+# Un argumento ya escrito, con lo que se sabe de él. Sin expresión si no estaba en el programa.
+estructura _Dado {
+    py: Py,
+    tipo: text,
+    x: Expr? = nulo
+
+    accion t(self) -> text => self.py.t
+
+    accion con(self, fuerza: int) -> text => con_fuerza(self.py, fuerza)
+}
+
+accion _dado(e: Escritor, x: Expr) -> _Dado => _Dado { py: expr(e, x), tipo: e.tipo(x), x: x }
+
+# Los nombres en español de las acciones nativas.
+fijo _EN_ESPANOL = {
+    ordenar: "sort", ordenar_por: "sort_by", claves: "keys", valores: "values", quitar: "remove", cortar: "slice",
+    posicion: "index_of", fallar: "fail", intentar: "attempt", esperar: "wait", rango: "range", "__rango": "range",
+    formatear: "format", "__formatear": "format", reducir: "reduce", codigo: "char_code", caracter: "from_code"
+}
+
+accion en_ingles(nombre: text) -> text => _EN_ESPANOL[nombre] ?? nombre
+
+fijo _MODULOS = ["math", "fs", "path", "json", "csv", "time", "crypto", "regex", "http", "web", "os", "sqlite", "canal", "umbrix", "externo", "bits", "bytes", "xml", "imagen", "tensor", "lienzo"]
+
+# 'math' en 'math.sqrt', o un texto vacío si el objeto no es un módulo de Umbrix.
+accion modulo_nativo(e: Escritor, objeto: Expr) -> text => segun objeto.clase {
+    ClaseExpr.Nombre(nombre) si !contains(e.nombres.variables, nombre) && contains(_MODULOS, nombre) => nombre
+    _ => ""
+}
+
+# Lo que define el archivo de apoyo.
+accion _definidas() -> map<text, bool> {
+    fijo hay: map<text, bool> = {}
+    bucle nombre en regex.find_all("(?m)^(?:def|class) (\\w+)", umbrix.recurso("py/nucleo.py")) { hay[nombre] = verdadero }
+    hay["SIN_DAR"] = verdadero
+    dar hay
+}
+
+fijo _DEFINIDAS = _definidas()
+
+# ---------- Llamadas ----------
+
+accion _sueltos(argumentos: [Expr]) -> bool => todos(argumentos, \a => segun a.clase {
+    ClaseExpr.Esparcido | ClaseExpr.ConNombre => falso
+    _ => verdadero
+})
+
+accion _escritos(e: Escritor, argumentos: [Expr]) -> text => join(map(argumentos, \a => expr(e, a).t), ", ")
+
+accion llamada(e: Escritor, funcion: Expr, argumentos: [Expr], x: Expr) -> Py {
+    segun funcion.clase {
+        ClaseExpr.Nombre(nombre) si !contains(e.nombres.variables, nombre) => {
+            si !_sueltos(argumentos) { dar py("{nombre_como_valor(e, nombre, funcion).t}({_escritos(e, argumentos)})") }
+            dar _nativa(e, en_ingles(nombre), argumentos, x)
+        }
+        ClaseExpr.Campo(objeto, nombre) => {
+            fijo modulo = modulo_nativo(e, objeto)
+            si modulo != "" && _sueltos(argumentos) {
+                dar de_modulo(e, modulo, nombre, map(argumentos, \a => _dado(e, a)), x)
+            }
+            fijo grupo = e.variable_de(objeto)
+            si grupo?.clase == ClaseDeNombre.Opciones {
+                dar py("{expr(e, objeto).t}.{campo_seguro(nombre)}({_escritos(e, argumentos)})")
+            }
+            # De algo sin tipo se espera el método que alguna estructura tiene.
+            # Si además algún mapa guarda una acción con ese nombre, se sabe al correr.
+            si e.tipo(objeto) == "" && contains(e.nombres.metodos, nombre) && !contains(e.nombres.en_mapas, nombre) {
+                dar py("{expr_con(e, objeto, LLAMA)}.{campo_seguro(nombre)}({_escritos(e, argumentos)})")
+            }
+        }
+        _ => {}
+    }
+    dar py("{expr_con(e, funcion, LLAMA)}({_escritos(e, argumentos)})")
+}
+
+# Una acción dada, por su nombre, aplicada a un elemento: 'upper' es 'x.upper()'.
+accion aplicada(e: Escritor, dada: Expr, elemento: text, tipo: text) -> text {
+    dar segun dada.clase {
+        ClaseExpr.Nombre(nombre) si !contains(e.nombres.variables, nombre) =>
+            _nativa_con(e, en_ingles(nombre), [_Dado { py: py(elemento), tipo: tipo }], dada).t
+        _ => "{expr_con(e, dada, LLAMA)}({elemento})"
+    }
+}
+
+# ---------- Una acción nativa como un valor ----------
+
+fijo _COMO_VALOR = {
+    len: "len", int: "int", float: "float", upper: "str.upper", lower: "str.lower", trim: "str.strip", from_code: "chr"
+}
+
+accion nombre_como_valor(e: Escritor, nombre: text, x: Expr) -> Py {
+    fijo variable = e.nombres.variables[nombre] ?? nulo
+    si variable != nulo {
+        fijo escrita = e.nombrar(nombre)
+        dar py(si variable.celda { escrita + ".valor" } sino { escrita })
+    }
+    si contains(_MODULOS, nombre) { dar py(e.ayuda("no_disponible") + "({escrito(nombre, e.comilla)})") }
+    dar nativa_como_valor(e, "", en_ingles(nombre), x)
+}
+
+accion nativa_como_valor(e: Escritor, modulo: text, nombre: text, x: Expr) -> Py {
+    si modulo == "math" && (nombre == "pi" || nombre == "e") { dar py("{e.modulo("math")}.{nombre}") }
+    si modulo == "" && contains(_COMO_VALOR, nombre) { dar py(_COMO_VALOR[nombre]) }
+    fijo ayuda = _ayuda_de(modulo, nombre)
+    si contains(_DEFINIDAS, ayuda) { dar py(e.ayuda(ayuda)) }
+    # Con tantos parámetros como pide.
+    fijo cuantos = _cuantos(modulo, nombre)
+    fijo nombres = cortar(["a", "b", "c", "d"], 0, cuantos)
+    fijo dados = map(nombres, \n => _Dado { py: py(n), tipo: "" })
+    fijo hecho = si modulo == "" { _nativa_con(e, nombre, dados, x) } sino { de_modulo(e, modulo, nombre, dados, x) }
+    dar py("lambda {join(nombres, ", ")}: {hecho.t}", LAMBDA)
+}
+
+accion _cuantos(modulo: text, nombre: text) -> int => segun nombre {
+    "replace" | "reduce" => 3
+    "push" | "split" | "join" | "contains" | "starts_with" | "ends_with" | "map" | "filter" | "remove" | "index_of" => 2
+    "sort_by" | "slice" | "format" | "min" | "max" | "pow" | "y" | "o" | "xor" | "izquierda" | "derecha" | "random_int" => 2
+    "random" => 0
+    _ => 1
+}
+
+fijo _AYUDAS = {
+    say: "decir", print: "imprimir", input: "leer_linea", text: "texto", type_of: "tipo_de", sum: "sumar", sort: "ordenar",
+    sort_by: "ordenar_por", keys: "claves", values: "valores", remove: "quitar", index_of: "posicion", fail: "fallar",
+    attempt: "intentar", wait: "esperar", range: "rango", format: "formatear", split: "partir"
+}
+
+accion _ayuda_de(modulo: text, nombre: text) -> text => segun modulo {
+    "" => _AYUDAS[nombre] ?? nombre
+    "json" => segun nombre {
+        "parse" => "leer_json"
+        _ => "a_json"
+    }
+    _ => "{modulo}_{nombre}"
+}
+
+# ---------- Las que están en todas partes ----------
+
+accion _nativa(e: Escritor, nombre: text, argumentos: [Expr], x: Expr) -> Py {
+    segun nombre {
+        # Estas se escriben de otra forma según lo que reciben.
+        "map" | "filter" => {
+            fijo dentro = generador(e, x)
+            si dentro != nulo { dar py("[{dentro}]") }
+            fijo [origen, accion_dada] = argumentos
+            fijo dada = expr_con(e, accion_dada, LLAMA)
+            si nombre == "map" { dar py("[{dada}(x) for x in {recorrible(e, origen)}]") }
+            dar py("[x for x in {recorrible(e, origen)} if {dada}(x)]")
+        }
+        "sum" si e.tipo(argumentos[0]) == "[int]" => dar py("sum({_recorrido_o_todo(e, argumentos[0])})")
+        "sum" => dar py("{e.ayuda("sumar")}({_recorrido_o_todo(e, argumentos[0])})")
+        "join" => dar _unir(e, argumentos[0], argumentos[1])
+        "len" si es_forma(e.tipo(argumentos[0])) => dar py("len(vars({expr(e, argumentos[0]).t}))")
+        "sort" | "sort_by" => dar _ordenar(e, argumentos)
+        "contains" => dar contiene(e, argumentos[0], argumentos[1], falso)
+        "text" => dar como_texto(e, argumentos[0])
+        "range" => dar py("list({_rango_nativo(e, argumentos)})")
+        "attempt" => {
+            fijo antes = e.en_intento
+            e.en_intento = verdadero
+            fijo dentro = expr(e, argumentos[0]).t
+            e.en_intento = antes
+            dar py("{e.ayuda("intentar")}({dentro})")
+        }
+        "reduce" => dar py("{e.modulo("functools")}.reduce({expr(e, argumentos[2]).t}, {recorrible(e, argumentos[0])}, {expr(e, argumentos[1]).t})")
+        "say" => dar py("print({join(map(argumentos, \a => _para_mostrar(e, a)), ", ")})")
+        "print" => dar py("print({join([...map(argumentos, \a => _para_mostrar(e, a)), "end=\"\""], ", ")})")
+        "__externo" => dar _de_otro_lenguaje(e, argumentos, x)
+        "__externo_c" => {
+            e.nota(x.lugar, "Las bibliotecas de C se usan en Python con 'ctypes': esta parte hay que escribirla a mano")
+            dar py("{e.ayuda("no_disponible")}(\"externo\")")
+        }
+        _ => {}
+    }
+    dar _nativa_con(e, nombre, map(argumentos, \a => _dado(e, a)), x)
+}
+
+accion _para_mostrar(e: Escritor, a: Expr) -> text => si contains(["int", "text"], e.tipo(a)) { expr(e, a).t } sino { como_texto(e, a).t }
+
+accion _recorrido_o_todo(e: Escritor, x: Expr) -> text => generador(e, x) ?? expr(e, x).t
+
+accion _rango_nativo(e: Escritor, argumentos: [Expr]) -> text =>
+    si len(argumentos) == 2 { "range({_escritos(e, argumentos)})" } sino { rango_con_paso(e, argumentos) }
+
+accion _nativa_con(e: Escritor, nombre: text, dados: [_Dado], x: Expr) -> Py {
+    fijo a = dados[0] ?? _Dado { py: py("None"), tipo: "void" }
+    fijo b = dados[1] ?? a
+    fijo todos_juntos = join(map(dados, \d => d.t()), ", ")
+    fijo es_texto = a.tipo == "text"
+    segun nombre {
+        "len" | "int" | "float" => dar py("{nombre}({a.t()})")
+        "push" => dar py("{a.con(LLAMA)}.append({b.t()})")
+        "pop" => dar py("{a.con(LLAMA)}.pop()")
+        "upper" | "lower" => dar py("{a.con(LLAMA)}.{nombre}()")
+        "trim" => dar py("{a.con(LLAMA)}.strip()")
+        "replace" => dar py("{a.con(LLAMA)}.replace({b.t()}, {dados[2].t()})")
+        "starts_with" => dar py("{a.con(LLAMA)}.startswith({b.t()})")
+        "ends_with" => dar py("{a.con(LLAMA)}.endswith({b.t()})")
+        "reverse" => dar py("{a.con(LLAMA)}[::-1]")
+        "contains" => dar py("{b.con(COMPARA + 1)} in {a.con(COMPARA + 1)}", COMPARA)
+        "from_code" => dar py("chr({a.t()})")
+        "char_code" => dar py("ord({_primera_letra(a)})")
+        "text" => dar segun a.tipo {
+            "text" => a.py
+            "int" => py("str({a.t()})")
+            _ => py("{e.ayuda("texto")}({a.t()})")
+        }
+        "split" => {
+            si b.t() == "\"\"" || b.t() == "''" { dar py("list({a.t()})") }
+            si b.x != nulo && _es_texto_fijo(b.x) { dar py("{a.con(LLAMA)}.split({b.t()})") }
+        }
+        "slice" => dar py("{a.con(LLAMA)}[{_corte(dados)}]")
+        "keys" si es_mapa(a.tipo) => dar py("list({a.t()})")
+        "values" si es_mapa(a.tipo) => dar py("list({a.con(LLAMA)}.values())")
+        "index_of" si es_texto => dar py("{a.con(LLAMA)}.find({b.t()})")
+        "remove" si es_mapa(a.tipo) || b.tipo == "text" => dar py("{a.con(LLAMA)}.pop({b.t()})")
+        "remove" si es_lista(a.tipo) && a.x != nulo && b.x != nulo => {
+            fijo puesto = indice_seguro(e, a.x, b.x)
+            si puesto != nulo { dar py("{a.con(LLAMA)}.pop({si puesto == "-1" { "" } sino { puesto }})") }
+        }
+        "join" => dar py("{b.con(LLAMA)}.join(map({e.ayuda("texto")}, {a.t()}))")
+        "sort_by" => dar py("{e.ayuda("ordenar_por")}({todos_juntos})")
+        "map" => dar py("[{b.con(LLAMA)}(x) for x in {a.con(O)}]")
+        "filter" => dar py("[x for x in {a.con(O)} if {b.con(LLAMA)}(x)]")
+        "reduce" => dar py("{e.modulo("functools")}.reduce({dados[2].t()}, {a.t()}, {b.t()})")
+        _ => {}
+    }
+    dar _con_ayuda(e, "", nombre, todos_juntos, x)
+}
+
+accion _es_texto_fijo(x: Expr) -> bool => segun x.clase {
+    ClaseExpr.Texto(valor) => valor != ""
+    _ => falso
+}
+
+# 'ord' pide una sola letra.
+accion _primera_letra(a: _Dado) -> text {
+    fijo x = a.x
+    si x == nulo { dar "{a.con(LLAMA)}[0]" }
+    dar segun x.clase {
+        ClaseExpr.Indice => a.t()
+        ClaseExpr.Texto(valor) si len(valor) == 1 => a.t()
+        _ => "{a.con(LLAMA)}[0]"
+    }
+}
+
+accion _corte(dados: [_Dado]) -> text {
+    fijo desde = si dados[1].t() == "0" { "" } sino { dados[1].con(ELIGE + 1) }
+    fijo hasta = si len(dados) < 3 || dados[2].t() == "None" { "" } sino { dados[2].con(ELIGE + 1) }
+    dar "{desde}:{hasta}"
+}
+
+accion _con_ayuda(e: Escritor, modulo: text, nombre: text, argumentos: text, x: Expr) -> Py {
+    fijo ayuda = _ayuda_de(modulo, nombre)
+    si contains(_DEFINIDAS, ayuda) { dar py("{e.ayuda(ayuda)}({argumentos})") }
+    fijo completo = si modulo == "" { nombre } sino { "{modulo}.{nombre}" }
+    e.nota(x.lugar, "'{completo}' no tiene equivalente en Python: el programa se detiene si llega ahí")
+    dar py("{e.ayuda("no_disponible")}({escrito(completo, e.comilla)})")
+}
+
+# 'x in xs', que sirve para listas, textos y mapas.
+accion contiene(e: Escritor, donde: Expr, que: Expr, negado: bool) -> Py =>
+    py("{expr_con(e, que, COMPARA + 1)} {si negado { "not in" } sino { "in" }} {_donde(e, donde)}", COMPARA)
+
+accion _donde(e: Escritor, donde: Expr) -> text => segun donde.clase {
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("keys" | "claves") }, _) => recorrible(e, donde)
+    ClaseExpr.Binaria(_, "..", _) => recorrible(e, donde)
+    _ => expr_con(e, donde, COMPARA + 1)
+}
+
+accion _unir(e: Escritor, lista: Expr, entre: Expr) -> Py {
+    fijo elemento = elemento_de(e.tipo(lista))
+    fijo separador = expr_con(e, entre, LLAMA)
+    si elemento == "text" { dar py("{separador}.join({_recorrido_o_todo(e, lista)})") }
+    fijo dentro = generador(e, lista)
+    fijo como = si elemento == "int" { "str" } sino { e.ayuda("texto") }
+    dar py("{separador}.join(map({como}, {si dentro == nulo { expr(e, lista).t } sino { "({dentro})" }}))")
+}
+
+accion _ordenar(e: Escritor, argumentos: [Expr]) -> Py {
+    fijo lista = argumentos[0]
+    fijo dentro = generador(e, lista)
+    fijo de = dentro ?? expr(e, lista).t
+    fijo coma = si dentro == nulo { de } sino { "({de})" }
+    si len(argumentos) == 1 {
+        fijo elemento = elemento_de(e.tipo(lista))
+        si contains(["int", "float", "bool"], elemento) { dar py("sorted({de})") }
+        dar py("sorted({coma}, key={e.ayuda("orden")})")
+    }
+    fijo por = argumentos[1]
+    segun por.clase {
+        ClaseExpr.Lambda([parametro], [{ clase: ClaseOrden.Dar(valor) }]) si valor != nulo => {
+            fijo hecho = expr(e, por)
+            si starts_with(hecho.t, "lambda") {
+                si contains(["int", "float", "bool"], e.tipo(valor)) { dar py("sorted({coma}, key={hecho.t})") }
+                fijo partes = split(hecho.t, ": ")
+                fijo cabeza = partes[0]
+                dar py("sorted({coma}, key={cabeza}: {e.ayuda("orden")}({join(cortar(partes, 1), ": ")}))")
+            }
+            dar py("{e.ayuda("ordenar_por")}({coma}, {hecho.t})")
+        }
+        _ => dar py("{e.ayuda("ordenar_por")}({coma}, {expr(e, por).t})")
+    }
+}
+
+# 'usar python "numpy" como np' en medio de una expresión.
+accion _de_otro_lenguaje(e: Escritor, argumentos: [Expr], x: Expr) -> Py {
+    fijo [lenguaje, nombre] = map(argumentos, \a => segun a.clase {
+        ClaseExpr.Texto(valor) => valor
+        _ => ""
+    })
+    si lenguaje == "python" { dar py("{e.modulo("importlib")}.import_module({escrito(nombre, e.comilla)})") }
+    e.nota(x.lugar, "'{nombre}' es una biblioteca de {lenguaje}: en Python hay que buscar otra")
+    dar py("{e.ayuda("no_disponible")}({escrito("{lenguaje} {nombre}", e.comilla)})")
+}
+
+# ---------- Las de los módulos ----------
+
+accion de_modulo(e: Escritor, modulo: text, nombre: text, dados: [_Dado], x: Expr) -> Py {
+    fijo juntos = join(map(dados, \d => d.t()), ", ")
+    fijo hecho = segun modulo {
+        "math" => _de_math(e, nombre, dados, juntos)
+        "bits" => _de_bits(nombre, dados)
+        "externo" => _de_externo(e, nombre, dados, juntos)
+        "time" si nombre == "sleep" => py("{e.modulo("time")}.sleep({dados[0].con(MULTIPLICA)} / 1000)")
+        "os" => segun nombre {
+            "args" => py("{e.modulo("sys")}.argv[1:]")
+            "exit" => py("{e.modulo("sys")}.exit({juntos})")
+            "cwd" si falso => nulo
+            _ => nulo
+        }
+        _ => nulo
+    }
+    dar hecho ?? _con_ayuda(e, modulo, nombre, juntos, x)
+}
+
+accion _de_math(e: Escritor, nombre: text, dados: [_Dado], juntos: text) -> Py? => segun nombre {
+    "min" | "max" | "abs" => py("{nombre}({juntos})")
+    "random" => py("{e.modulo("random")}.random()")
+    "random_int" => py("{e.modulo("random")}.randint({juntos})")
+    "asin" | "acos" => py("{e.ayuda("arco")}(\"{nombre}\", {juntos})")
+    "floor" | "ceil" | "trunc" | "sin" | "cos" | "tan" | "atan" | "atan2" | "sinh" | "cosh" | "tanh" | "log10" | "exp" | "pow" => py("{e.modulo("math")}.{nombre}({juntos})")
+    "sqrt" si _nunca_es_negativo(e, dados[0]) => py("{e.modulo("math")}.sqrt({juntos})")
+    _ => nulo
+}
+
+accion _nunca_es_negativo(e: Escritor, dado: _Dado) -> bool {
+    fijo x = dado.x
+    dar x != nulo && no_es_negativo(e, x)
+}
+
+accion _de_bits(nombre: text, dados: [_Dado]) -> Py? => segun nombre {
+    "y" => py("{dados[0].con(BIT_Y)} & {dados[1].con(BIT_Y + 1)}", BIT_Y)
+    "o" => py("{dados[0].con(BIT_O)} | {dados[1].con(BIT_O + 1)}", BIT_O)
+    "xor" => py("{dados[0].con(BIT_X)} ^ {dados[1].con(BIT_X + 1)}", BIT_X)
+    "no" => py("~{dados[0].con(SIGNO)}", SIGNO)
+    "derecha" => py("{dados[0].con(MUEVE)} >> {dados[1].con(MUEVE + 1)}", MUEVE)
+    _ => nulo
+}
+
+accion _de_externo(e: Escritor, nombre: text, dados: [_Dado], juntos: text) -> Py? => segun nombre {
+    "tupla" => py("tuple({juntos})")
+    "conjunto" => py("set({juntos})")
+    "valor" => dados[0].py
+    "modulo" si dados[0].t() == "\"python\"" => py("{e.modulo("importlib")}.import_module({dados[1].t()})")
+    "corte" => py("slice({juntos})")
+    _ => nulo
+}

@@ -151,7 +151,7 @@ bucle mientras falso { }
 decir clase
 ```
 
-`bucle x en` recorre rangos, listas, textos (letra por letra), mapas (sus claves), canales y las estructuras que tengan la acción `siguiente(self)`, hasta que dé `nulo`. `parar` termina el bucle más cercano, y `seguir` pasa a la vuelta siguiente.
+`bucle x en` recorre rangos, listas, textos (letra por letra), mapas (sus claves), canales y las estructuras que tengan la acción `siguiente(self)`, hasta que dé `nulo`. Si entre los valores puede haber un `nulo`, la estructura declara `proximo(self)`, que da `[valor]`, o `[]` al terminar. `parar` termina el bucle más cercano, y `seguir` pasa a la vuelta siguiente.
 
 ### `segun`
 
@@ -212,7 +212,7 @@ Una estructura define cómo se comporta con los operadores declarando estas acci
 | `comparar` → `int` (negativo, 0 o positivo) | `<`, `<=`, `>`, `>=` y `ordenar` |
 | `a_texto` → `text` | `decir`, `text()` y `"{x}"` |
 | `con_formato(formato)` → `text` | `"{x:.2}"` |
-| `siguiente` → `T?` | `bucle x en` |
+| `siguiente` → `T?`, o `proximo` → `[T]` | `bucle x en` |
 
 ## 7. Errores
 
@@ -295,7 +295,7 @@ De mayor a menor. Los de una misma fila se agrupan de izquierda a derecha.
 | `\|>` |
 | `??`, `si_falla` |
 
-`&&` y `||` solo evalúan el lado derecho si hace falta. Una llamada `(` o un índice `[` deben empezar en la línea donde termina la expresión; un punto y los demás operadores pueden seguir en la siguiente.
+`+` también une dos textos y dos listas: `[1] + [2]` es una lista nueva, `[1, 2]`. `&&` y `||` solo evalúan el lado derecho si hace falta. `valor["campo"]` lee un campo o un método de una estructura por su nombre. Una llamada `(` o un índice `[` deben empezar en la línea donde termina la expresión; un punto y los demás operadores pueden seguir en la siguiente.
 
 ## 11. Gramática
 

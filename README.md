@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Lenguaje-Umbrix%20(.urx)-0ea5e9?style=flat-square" alt="Umbrix" />
-  <img src="https://img.shields.io/badge/Versi%C3%B3n-v1.5.0-2563eb?style=flat-square" alt="v1.5.0" />
+  <img src="https://img.shields.io/badge/Versi%C3%B3n-v1.6.0-2563eb?style=flat-square" alt="v1.6.0" />
   <img src="https://img.shields.io/badge/Licencia-MIT-22c55e?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/Stdlib-89%20m%C3%B3dulos%20.urx-6366f1?style=flat-square" alt="89 módulos" />
   <img src="https://img.shields.io/badge/Pruebas-1842%20en%20.urx-10b981?style=flat-square" alt="1842 pruebas" />
@@ -30,11 +30,11 @@
 | **Seguridad estilo Rust** | `nulo` solo donde el tipo lo permite, desbordes detectados, casos de `segun` completos, contratos, tareas sin carreras de datos e inmutabilidad por defecto. |
 | **Listo para usuarios finales** | Web (`build --web`) y apps/instaladores de escritorio (`bundle`) funcionan en cualquier PC **sin necesidad de tener Umbrix instalado**. |
 | **Todo incluido (89 módulos)** | Web, WebSockets, sesiones, formularios, tablas sin escribir SQL, decimales exactos, juegos 2D, escritorio nativo, tareas programadas, Excel, PDF, imágenes, QR, APIs, IA/ML, criptografía e instaladores. |
-| **Compatible con otros lenguajes** | Usa bibliotecas de Python, Node y C como si fueran módulos, y `umbrix convertir` pasa a Umbrix programas de Python, JavaScript y TypeScript. |
+| **Compatible con otros lenguajes** | Usa bibliotecas de Python, Node y C como si fueran módulos, y `umbrix convertir` pasa a Umbrix programas de Python, JavaScript y TypeScript, y a Python los de Umbrix. |
 | **Seguro por defecto** | Los datos no se mezclan con el código (`html"..."`, `sql"..."`), `umbrix auditar` encuentra riesgos y `run --aislado` ejecuta sin dejar tocar nada. |
 | **Entrena modelos** | Regresiones, árboles y redes neuronales en tu equipo, sin instalar nada. |
 | **Escrito en sí mismo** | El [compilador de Umbrix](compiler) está hecho en Umbrix y se compila a sí mismo, como los de los lenguajes maduros. |
-| **Extensión oficial de VS Code** | Errores mientras escribes con arreglos de un clic, autocompletado, ir a la definición, renombrar en todo el proyecto, formato y botón ▶ (`umbrix-lang-1.5.0.vsix`). Funciona con `umbrix lsp`, que sirve para cualquier editor. |
+| **Extensión oficial de VS Code** | Errores mientras escribes con arreglos de un clic, autocompletado, ir a la definición, renombrar en todo el proyecto, formato y botón ▶ (`umbrix-lang-1.6.0.vsix`). Funciona con `umbrix lsp`, que sirve para cualquier editor. |
 | **Herramientas completas** | Depurador paso a paso, perfil de rendimiento, pruebas con cobertura, formateador, documentación con buscador y paquetes con versiones fijas. |
 
 ---
@@ -45,11 +45,11 @@
 
 ### Windows (Recomendado)
 
-Descarga y ejecuta **[`Umbrix-Setup-v1.5.0.exe`](https://github.com/codezxmax/Umbrix/releases/tag/v1.5.0)**. Instala automáticamente:
+Descarga y ejecuta **[`Umbrix-Setup-v1.6.0.exe`](https://github.com/codezxmax/Umbrix/releases/tag/v1.6.0)**. Instala automáticamente:
 
 - `umbrix.exe` (con icono oficial azul moderno) y configuración del `PATH`.
 - Los 89 módulos `std/*.urx` en `%USERPROFILE%\.umbrix\std\`.
-- La extensión oficial de VS Code (`umbrix-lang-1.5.0.vsix`) si tienes `code` instalado.
+- La extensión oficial de VS Code (`umbrix-lang-1.6.0.vsix`) si tienes `code` instalado.
 
 ### Linux y macOS
 
@@ -98,7 +98,7 @@ estructura Proyecto {
     accion etiqueta() -> text => "{self.nombre} v{self.version}"
 }
 
-fijo app = Proyecto { nombre: "Umbrix", version: "1.5.0" }
+fijo app = Proyecto { nombre: "Umbrix", version: "1.6.0" }
 fijo total = [1, 2, 3, 4, 5]
     |> map(\x => x * 10)
     |> filter(\x => x > 20)
@@ -137,7 +137,7 @@ desktop_app("Mi App Umbrix", 8090, 960, 640, rutas)
 | `umbrix update [--check]` | Actualiza Umbrix desde GitHub Releases |
 | `umbrix add github:usuario/repo[@v1.0]` | Descarga un paquete, lo agrega a `umbrix.toml` y se importa con `usar "repo"` |
 | `umbrix add python:numpy` / `umbrix add node:lodash` | Agrega al proyecto una biblioteca de otro lenguaje |
-| `umbrix convertir <archivo o carpeta> [-o salida]` | Pasa a Umbrix programas de Python, JavaScript o TypeScript |
+| `umbrix convertir <archivo o carpeta> [-o salida]` | Pasa a Umbrix programas de Python, JavaScript o TypeScript, y a Python los de Umbrix |
 | `umbrix api <openapi.json> [-o cliente.urx]` | Escribe el cliente de una API desde su documento OpenAPI |
 | `umbrix convertir-datos <de> <a>` | Pasa datos entre CSV, Excel, JSON, YAML, XML, SQLite y otros |
 | `umbrix run --aislado <archivo.urx>` | Ejecuta sin dejar tocar archivos, red ni programas |
@@ -181,7 +181,7 @@ desktop_app("Mi App Umbrix", 8090, 960, 640, rutas)
 Umbrix/
 ├── assets/               # Icono oficial azul moderno (.svg, .png, .ico)
 ├── bridges/              # Ejemplos FFI: C, C#, Go, Node.js y Python
-├── convertidor/          # Pasa programas de Python, JavaScript y TypeScript a Umbrix; escrito en Umbrix
+├── convertidor/          # Pasa programas de Python, JavaScript y TypeScript a Umbrix, y de Umbrix a Python; escrito en Umbrix
 ├── compiler/             # El compilador de Umbrix, escrito en Umbrix; se compila a sí mismo
 ├── crates/               # Motor Rust (0 deps externas):
 │   ├── umbrix-ast/       #   Árbol sintáctico abstracto
@@ -220,7 +220,7 @@ Resultado actual verificado:
 ## Interoperabilidad
 
 - **Bibliotecas de otros lenguajes:** `usar python "numpy" como np`, `usar node "lodash"` y `externo "libm" { ... }` para las de C.
-- **Convertir lo que ya tienes:** `umbrix convertir mi_proyecto -o nuevo` pasa a Umbrix programas de Python, JavaScript y TypeScript.
+- **Convertir lo que ya tienes:** `umbrix convertir mi_proyecto -o nuevo` pasa a Umbrix programas de Python, JavaScript y TypeScript. Y de vuelta: `umbrix convertir ventas.urx` escribe un programa de Python que no necesita Umbrix.
 - **Desde Umbrix hacia otros lenguajes:** `puente` / `bridge` y `std/interop.urx` (`py_run`, `js_run`, `ts_run`, `php_run`, `shell_run`).
 - **Desde otros lenguajes hacia Umbrix:** `umbrix_ffi.dll` + `crates/umbrix-ffi/include/umbrix.h` con ejemplos listos en [`bridges/`](bridges): `c_demo.c`, `csharp_demo.cs`, `go_demo.go`, `node_demo.mjs` y `python_demo.py`.
 

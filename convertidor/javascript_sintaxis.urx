@@ -5,6 +5,7 @@
 
 usar "arbol"
 usar "javascript_fichas"
+usar "javascript_previo"
 
 estructura ProgramaJs {
     ordenes: [Orden],
@@ -51,6 +52,9 @@ estructura _AnalizadorJs {
     reexporta: [text] = [],
     # Dentro de 'for (', donde 'in' no es una pregunta.
     sin_en: bool = falso,
+    # Las clases escritas dentro de la expresión que se está leyendo.
+    sueltas: [Clase] = [],
+    numero_de_clase: int = 0,
     hondo: int = 0
 
     accion actual(self) -> FichaJs => self.fichas[self.pos]
@@ -159,7 +163,27 @@ estructura _AnalizadorJs {
         dar [orden]
     }
 
+    # Las clases escritas dentro de una expresión van antes de la orden donde están.
     accion clases_de_orden(self) -> [Or] {
+        fijo antes = self.sueltas
+        self.sueltas = []
+        fijo hechas = self.solo_la_orden()
+        fijo suyas = self.sueltas
+        self.sueltas = antes
+        si len(suyas) == 0 { dar hechas }
+        fijo ultima = suyas[len(suyas) - 1]
+        # 'const Punto = class { … }' le da su nombre.
+        segun hechas {
+            [Or.Asigna([Ex.Nombre(nombre)], "=", Ex.Nombre(clase), _, cual)] si cual != "" && clase == ultima.nombre => {
+                ultima.nombre = nombre
+                dar map(suyas, \c => Or.DefineClase(c))
+            }
+            _ => {}
+        }
+        dar [...map(suyas, \c => Or.DefineClase(c)), ...hechas]
+    }
+
+    accion solo_la_orden(self) -> [Or] {
         fijo ficha = self.actual()
         si ficha.clase == "signo" {
             si ficha.texto == "\{" { dar [Or.Bloque(self.bloque())] }
@@ -168,7 +192,7 @@ estructura _AnalizadorJs {
         si ficha.clase != "nombre" || self.es_tras(1, "=>") { dar self.expresion_sola() }
         si self.es_tras(1, ":") && !contains(_PALABRAS, ficha.texto) {
             self.pos += 2
-            dar [Or.Evalua(Ex.Raro("la etiqueta '{ficha.texto}:' de un bucle")), ...self.clases_de_orden()]
+            dar con_etiqueta(ficha.texto, self.clases_de_orden(), ficha.linea)
         }
         segun ficha.texto {
             "const" si self.es_tras(1, "enum") => {
@@ -200,7 +224,7 @@ estructura _AnalizadorJs {
                 self.pos += 1
                 si self.clase_tras(0) == "nombre" && !self.actual().tras_salto && !self.es("\}") {
                     fijo etiqueta = self.nombre()
-                    dar self.con_final(Or.Evalua(Ex.Raro("'{ficha.texto} {etiqueta}', que sale de un bucle de afuera")))
+                    dar self.con_final(salto_a(ficha.texto, etiqueta))
                 }
                 dar self.con_final(si ficha.texto == "break" { Or.Parar } sino { Or.Seguir })
             }
@@ -570,7 +594,8 @@ estructura _AnalizadorJs {
                 push(marcas, self.actual().texto)
                 self.pos += 1
             }
-        si contains(marcas, "static") && self.es("\{") { dar Or.Evalua(Ex.Raro("un bloque 'static' ({len(self.bloque())} órdenes)")) }
+        # 'static { … }' se hace una vez, después de la clase.
+        si contains(marcas, "static") && self.es("\{") { dar Or.Bloque(self.bloque()) }
         si self.toma("*") { push(marcas, "genera") }
         si self.es("[") {
             self.pos += 1
@@ -584,8 +609,20 @@ estructura _AnalizadorJs {
                 self.termina()
                 dar nulo
             }
-            si !es_iterador { error_de_origen("un miembro de clase con nombre calculado no se convierte", self.linea()) }
-            dar Or.Define(self.resto_de_funcion("__iter__", falso, marcas))
+            fijo es_asincrono = calculado == Ex.Campo(Ex.Nombre("Symbol"), "asyncIterator", falso)
+            fijo nombre = segun calculado {
+                Ex.Texto(escrito) => escrito
+                Ex.Campo(Ex.Nombre("Symbol"), "toPrimitive", _) => "toPrimitive"
+                Ex.Campo(Ex.Nombre("Symbol"), "toStringTag", _) => "toStringTag"
+                Ex.Campo(Ex.Nombre("Symbol"), otro, _) => otro
+                _ => ""
+            }
+            si nombre == "" && !es_iterador { error_de_origen("un miembro de clase con un nombre que se calcula al ejecutar no se convierte", self.linea()) }
+            fijo suyo = si es_iterador || es_asincrono { "__iter__" } sino { nombre }
+            si self.es("(") { dar Or.Define(self.resto_de_funcion(suyo, contains(marcas, "async"), marcas)) }
+            fijo dado = si self.toma("=") { self.expresion() } sino { nulo }
+            self.termina()
+            dar Or.Asigna([Ex.Nombre(suyo)], "=", dado, nulo, si contains(marcas, "static") { "static" } sino { "campo" })
         }
         fijo nombre = self.palabra()
         self.toma("?")
@@ -779,7 +816,7 @@ estructura _AnalizadorJs {
             fijo ficha = self.actual()
             si ficha.clase == "plantilla" && !solo_campos {
                 self.pos += 1
-                expr = Ex.Raro("una plantilla con etiqueta")
+                expr = self.con_etiqueta_de_plantilla(expr, ficha)
                 seguir
             }
             si ficha.clase != "signo" { parar }
@@ -883,7 +920,14 @@ estructura _AnalizadorJs {
             "super" => dar Ex.Nombre("super")
             "function" => dar self.funcion_sin_nombre()
             "async" si self.es("function") => dar self.funcion_sin_nombre()
-            "class" => dar Ex.Raro("una clase dentro de una expresión")
+            "class" => {
+                self.pos -= 1
+                fijo definida = self.clase()
+                self.numero_de_clase += 1
+                definida.nombre = si definida.nombre == "" { "Clase{self.numero_de_clase}" } sino { definida.nombre }
+                push(self.sueltas, definida)
+                dar Ex.Nombre(definida.nombre)
+            }
             "new" => dar self.nueva()
             "import" => dar Ex.Raro("un 'import()' al ejecutar")
             _ => {}
@@ -910,6 +954,22 @@ estructura _AnalizadorJs {
         fijo clase = self.posterior(self.primaria(), verdadero)
         si self.es("<") && self.es_ts { self.datos_de_tipo() }
         dar Ex.Nueva(clase, si self.es("(") { self.datos() } sino { [] })
+    }
+
+    # 'etiqueta`a${x}b`' llama a la función con los textos y los valores.
+    accion con_etiqueta_de_plantilla(self, etiqueta: Ex, ficha: FichaJs) -> Ex {
+        fijo valores = reducir(self.partes(ficha), [], \todos, p => segun p { Parte.Valor(e, _, _) => [...todos, e], _ => todos })
+        si etiqueta == Ex.Campo(Ex.Nombre("String"), "raw", falso) {
+            fijo todas: [Parte] = []
+            bucle i, crudo en ficha.crudos {
+                si crudo != "" { push(todas, Parte.Literal(crudo)) }
+                si i < len(valores) { push(todas, Parte.Valor(valores[i], "", [])) }
+            }
+            dar Ex.Plantilla(todas)
+        }
+        fijo leidos = map(filter(ficha.partes, \p => type_of(p) == "text"), \p => Ex.Texto(p))
+        fijo crudos = map(ficha.crudos, \p => Ex.Texto(p))
+        dar Ex.Llamada(etiqueta, [si crudos == leidos { Ex.Lista(leidos) } sino { Ex.Llamada(Ex.Nombre(" plantilla"), [Ex.Lista(leidos), Ex.Lista(crudos)], [], falso) }, ...valores], [], falso)
     }
 
     accion partes(self, ficha: FichaJs) -> [Parte] {
@@ -957,7 +1017,6 @@ estructura _AnalizadorJs {
         }
         si self.es("(") {
             fijo funcion = self.resto_de_funcion("", contains(marcas, "async"), marcas)
-            si contains(marcas, "get") || contains(marcas, "set") { dar Par { clave: clave, valor: Ex.Raro("un 'get' o 'set' dentro de un objeto") } }
             dar Par { clave: clave, valor: Ex.Anonima(funcion) }
         }
         si self.toma(":") { dar Par { clave: clave, valor: self.expresion() } }

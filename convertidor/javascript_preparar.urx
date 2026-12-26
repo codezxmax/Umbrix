@@ -15,10 +15,11 @@ usar "plan"
 
 # 'clases' son las de los otros archivos del programa.
 accion preparar_javascript(programa: ProgramaJs, clases: map = {}) -> [Orden] {
-    fijo preparador = _Preparador { clases: { ...clases, ...clases_escritas(programa.ordenes) } }
+    fijo ordenes = programa.ordenes
+    fijo preparador = _Preparador { clases: { ...clases, ...clases_escritas(ordenes) } }
     preparador.entrar(verdadero, [])
-    preparador.alcances[0].capturadas = _usados_adentro(programa.ordenes, falso)
-    dar preparador.ordenes(programa.ordenes, falso)
+    preparador.alcances[0].capturadas = _usados_adentro(ordenes, falso)
+    dar preparador.ordenes(ordenes, falso)
 }
 
 # La función que escribe un rango de enteros: 'desde', 'hasta' (sin llegar) y el paso.
@@ -205,8 +206,10 @@ estructura _Preparador {
         dar self.expr(expr, verdadero)
     }
 
-    accion asigna(self, destinos: [Ex], op: text, valor: Ex?, tipo: TipoEscrito?, clase: text) -> [Or] {
+    accion asigna(self, destinos: [Ex], op: text, dado: Ex?, tipo: TipoEscrito?, clase: text) -> [Or] {
         self.va_despues = verdadero
+        # 'const yo = this' en una función suelta.
+        fijo valor = si dado == Ex.Nombre("this") && segun self.esto { Ex.Raro(_) => verdadero, _ => falso } { Ex.Llamada(Ex.Nombre(" sin this"), [], [], falso) } sino { dado }
         si valor == nulo {
             # 'let x;' vale undefined; 'var x;' no cambia lo que ya tenía.
             dar [Or.Asigna(map(destinos, \d => self.destino(d)), "=", Ex.Nombre("undefined"), tipo, clase)]
@@ -295,7 +298,12 @@ estructura _Preparador {
         fijo cuantos = segun destino { Ex.Lista(v) => len(filter(v, \x => x != Ex.Nombre("undefined"))), Ex.Mapa(v) => len(v), _ => 1 }
         si !es_simple && cuantos > 1 {
             fijo nombre = self.temporal(segun destino { Ex.Mapa(_) => "datos", _ => "partes" })
-            push(todas, Or.Asigna([Ex.Nombre(nombre)], "=", valor, nulo, "const"))
+            # Una lista usa los primeros de lo que se reparte, que puede ser un generador.
+            fijo dado = segun destino {
+                Ex.Lista(v) si segun valor { Ex.Llamada(_, _, _, _) => verdadero, _ => falso } => Ex.Llamada(Ex.Nombre(" reparte"), [valor, Ex.Entero(text(len(v))), Ex.Logico(len(filter(v, _es_esparcido)) > 0)], [], falso)
+                _ => valor
+            }
+            push(todas, Or.Asigna([Ex.Nombre(nombre)], "=", dado, nulo, "const"))
             origen = Ex.Nombre(nombre)
         }
         accion poner(suyo: Ex, dado: Ex) {
@@ -358,6 +366,8 @@ estructura _Preparador {
             Ex.Texto(_) => dar []
             Ex.Unaria("void", dentro) => dar self.evalua(dentro)
             Ex.Unaria("delete", dentro) => dar [Or.Borra([self.expr(dentro)])]
+            # 'await promesa.then(…)' termina antes de seguir.
+            Ex.Espera(Ex.Llamada(Ex.Campo(_, "then" | "catch" | "finally", _), _, _, _)) => dar [Or.Evalua(self.expr(valor))]
             Ex.Espera(dentro) => dar self.evalua(dentro)
             # 'cond && f()' y 'cond ? f() : g()' como órdenes son un 'if'.
             Ex.Logica(a, op, b) si op != "??" => {
@@ -549,7 +559,8 @@ estructura _Preparador {
         self.esto = esto
         dato todo = [...prologo, ...cuerpo]
         # Una función solo es dueña de lo que declara: lo demás que cambia es de afuera.
-        fijo ajenas = filter(propias_de(todo), \n => !contains(propias, n))
+        fijo recibe = reducir(parametros, [], \todos, p => [...todos, ...nombres_de(p.nombre)])
+        fijo ajenas = filter(escritas_de(todo), \n => !contains(propias, n) && !contains(recibe, n))
         si len(ajenas) > 0 { todo = [self.hacer(Or.DeAfuera(ajenas)), ...todo] }
         si contains(funcion.marcas, "genera") && !produce(todo) { push(todo, self.hacer(Or.Pasa)) }
         dar Funcion {
@@ -726,6 +737,11 @@ estructura _Preparador {
     accion expr(self, expr: Ex, en_condicion: bool = falso) -> Ex {
         segun expr {
             Ex.Nombre("this") => dar self.esto
+            # En un módulo, el 'this' de una función suelta es undefined.
+            # 'aplicar(f, this, datos)': aquí nadie sabe quién es.
+            Ex.Llamada(f, datos, con_nombre, s) si contains(datos, Ex.Nombre("this")) && segun self.esto { Ex.Raro(_) => verdadero, _ => falso } =>
+                dar self.expr(Ex.Llamada(f, map(datos, \x => si x == Ex.Nombre("this") { Ex.Llamada(Ex.Nombre(" sin this"), [], [], falso) } sino { x }), con_nombre, s))
+            Ex.Unaria("typeof", Ex.Nombre("this")) => dar segun self.esto { Ex.Raro(_) => Ex.Texto("undefined"), _ => Ex.Texto("object") }
             Ex.Campo(_, _, _) si _exportado_como(expr) != expr => dar self.expr(_exportado_como(expr))
             Ex.Nombre(nombre) => {
                 fijo suyo = self.vigente(nombre)
@@ -738,8 +754,18 @@ estructura _Preparador {
             }))
             Ex.Lista(v) => dar Ex.Lista(self.varias(v))
             Ex.Tupla(v) => {
-                # 'a, b' dentro de una expresión: lo primero tendría que hacerse antes.
-                dar Ex.Raro("varias expresiones separadas por comas")
+                # '(a, b)' hace todo y vale lo último.
+                fijo sin_efecto = \x => segun x { Ex.Entero(_) | Ex.Decimal(_) | Ex.Texto(_) | Ex.Nombre(_) | Ex.Logico(_) | Ex.Nada => verdadero, _ => falso }
+                fijo primeras = filter(cortar(v, 0, len(v) - 1), \x => !sin_efecto(x))
+                fijo ultima = v[len(v) - 1]
+                si len(primeras) == 0 { dar self.expr(ultima) }
+                self.anonimas += 1
+                fijo hace = reducir(primeras, [], \todas, x => [...todas, ...map(self.aparte(\() => self.ordenes([self.hacer(Or.Evalua(x))], falso)), \o => o)])
+                fijo valor = self.quizas(\() => self.expr(ultima))
+                fijo cambian = escritas_de(hace)
+                fijo ajenas = si len(cambian) > 0 { [self.hacer(Or.DeAfuera(cambian))] } sino { [] }
+                self.hubo_llamada = verdadero
+                dar Ex.Llamada(Ex.Anonima(Funcion { nombre: "anonima{self.anonimas}", parametros: [], cuerpo: [...ajenas, ...hace, self.hacer(Or.Devuelve(valor))] }), [], [], falso)
             }
             Ex.Mapa(entradas) => {
                 si !_tiene_metodos(entradas) { dar self.mapa(entradas, self.esto) }
@@ -813,6 +839,10 @@ estructura _Preparador {
             }
             push(todas, Par { clave: clave, valor: segun e.valor {
                 Ex.Anonima(funcion) si len(funcion.marcas) > 0 && usa_esto_en(funcion.cuerpo) => self.metodo_de_mapa(funcion, propio)
+                Ex.Llamada(Ex.Nombre(" propiedad"), dos, _, _) => Ex.Llamada(Ex.Nombre(" propiedad"), map(dos, \una => segun una {
+                    Ex.Anonima(funcion) => self.metodo_de_mapa(funcion, propio)
+                    _ => una
+                }), [], falso)
                 _ => self.expr(e.valor)
             } })
         }
@@ -838,7 +868,7 @@ estructura _Preparador {
         fijo suyo = self.destino(destino)
         fijo nombre = segun suyo { Ex.Nombre(n) => n, _ => "" }
         fijo codigo = self.expr(valor)
-        si !self.se_puede || self.hubo_llamada || nombre != "" && contains(self.leidos, nombre) && op == "=" {
+        si !self.se_puede || self.hubo_llamada || nombre != "" && contains(self.leidos, nombre) {
             dar self.enseguida(suyo, [self.hacer(Or.Asigna([suyo], op, codigo, nulo, ""))], suyo)
         }
         push(self.antes, self.hacer(Or.Asigna([suyo], op, codigo, nulo, "")))
@@ -976,6 +1006,7 @@ accion clases_escritas(ordenes: [Orden]) -> map {
         }
     }
     mirar(ordenes)
+    cada_expresion(ordenes, \e { segun e { Ex.Anonima(f) => mirar(f.cuerpo), _ => {} } })
     dar clases
 }
 
@@ -1179,6 +1210,7 @@ accion _contraria(expr: Ex) -> Ex => segun expr {
 # el de afuera.
 accion _tiene_metodos(entradas: [Par]) -> bool => len(filter(entradas, \e => segun e.valor {
     Ex.Anonima(funcion) => len(funcion.marcas) > 0 && usa_esto_en(funcion.cuerpo)
+    Ex.Llamada(Ex.Nombre(" propiedad"), dos, _, _) => len(filter(dos, \una => segun una { Ex.Anonima(f) => usa_esto_en(f.cuerpo), _ => falso })) > 0
     _ => falso
 })) > 0
 
@@ -1391,4 +1423,9 @@ accion _para_adentro(cuerpo: [Orden]) -> bool => alguna(cuerpo, \o => o.clase ==
 accion _sin_un_bloque(cuerpo: [Orden]) -> [Orden] => segun cuerpo {
     [{ clase: Or.Bloque(adentro) }] si len(adentro) > 0 => adentro
     _ => cuerpo
+}
+
+accion _es_esparcido(e: Ex) -> bool => segun e {
+    Ex.Esparcido(_, _) => verdadero
+    _ => falso
 }

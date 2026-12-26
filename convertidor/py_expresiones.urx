@@ -1,0 +1,617 @@
+###
+  Expresiones: cómo se escribe en Python cada valor del programa.
+###
+
+usar "std/collections"
+usar "../compiler/arbol"
+usar "py_escritor"
+usar "py_hoja"
+usar "py_nativas"
+usar "py_nombres"
+usar "py_ordenes"
+usar "py_sabe"
+usar "py_tipos"
+
+accion expr(e: Escritor, x: Expr) -> Py => segun x.clase {
+    ClaseExpr.Entero(valor) => si valor < 0 { py(text(valor), SIGNO) } sino { py(text(valor)) }
+    ClaseExpr.Decimal(valor) => _decimal(e, valor)
+    ClaseExpr.Logico(valor) => py(si valor { "True" } sino { "False" })
+    ClaseExpr.Nulo => py("None")
+    ClaseExpr.Texto(valor) => py(escrito(valor, e.comilla))
+    ClaseExpr.Plantilla(partes) => _plantilla(e, partes, x)
+    ClaseExpr.Nombre(nombre) => nombre_como_valor(e, nombre, x)
+    ClaseExpr.Hueco => py("_")
+    ClaseExpr.Lista(elementos) => _lista(e, elementos)
+    ClaseExpr.Mapa(entradas) => _mapa(e, entradas)
+    ClaseExpr.Esparcido(valor) => py("*" + con_fuerza(expr(e, valor), BIT_O))
+    ClaseExpr.ConNombre(nombre, valor) => py("{nombre_seguro(nombre)}={expr(e, valor).t}")
+    ClaseExpr.Lambda(parametros, cuerpo) => lambda(e, x, parametros, cuerpo)
+    ClaseExpr.Forma(nombre, campos) =>
+        py("{e.nombrar(nombre)}({join(map(campos, \c => "{campo_seguro(c.clave)}={expr(e, c.valor).t}"), ", ")})")
+    ClaseExpr.Campo(objeto, nombre) => campo(e, objeto, nombre, x)
+    ClaseExpr.CampoOpcional(objeto, nombre) => _campo_opcional(e, objeto, nombre)
+    ClaseExpr.Indice(objeto, indice) => _indice(e, objeto, indice)
+    ClaseExpr.Llamada(funcion, argumentos) => llamada(e, funcion, argumentos, x)
+    ClaseExpr.Unaria(signo, valor) => _unaria(e, signo, valor)
+    ClaseExpr.Binaria(izquierda, signo, derecha) => _binaria(e, izquierda, signo, derecha)
+    ClaseExpr.Rescate(valor, respaldo) => _rescate(e, valor, respaldo)
+    ClaseExpr.Grupo(valor) => expr(e, valor)
+    ClaseExpr.Puente(lenguaje, codigo) => py("{e.ayuda("puente")}({escrito(lenguaje, e.comilla)}, {expr(e, codigo).t})")
+    ClaseExpr.Eleccion(condicion, entonces, si_no) => _eleccion(e, condicion, entonces, si_no)
+    ClaseExpr.Segun => _segun_como_valor(e, x)
+    ClaseExpr.Tarea(cuerpo) => tarea(e, cuerpo, x.lugar)
+}
+
+# Con la fuerza que pide el lugar donde va.
+accion expr_con(e: Escritor, x: Expr, minima: int) -> text => con_fuerza(expr(e, x), minima)
+
+accion _decimal(e: Escritor, valor: float) -> Py {
+    fijo escrito_asi = text(valor)
+    si escrito_asi == "inf" { dar py("{e.modulo("math")}.inf") }
+    dar py(si contains(escrito_asi, ".") { escrito_asi } sino { escrito_asi + ".0" })
+}
+
+accion _lista(e: Escritor, elementos: [Expr]) -> Py {
+    # '[...xs]' es una copia.
+    segun elementos {
+        [{ clase: ClaseExpr.Esparcido(valor) }] => {
+            fijo dentro = generador(e, valor)
+            dar py(si dentro == nulo { "list({recorrible(e, valor)})" } sino { "[{dentro}]" })
+        }
+        _ => dar py("[{join(map(elementos, \x => expr(e, x).t), ", ")}]")
+    }
+}
+
+accion _mapa(e: Escritor, entradas: [Entrada]) -> Py {
+    fijo partes = map(entradas, \entrada => segun entrada.valor.clase {
+        ClaseExpr.Esparcido(valor) => "**" + _como_mapa(e, valor)
+        _ => "{escrito(entrada.clave, e.comilla)}: {expr(e, entrada.valor).t}"
+    })
+    dar py("\{{join(partes, ", ")}\}")
+}
+
+accion _como_mapa(e: Escritor, valor: Expr) -> text {
+    fijo tipo = e.tipo(valor)
+    si es_mapa(tipo) { dar expr_con(e, valor, BIT_O) }
+    dar "{e.ayuda("como_mapa")}({expr(e, valor).t})"
+}
+
+# ---------- Textos con valores ----------
+
+accion _plantilla(e: Escritor, partes: [Parte], x: Expr) -> Py {
+    fijo antes = e.a_ciegas
+    fijo comilla = e.comilla
+    # Dentro de otro texto con valores, Python solo admite comillas distintas.
+    dato sirve = comilla == "\""
+    dato dentro = ""
+    si sirve {
+        e.comilla = "'"
+        bucle parte en partes {
+            segun parte {
+                Parte.Literal(fijo_asi) => dentro += escapado(fijo_asi, "\"") |> replace("\{", "\{\{") |> replace("\}", "\}\}")
+                Parte.Valor(valor) => {
+                    e.a_ciegas = antes || valor.lugar == x.lugar
+                    fijo { codigo, formato } = _valor_en_texto(e, valor)
+                    fijo raro = contains(codigo, "\\") || contains(codigo, "\"") || contains(codigo, "\n") || contains(codigo, "#")
+                    si raro { sirve = falso }
+                    fijo listo = si starts_with(codigo, "\{") { " {codigo} " } sino { codigo }
+                    dentro += "\{{listo}{si formato == "" { "" } sino { ":{formato}" }}\}"
+                }
+            }
+        }
+        e.comilla = comilla
+    }
+    fijo listo = si sirve { py("f\"{dentro}\"") } sino { _sumado(e, partes, x, antes) }
+    e.a_ciegas = antes
+    dar listo
+}
+
+# El mismo texto como una suma, cuando no cabe en uno solo.
+accion _sumado(e: Escritor, partes: [Parte], x: Expr, a_ciegas: bool) -> Py {
+    fijo sumandos = map(partes, \parte => segun parte {
+        Parte.Literal(fijo_asi) => escrito(fijo_asi, e.comilla)
+        Parte.Valor(valor) => _sumando(e, valor, a_ciegas || valor.lugar == x.lugar)
+    })
+    # Siempre es un texto, aunque solo tenga un valor.
+    dar py(join(sumandos, " + "), si len(sumandos) > 1 { SUMA } sino { LLAMA })
+}
+
+accion _sumando(e: Escritor, valor: Expr, a_ciegas: bool) -> text {
+    e.a_ciegas = a_ciegas
+    dar segun valor.clase {
+        ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("__formatear") }, _) => expr(e, valor).t
+        _ => con_fuerza(como_texto(e, valor), SUMA + 1)
+    }
+}
+
+# Lo que va entre llaves, y su formato si Python tiene el mismo.
+accion _valor_en_texto(e: Escritor, valor: Expr) => segun valor.clase {
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("__formatear") }, [dado, { clase: ClaseExpr.Texto(formato) }]) => {
+        codigo: _con_formato(e, dado, formato, valor), formato: _formato_de_python(e, dado, formato)
+    }
+    _ => { codigo: _sin_ambiguedad(si contains(["int", "text"], e.tipo(valor)) { expr(e, valor) } sino { como_texto(e, valor) }), formato: "" }
+}
+
+# 'x if c else y' y las lambdas llevan ':' u otras cosas que un texto entendería mal.
+accion _sin_ambiguedad(codigo: Py) -> text => con_fuerza(codigo, O)
+
+accion _con_formato(e: Escritor, dado: Expr, formato: text, entero: Expr) -> text =>
+    si _formato_de_python(e, dado, formato) == "" { expr(e, entero).t } sino { _sin_ambiguedad(expr(e, dado)) }
+
+# '.2' es '.2f' en Python. Un texto vacío si no hay uno igual.
+accion _formato_de_python(e: Escritor, dado: Expr, formato: text) -> text {
+    fijo tipo = e.tipo(dado)
+    fijo es_num = tipo == "int" || tipo == "float"
+    si es_num && regex.is_match("^\\.\\d+$", formato) { dar formato + "f" }
+    si tipo == "float" && regex.is_match("^0?[1-9]?\\d*\\.\\d+$", formato) { dar formato + "f" }
+    si tipo == "float" && regex.is_match("^\\.\\d+%$", formato) { dar formato }
+    si tipo == "int" && regex.is_match("^[<>^]?\\d+$", formato) { dar formato }
+    si tipo == "text" && regex.is_match("^[<>^]?[1-9]\\d*$", formato) { dar formato }
+    si tipo == "int" && regex.is_match("^\\d*[xb]$", formato) && no_es_negativo(e, dado) { dar formato }
+    dar ""
+}
+
+# El valor como lo muestra 'decir'.
+accion como_texto(e: Escritor, valor: Expr) -> Py {
+    fijo tipo = e.tipo(valor)
+    si tipo == "text" { dar expr(e, valor) }
+    si tipo == "int" { dar py("str({expr(e, valor).t})") }
+    dar py("{e.ayuda("texto")}({expr(e, valor).t})")
+}
+
+# ---------- Campos e índices ----------
+
+accion _es_opciones(e: Escritor, objeto: Expr) -> Variable? {
+    fijo variable = e.variable_de(objeto)
+    dar si variable?.clase == ClaseDeNombre.Opciones { variable } sino { nulo }
+}
+
+# Las opciones sin datos, si ninguna los lleva, son un 'Enum'.
+accion son_simples(opciones_de: Variable) -> bool => segun opciones_de.orden?.clase {
+    ClaseOrden.Opciones(_, _, variantes) => todos(variantes, \v => len(v.datos) == 0)
+    _ => falso
+}
+
+accion lleva_datos(opciones_de: Variable, nombre: text) -> bool => segun opciones_de.orden?.clase {
+    ClaseOrden.Opciones(_, _, variantes) => alguno(variantes, \v => v.nombre == nombre && len(v.datos) > 0)
+    _ => falso
+}
+
+accion campo(e: Escritor, objeto: Expr, nombre: text, x: Expr) -> Py {
+    fijo modulo = modulo_nativo(e, objeto)
+    si modulo != "" { dar nativa_como_valor(e, modulo, nombre, x) }
+    fijo grupo = _es_opciones(e, objeto)
+    fijo suyo = campo_seguro(nombre)
+    si grupo != nulo {
+        fijo clase = "{expr(e, objeto).t}.{suyo}"
+        dar py(si son_simples(grupo) || lleva_datos(grupo, nombre) { clase } sino { clase + "()" })
+    }
+    fijo tipo = e.tipo(objeto)
+    si es_mapa(tipo) { dar py("{expr_con(e, objeto, LLAMA)}[{escrito(nombre, e.comilla)}]") }
+    si es_forma(tipo) || es_ajeno(e, objeto) { dar py("{expr_con(e, objeto, LLAMA)}.{suyo}") }
+    dar py("{e.ayuda("campo")}({expr(e, objeto).t}, {escrito(nombre, e.comilla)})")
+}
+
+# Un paquete de Python, o lo que salió de uno: se usa tal cual.
+accion es_ajeno(e: Escritor, x: Expr) -> bool => segun x.clase {
+    ClaseExpr.Nombre(id) => e.nombres.variables[id]?.es_ajena ?? falso
+    ClaseExpr.Campo(objeto, _) | ClaseExpr.Grupo(objeto) | ClaseExpr.Indice(objeto, _) => es_ajeno(e, objeto)
+    ClaseExpr.Llamada(funcion, _) => segun funcion.clase {
+        ClaseExpr.Campo(objeto, _) => es_ajeno(e, objeto)
+        ClaseExpr.Nombre(_) => es_ajeno(e, funcion)
+        _ => falso
+    }
+    ClaseExpr.Binaria(a, signo, b) => contains(["+", "-", "*", "/", "%"], signo) && (es_ajeno(e, a) || es_ajeno(e, b))
+    _ => falso
+}
+
+accion _campo_opcional(e: Escritor, objeto: Expr, nombre: text) -> Py {
+    fijo tipo = sin_nulo(e.tipo(objeto))
+    si es_simple(objeto) && (es_mapa(tipo) || es_forma(tipo)) {
+        fijo dueno = expr(e, objeto).t
+        fijo lectura = si es_mapa(tipo) { "{dueno}.get({escrito(nombre, e.comilla)})" } sino { "{dueno}.{campo_seguro(nombre)}" }
+        si !es_opcional(e.tipo(objeto)) { dar py(lectura) }
+        dar py("{lectura} if {dueno} is not None else None", ELIGE)
+    }
+    dar py("{e.ayuda("opcional")}({expr(e, objeto).t}, {escrito(nombre, e.comilla)})")
+}
+
+accion _indice(e: Escritor, objeto: Expr, indice: Expr) -> Py {
+    fijo tipo = e.tipo(objeto)
+    fijo directo = (es_mapa(tipo) || es_clave_escrita(indice) || es_ajeno(e, objeto)) && !starts_with(tipo, "opciones ")
+    si directo && !es_forma(tipo) { dar py("{expr_con(e, objeto, LLAMA)}[{expr(e, indice).t}]") }
+    fijo puesto = indice_seguro(e, objeto, indice)
+    si puesto != nulo { dar py("{expr_con(e, objeto, LLAMA)}[{puesto}]") }
+    dar py("{e.ayuda("elemento")}({expr(e, objeto).t}, {expr(e, indice).t})")
+}
+
+# 'datos["nombre"]' es de un mapa. Con una variable, podría recorrer los campos de una estructura.
+accion es_clave_escrita(indice: Expr) -> bool => segun indice.clase {
+    ClaseExpr.Texto => verdadero
+    _ => falso
+}
+
+# El índice tal cual si en Python da lo mismo: nunca es negativo, o es 'len(xs) - 1'.
+accion indice_seguro(e: Escritor, objeto: Expr, indice: Expr) -> text? {
+    dar segun indice.clase {
+        ClaseExpr.Binaria({ clase: ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("len") }, [medido]) }, "-", { clase: ClaseExpr.Entero(1) })
+        si son_iguales(medido, objeto) => "-1"
+        # Quien vaya a leer el error necesita uno que diga la posición.
+        _ => si e.tipo(indice) == "int" && !e.en_intento && no_es_negativo(e, indice) { expr(e, indice).t } sino { nulo }
+    }
+}
+
+# ---------- Operaciones ----------
+
+accion _unaria(e: Escritor, signo: text, valor: Expr) -> Py {
+    si signo == "-" { dar py("-" + expr_con(e, valor, SIGNO), SIGNO) }
+    # '!(a == b)' es 'a != b', y '!contains(xs, x)' es 'x not in xs'.
+    fijo dentro = _sin_grupo(valor)
+    segun dentro.clase {
+        ClaseExpr.Binaria(a, "==", b) => dar _binaria(e, a, "!=", b)
+        ClaseExpr.Binaria(a, "!=", b) => dar _binaria(e, a, "==", b)
+        ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("contains") }, [donde, que]) => dar contiene(e, donde, que, verdadero)
+        _ => {}
+    }
+    dar py("not " + expr_con(e, valor, NO), NO)
+}
+
+accion _sin_grupo(x: Expr) -> Expr => segun x.clase {
+    ClaseExpr.Grupo(valor) => _sin_grupo(valor)
+    _ => x
+}
+
+accion _es_logico(x: Expr) -> bool => segun x.clase {
+    ClaseExpr.Logico => verdadero
+    _ => falso
+}
+
+accion _comparado_con_logico(e: Escritor, x: Expr, signo: text, logico: Expr) -> Py =>
+    py("{expr_con(e, x, COMPARA + 1)} {si signo == "==" { "is" } sino { "is not" }} {expr(e, logico).t}", COMPARA)
+
+accion _es_nulo(x: Expr) -> bool => segun x.clase {
+    ClaseExpr.Nulo => verdadero
+    ClaseExpr.Grupo(valor) => _es_nulo(valor)
+    _ => falso
+}
+
+accion _binaria(e: Escritor, a: Expr, signo: text, b: Expr) -> Py => segun signo {
+    "&&" => _logica(e, a, "and", b, Y)
+    "||" => _logica(e, a, "or", b, O)
+    "==" | "!=" si _es_nulo(b) => py("{expr_con(e, a, COMPARA + 1)} is {si signo == "==" { "" } sino { "not " }}None", COMPARA)
+    "==" | "!=" si _es_nulo(a) => _binaria(e, b, signo, a)
+    # Para Python, 1 también es igual a True.
+    "==" | "!=" si _es_logico(b) => _comparado_con_logico(e, a, signo, b)
+    "==" | "!=" si _es_logico(a) => _comparado_con_logico(e, b, signo, a)
+    "==" | "!=" | "<" | "<=" | ">" | ">=" =>
+        py("{expr_con(e, a, COMPARA + 1)} {signo} {expr_con(e, b, COMPARA + 1)}", COMPARA)
+    ".." => py("list({_rango(e, a, b)})")
+    "/" | "%" => _division(e, a, signo, b)
+    "*" => py("{expr_con(e, a, MULTIPLICA)} * {expr_con(e, b, MULTIPLICA + 1)}", MULTIPLICA)
+    _ => py("{expr_con(e, a, SUMA)} {signo} {expr_con(e, b, SUMA + 1)}", SUMA)
+}
+
+# El lado derecho solo se calcula si el izquierdo lo permite, y puede contar con lo que él dice.
+accion _logica(e: Escritor, a: Expr, palabra: text, b: Expr, fuerza: int) -> Py {
+    fijo uno = expr_con(e, a, fuerza)
+    fijo antes = e.hechos
+    suponer(e, a, palabra == "and")
+    fijo otro = expr_con(e, b, fuerza)
+    e.hechos = antes
+    dar py("{uno} {palabra} {otro}", fuerza)
+}
+
+# Python redondea hacia abajo y Umbrix hacia el cero: solo coinciden sin negativos.
+accion _division(e: Escritor, a: Expr, signo: text, b: Expr) -> Py {
+    fijo tipos = [e.tipo(a), e.tipo(b)]
+    fijo iguales = no_es_negativo(e, a) && es_positivo(e, b)
+    si tipos[0] == "int" && tipos[1] == "int" && iguales {
+        fijo suyo = si signo == "/" { "//" } sino { "%" }
+        dar py("{expr_con(e, a, MULTIPLICA)} {suyo} {expr_con(e, b, MULTIPLICA + 1)}", MULTIPLICA)
+    }
+    fijo es_decimal = (tipos[0] == "float" && (es_numero(tipos[1]))) || (tipos[1] == "float" && es_numero(tipos[0]))
+    si signo == "/" && (es_decimal || es_forma(tipos[0]) || es_ajeno(e, a) || es_ajeno(e, b)) {
+        dar py("{expr_con(e, a, MULTIPLICA)} / {expr_con(e, b, MULTIPLICA + 1)}", MULTIPLICA)
+    }
+    si es_forma(tipos[0]) || es_ajeno(e, a) {
+        dar py("{expr_con(e, a, MULTIPLICA)} % {expr_con(e, b, MULTIPLICA + 1)}", MULTIPLICA)
+    }
+    dar py("{e.ayuda(si signo == "/" { "dividir" } sino { "resto" })}({expr(e, a).t}, {expr(e, b).t})")
+}
+
+# 'valor ?? respaldo': si el valor es nulo o no se puede calcular.
+accion _rescate(e: Escritor, valor: Expr, respaldo: Expr) -> Py {
+    fijo directo = _rescate_directo(e, _sin_grupo(valor), respaldo)
+    si directo != nulo { dar directo }
+    fijo intento = "lambda: {expr(e, valor).t}"
+    si es_constante(respaldo) { dar py("{e.ayuda("o_si_falla")}({intento}, {expr(e, respaldo).t})") }
+    dar py("{e.ayuda("o_si_falla")}({intento}, luego=lambda: {expr(e, respaldo).t})")
+}
+
+accion _rescate_directo(e: Escritor, valor: Expr, respaldo: Expr) -> Py? {
+    fijo tipo = e.tipo(valor)
+    segun valor.clase {
+        # Una variable, o el campo de una estructura, solo puede ser nulo.
+        ClaseExpr.Nombre(_) => {
+            fijo dueno = expr(e, valor).t
+            dar py("{dueno} if {dueno} is not None else {expr_con(e, respaldo, ELIGE)}", ELIGE)
+        }
+        ClaseExpr.Campo(objeto, _) si es_forma(e.tipo(objeto)) && es_simple(objeto) => {
+            fijo dueno = expr(e, valor).t
+            dar py("{dueno} if {dueno} is not None else {expr_con(e, respaldo, ELIGE)}", ELIGE)
+        }
+        ClaseExpr.Campo(objeto, nombre) si es_mapa(e.tipo(objeto)) && _no_falla(e, objeto) =>
+            dar _del_mapa(e, objeto, escrito(nombre, e.comilla), respaldo, tipo)
+        ClaseExpr.Indice(objeto, indice) si es_mapa(e.tipo(objeto)) && _no_falla(e, objeto) && es_simple(indice) =>
+            dar _del_mapa(e, objeto, expr(e, indice).t, respaldo, tipo)
+        ClaseExpr.Indice(objeto, indice) si (es_lista(e.tipo(objeto)) || e.tipo(objeto) == "text") && es_simple(objeto) => {
+            fijo puesto = si es_simple(indice) { indice_seguro(e, objeto, indice) } sino { nulo }
+            si puesto == nulo || es_opcional(tipo) || tipo == "" { dar nulo }
+            fijo xs = expr(e, objeto).t
+            dar py("{xs}[{puesto}] if {puesto} < len({xs}) else {expr_con(e, respaldo, ELIGE)}", ELIGE)
+        }
+        _ => dar nulo
+    }
+}
+
+accion _no_falla(e: Escritor, x: Expr) -> bool => segun x.clase {
+    ClaseExpr.Nombre => verdadero
+    ClaseExpr.Grupo(valor) => _no_falla(e, valor)
+    ClaseExpr.Campo(objeto, _) => es_forma(e.tipo(objeto)) && _no_falla(e, objeto)
+    _ => falso
+}
+
+accion _del_mapa(e: Escritor, objeto: Expr, clave: text, respaldo: Expr, tipo: text) -> Py {
+    fijo mapa = expr_con(e, objeto, LLAMA)
+    si _es_nulo(respaldo) { dar py("{mapa}.get({clave})") }
+    # Si puede haber un nulo guardado, 'get' lo daría en lugar del respaldo.
+    si es_constante(respaldo) && tipo != "" && !es_opcional(tipo) { dar py("{mapa}.get({clave}, {expr(e, respaldo).t})") }
+    si es_constante(respaldo) { dar py("{e.ayuda("valor_o")}({mapa}, {clave}, {expr(e, respaldo).t})") }
+    dar py("{e.ayuda("o_si_falla")}(lambda: {mapa}[{clave}], luego=lambda: {expr(e, respaldo).t})")
+}
+
+accion _eleccion(e: Escritor, condicion: Expr, entonces: Expr, si_no: Expr) -> Py {
+    fijo c = expr_con(e, condicion, ELIGE + 1)
+    fijo antes = e.hechos
+    suponer(e, condicion, verdadero)
+    fijo a = expr_con(e, entonces, ELIGE + 1)
+    e.hechos = antes
+    suponer(e, condicion, falso)
+    fijo b = expr_con(e, si_no, ELIGE)
+    e.hechos = antes
+    dar py("{a} if {c} else {b}", ELIGE)
+}
+
+# En medio de otra cosa, un 'segun' es una función que se llama ahí mismo.
+accion _segun_como_valor(e: Escritor, x: Expr) -> Py {
+    fijo nombre = e.inventar("elegir")
+    fijo comilla = e.comilla
+    e.comilla = "\""
+    e.antes(e.aparte(\ {
+        e.hoja.poner("def {nombre}():")
+        e.hoja.nivel += 1
+        dar_valor(e, x)
+        e.hoja.nivel -= 1
+    }))
+    e.comilla = comilla
+    dar py(nombre + "()")
+}
+
+# ---------- Lambdas ----------
+
+accion casa_de(e: Escritor, lugar: Lugar) -> Casa =>
+    filter(e.casa.hijas, \c => c.lugar == lugar)[0] ?? filter(e.nombres.casas, \c => c.lugar == lugar)[0]
+
+# Lo que hace 'hacer' dentro de una acción del programa.
+accion en_casa(e: Escritor, casa: Casa, hacer: accion() -> any) {
+    fijo antes = e.casa
+    fijo hechos = e.hechos
+    e.casa = casa
+    # Cuando se la llame, las variables de afuera pueden valer otra cosa.
+    e.hechos = {}
+    fijo valor = hacer()
+    e.casa = antes
+    e.hechos = hechos
+    dar valor
+}
+
+# Las variables de su vuelta del bucle que la acción se lleva: 'i=i'.
+accion que_toma(e: Escritor, casa: Casa) -> [text] => map(casa.toma, \v => "{v.py}={v.py}")
+
+accion lambda(e: Escritor, x: Expr, parametros: [text], cuerpo: [Orden]) -> Py {
+    fijo casa = casa_de(e, x.lugar)
+    fijo corta = _cuerpo_corto(e, casa, cuerpo)
+    si corta != nulo {
+        fijo reciben = [...map(parametros, \p => e.nombres.variables[p].py), ...que_toma(e, casa)]
+        dar py("lambda{si len(reciben) > 0 { " " } sino { "" }}{join(reciben, ", ")}: {con_fuerza(corta, LAMBDA)}", LAMBDA)
+    }
+    dar py(definir_lambda(e, x, parametros, cuerpo, e.inventar(_nombre_para(cuerpo))))
+}
+
+accion _nombre_para(cuerpo: [Orden]) -> text => si len(cuerpo) > 0 { "hacer" } sino { "nada" }
+
+# El valor de una lambda si es una sola expresión, o nulo si necesita más de un renglón.
+accion _cuerpo_corto(e: Escritor, casa: Casa, cuerpo: [Orden]) -> Py? {
+    fijo unica = cuerpo[0] ?? nulo
+    si len(cuerpo) == 0 { dar py("None") }
+    si len(cuerpo) > 1 || unica == nulo || len(e.comentarios_entre(unica.lugar.desde, unica.lugar.hasta)) > 0 { dar nulo }
+    si alguno(casa.toma, \v => falso) || _tiene_celdas(e, casa) { dar nulo }
+    fijo valor = segun unica.clase {
+        ClaseOrden.Dar(valor) => valor
+        ClaseOrden.Evalua(valor) si _da_nada(e, valor) => valor
+        _ => nulo
+    }
+    si valor == nulo || _es_segun(valor) { dar nulo }
+    fijo hecho = e.con_previas(\ { dar en_casa(e, casa, \ { dar expr(e, valor) }) })
+    dar si len(hecho.previas) > 0 { nulo } sino { hecho.valor }
+}
+
+accion _tiene_celdas(e: Escritor, casa: Casa) -> bool =>
+    alguno(e.nombres.todas, \v => v.casa.numero == casa.numero && v.celda)
+
+accion _da_nada(e: Escritor, valor: Expr) -> bool => e.tipo(valor) == "void" || (segun valor.clase {
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre(nombre) }, _) => contains(["push", "say", "print"], nombre)
+    _ => falso
+})
+
+accion _es_segun(x: Expr) -> bool => segun x.clase {
+    ClaseExpr.Segun => verdadero
+    ClaseExpr.Grupo(valor) => _es_segun(valor)
+    _ => falso
+}
+
+# Escribe la lambda como una función antes de la orden actual, y da su nombre.
+accion definir_lambda(e: Escritor, x: Expr, parametros: [text], cuerpo: [Orden], nombre: text) -> text {
+    fijo comilla = e.comilla
+    e.comilla = "\""
+    e.antes(e.aparte(\ { escribir_lambda(e, x, parametros, cuerpo, nombre) }))
+    e.comilla = comilla
+    dar nombre
+}
+
+accion escribir_lambda(e: Escritor, x: Expr, parametros: [text], cuerpo: [Orden], nombre: text) {
+    fijo casa = casa_de(e, x.lugar)
+    fijo reciben = [...map(parametros, \p => e.nombres.variables[p].py), ...que_toma(e, casa)]
+    e.hoja.orden("def {nombre}({join(reciben, ", ")}):")
+    en_casa(e, casa, \ { cuerpo_de_funcion(e, casa, cuerpo, x.lugar.hasta) })
+}
+
+# ---------- Recorridos ----------
+
+# Lo que va después de 'in' para recorrer un valor.
+accion recorrible(e: Escritor, x: Expr) -> text => segun x.clase {
+    ClaseExpr.Grupo(valor) => recorrible(e, valor)
+    ClaseExpr.Binaria(a, "..", b) => _rango(e, a, b)
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("__rango") }, argumentos) si len(argumentos) >= 3 =>
+        rango_con_paso(e, argumentos)
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("keys" | "claves") }, [mapa]) si es_mapa(e.tipo(mapa)) => expr_con(e, mapa, O)
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("values" | "valores") }, [mapa]) si es_mapa(e.tipo(mapa)) =>
+        "{expr_con(e, mapa, LLAMA)}.values()"
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("reverse") }, [lista]) si es_lista(e.tipo(lista)) =>
+        "reversed({expr(e, lista).t})"
+    _ => expr_con(e, x, O)
+}
+
+accion _rango(e: Escritor, a: Expr, b: Expr) -> text {
+    # 'a..=b' llega como 'a..b + 1'.
+    fijo hasta = segun b.clase {
+        ClaseExpr.Binaria({ clase: ClaseExpr.Entero(n) }, "+", { clase: ClaseExpr.Entero(1) }) => text(n + 1)
+        ClaseExpr.Binaria({ clase: ClaseExpr.Binaria(x, "-", { clase: ClaseExpr.Entero(1) }) }, "+", { clase: ClaseExpr.Entero(1) }) => expr(e, x).t
+        _ => expr(e, b).t
+    }
+    dar segun a.clase {
+        ClaseExpr.Entero(0) => "range({hasta})"
+        _ => "range({expr(e, a).t}, {hasta})"
+    }
+}
+
+accion rango_con_paso(e: Escritor, argumentos: [Expr]) -> text {
+    fijo paso = lo_menos(e, argumentos[2])
+    fijo partes = map(cortar(argumentos, 0, 3), \a => expr(e, a).t)
+    si len(argumentos) == 3 { dar "range({join(partes, ", ")})" }
+    # Con el final incluido.
+    fijo es_literal = segun argumentos[2].clase {
+        ClaseExpr.Entero | ClaseExpr.Unaria("-", { clase: ClaseExpr.Entero }) => verdadero
+        _ => falso
+    }
+    si !es_literal || paso == nulo { dar "{e.ayuda("rango")}({join(partes, ", ")}, True)" }
+    fijo fin = segun argumentos[1].clase {
+        ClaseExpr.Entero(n) => text(si paso > 0 { n + 1 } sino { n - 1 })
+        _ => "{expr_con(e, argumentos[1], SUMA)} {si paso > 0 { "+" } sino { "-" }} 1"
+    }
+    dar "range({partes[0]}, {fin}, {partes[2]})"
+}
+
+# 'x * 2 for x in xs' si es un 'map' o un 'filter' que se puede escribir así, o nulo.
+accion generador(e: Escritor, x: Expr) -> text? => segun x.clase {
+    ClaseExpr.Grupo(valor) => generador(e, valor)
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("map") }, [origen, accion_dada]) => _como_generador(e, origen, accion_dada, falso)
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("filter") }, [origen, accion_dada]) => _como_generador(e, origen, accion_dada, verdadero)
+    _ => nulo
+}
+
+accion _como_generador(e: Escritor, origen: Expr, dada: Expr, filtra: bool) -> text? {
+    fijo de_una_vez = si filtra { nulo } sino { _filtrado(e, origen, dada) }
+    si de_una_vez != nulo { dar de_una_vez }
+    segun dada.clase {
+        ClaseExpr.Lambda([parametro], cuerpo) => {
+            fijo casa = casa_de(e, dada.lugar)
+            # Quien guarde una acción de adentro vería el último valor del recorrido.
+            si alguno(casa.hijas, \h => h.escapa) { dar nulo }
+            fijo hecho = _cuerpo_corto(e, casa, cuerpo)
+            si hecho == nulo { dar nulo }
+            fijo x = e.nombres.variables[parametro].py
+            fijo de = recorrible(e, origen)
+            si filtra { dar "{x} for {x} in {de} if {con_fuerza(hecho, ELIGE + 1)}" }
+            dar "{con_fuerza(hecho, LAMBDA)} for {x} in {de}"
+        }
+        ClaseExpr.Nombre(_) => {
+            fijo x = _nombre_de_elemento(e, origen)
+            fijo de = recorrible(e, origen)
+            fijo llamada_a = aplicada(e, dada, x, elemento_de(e.tipo(origen)))
+            si filtra { dar "{x} for {x} in {de} if {llamada_a}" }
+            dar "{llamada_a} for {x} in {de}"
+        }
+        _ => dar nulo
+    }
+}
+
+# 'map(filter(xs, \\x => c), \\x => v)' es 'v for x in xs if c', si dar cada valor no cambia lo que
+# se filtra después.
+accion _filtrado(e: Escritor, origen: Expr, dada: Expr) -> text? {
+    fijo filtro = _sin_grupo(origen)
+    dar segun filtro.clase {
+        ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("filter") }, [de, condicion]) => _juntos(e, de, condicion, dada)
+        _ => nulo
+    }
+}
+
+accion _juntos(e: Escritor, de: Expr, condicion: Expr, dada: Expr) -> text? {
+    fijo uno = _lambda_de_uno(e, condicion)
+    fijo otro = _lambda_de_uno(e, dada)
+    si uno == nulo || otro == nulo || !_es_pura(e, otro.cuerpo) { dar nulo }
+    fijo antes = uno.variable.py
+    # Las dos ven el mismo elemento, con el mismo nombre.
+    si antes != otro.variable.py && alguno(valores(uno.casa.usa), \v => v.py == otro.variable.py) { dar nulo }
+    uno.variable.py = otro.variable.py
+    fijo prueba = _cuerpo_corto(e, uno.casa, uno.cuerpo)
+    uno.variable.py = antes
+    fijo valor = _cuerpo_corto(e, otro.casa, otro.cuerpo)
+    si prueba == nulo || valor == nulo { dar nulo }
+    dar "{con_fuerza(valor, LAMBDA)} for {otro.variable.py} in {recorrible(e, de)} if {con_fuerza(prueba, ELIGE + 1)}"
+}
+
+accion _lambda_de_uno(e: Escritor, x: Expr) {
+    segun x.clase {
+        ClaseExpr.Lambda([parametro], cuerpo) => {
+            fijo casa = casa_de(e, x.lugar)
+            si alguno(casa.hijas, \h => h.escapa) { dar nulo }
+            dar { variable: e.nombres.variables[parametro], casa: casa, cuerpo: cuerpo }
+        }
+        _ => dar nulo
+    }
+}
+
+# Lo que solo mira y calcula.
+accion _es_pura(e: Escritor, nodos: [any]) -> bool {
+    dato es = verdadero
+    recorrer(nodos, \nodo {
+        segun nodo.clase {
+            ClaseExpr.Llamada({ clase: ClaseExpr.Nombre(nombre) }, _) =>
+                si contains(e.nombres.variables, nombre) || contains(["push", "pop", "remove", "quitar", "say", "print", "input"], nombre) { es = falso }
+            ClaseExpr.Llamada | ClaseExpr.Puente | ClaseExpr.Tarea => es = falso
+            _ => {}
+        }
+    })
+    dar es
+}
+
+# Un nombre para cada elemento, que solo vive dentro de los corchetes.
+accion _nombre_de_elemento(e: Escritor, origen: Expr) -> text {
+    dato nombre = "x"
+    bucle otro en ["x", "e", "elemento", "x_", "x__"] {
+        nombre = otro
+        si !contains(e.ocupados, otro) { parar }
+    }
+    dar nombre
+}

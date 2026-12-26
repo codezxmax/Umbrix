@@ -19,7 +19,7 @@ fijo _SOLO_DE_LISTAS = [
 ]
 
 fijo _SOLO_DE_TEXTOS = [
-    "toUpperCase", "toLowerCase", "trim", "trimStart", "trimEnd", "charAt", "charCodeAt", "codePointAt", "split", "startsWith", "endsWith", "padStart", "padEnd",
+    "toUpperCase", "toLowerCase", "normalize", "trim", "trimStart", "trimEnd", "charAt", "charCodeAt", "codePointAt", "split", "startsWith", "endsWith", "padStart", "padEnd",
     "repeat", "replace", "replaceAll", "substring", "substr", "match", "matchAll", "localeCompare", "search", "normalize"
 ]
 
@@ -31,7 +31,7 @@ accion metodo_de_js(d, c, objeto: Ex, metodo: text, datos: [Ex], esperado: Tipo)
     si metodo == "test" || metodo == "exec" {
         segun objeto {
             # /x/i.test(texto)
-            Ex.Regular(patron, marcas) si metodo == "test" && !regex.is_match("\\(\\?(=|!|<)|\\\\[1-9]|\\\\p", patron) => {
+            Ex.Regular(patron, marcas) si metodo == "test" && !regex.is_match("\\\\p|\\\\u[dD][89a-fA-F]", patron) => {
                 fijo de = c.expr(datos[0])
                 fijo utiles = join(filter(split(marcas, ""), \m => contains("ims", m)), "")
                 fijo escrito = (si utiles == "" { "" } sino { "(?{utiles})" }) + sin_codigos(replace(patron, "\\/", "/"))
@@ -43,6 +43,8 @@ accion metodo_de_js(d, c, objeto: Ex, metodo: text, datos: [Ex], esperado: Tipo)
     fijo de = c.expr(objeto)
     fijo base = con_fuerza(de, 100)
     fijo clase = sin_nulo(de.tipo).n
+    # Una acción guardada en otra: 'f.cancelar()'.
+    si contains(d.con_campos, metodo) && contains(["accion", "accion anonima", "?"], clase) { dar c.con_ayuda("js_llamar(js_campo({de.t}, \"{metodo}\"), {c.lista(datos, NADA_AUN).t})", CUALQUIERA) }
     segun clase {
         "clase misma" => {
             fijo suya = c.clases[de.tipo.nombre]
@@ -78,8 +80,15 @@ accion metodo_de_js(d, c, objeto: Ex, metodo: text, datos: [Ex], esperado: Tipo)
         }
         "bool" si metodo == "toString" => dar cod("text({de.t})", TEXTO)
         "error" si metodo == "toString" => dar d.como_texto(c, de)
-        "accion" | "accion anonima" si contains(["call", "apply", "bind"], metodo) => dar c.raro("'.{metodo}()' de una función, que cambia su 'this'")
+        "error" => dar c.con_ayuda("js_dato_de_error({de.t}, \"{metodo}\")({_juntos(_dados(d, c, datos))})")
+        "accion" | "accion anonima" si contains(["call", "apply"], metodo) => dar _con_otro_this(d, c, objeto, de, metodo, datos)
+        "accion" | "accion anonima" si metodo == "bind" => dar c.raro("'.{metodo}()' de una función, que cambia su 'this'")
         "ajeno" => dar cod("{base}.{metodo}({_juntos(_dados(d, c, datos))})", de.tipo)
+        "generador" => {
+            fijo dado = si len(datos) == 0 { "" } sino { c.expr(datos[0]).t }
+            si metodo == "next" { dar cod("{base}.next({dado})", Tipo { n: "mapa", d: [TEXTO, CUALQUIERA], campos: { value: CUALQUIERA, done: LOGICO } }) }
+            si metodo == "return" { dar cod("{base}.terminar({dado})", mapa_de(TEXTO, CUALQUIERA)) }
+        }
         "mapa" => {
             si metodo == "hasOwnProperty" { dar d.una_comparacion(c, datos[0], "in", objeto) }
             fijo suyo = de.tipo.campos[metodo] ?? CUALQUIERA
@@ -90,8 +99,9 @@ accion metodo_de_js(d, c, objeto: Ex, metodo: text, datos: [Ex], esperado: Tipo)
             dar cod("{escrito}({_juntos(dados)})", tipo)
         }
         "-" => {
-            _dados(d, c, datos)
-            dar cod("{base}.{metodo}()", NADA_AUN)
+            # Todavía no se sabe qué es: se escribe como algo desconocido, sin decir su tipo.
+            fijo suya = _de_alguien(d, c, objeto, de, metodo, datos)
+            dar cod(suya.t, NADA_AUN, suya.f)
         }
         _ => {}
     }
@@ -122,6 +132,11 @@ accion _metodo_de_clase(d, c, de: Codigo, metodo: text, datos: [Ex]) -> Codigo? 
 accion _de_alguien(d, c, objeto: Ex, de: Codigo, metodo: text, datos: [Ex]) -> Codigo {
     fijo base = con_fuerza(de, 100)
     fijo con_el = filter(claves(c.clases), \x => c.clases[x].busca(metodo) != nulo)
+    # Lo tienen una clase del programa y también las listas o los textos: se sabe al correr.
+    si len(con_el) > 0 && (contains(_SOLO_DE_LISTAS, metodo) || contains(_SOLO_DE_TEXTOS, metodo) || contains(["slice", "includes", "indexOf", "at", "concat", "forEach"], metodo)) {
+        bucle nombre en con_el { d.argumentos_de(c, c.clases[nombre].busca(metodo), datos) }
+        dar c.con_ayuda("js_metodo({de.t}, \"{metodo}\", {c.lista(datos, NADA_AUN).t})")
+    }
     si len(con_el) > 0 {
         dato tipo = NADA_AUN
         dato dados = ""
@@ -133,6 +148,7 @@ accion _de_alguien(d, c, objeto: Ex, de: Codigo, metodo: text, datos: [Ex]) -> C
         dar cod("{base}.{nombre_de_campo(c.clases[con_el[0]].busca(metodo).escrito)}({dados})", tipo)
     }
     fijo suelto = cod(de.t, simple("?"), de.f)
+    si metodo == "call" || metodo == "apply" { dar _con_otro_this(d, c, objeto, de, metodo, datos) }
     si contains(_SOLO_DE_TEXTOS, metodo) {
         fijo suyo = _de_texto(d, c, suelto, metodo, datos)
         si suyo != nulo { dar suyo }
@@ -141,11 +157,13 @@ accion _de_alguien(d, c, objeto: Ex, de: Codigo, metodo: text, datos: [Ex]) -> C
         fijo suyo = _de_lista(d, c, objeto, cod(de.t, lista_de(CUALQUIERA), de.f), metodo, datos)
         si suyo != nulo { dar suyo }
     }
+    si contains(_SOLO_DE_TEXTOS, metodo) || contains(_SOLO_DE_LISTAS, metodo) { dar c.con_ayuda("js_metodo({de.t}, \"{metodo}\", {c.lista(datos, NADA_AUN).t})") }
     fijo dados = _dados(d, c, datos)
     fijo juntos = _juntos(dados)
     dar segun metodo {
         "includes" => cod("contains({de.t}, {juntos})", LOGICO)
         "indexOf" si len(datos) == 1 => cod("posicion({de.t}, {juntos})", ENTERO)
+        "indexOf" => c.con_ayuda("js_posicion_desde({de.t}, {juntos})", ENTERO)
         "lastIndexOf" => c.con_ayuda("js_posicion_ultima({de.t}, {juntos})", ENTERO)
         "slice" => c.con_ayuda("js_tramo({de.t}{si juntos == "" { "" } sino { ", " + juntos }})")
         "at" => c.con_ayuda("js_at({de.t}, {juntos})")
@@ -158,8 +176,8 @@ accion _de_alguien(d, c, objeto: Ex, de: Codigo, metodo: text, datos: [Ex]) -> C
         "entries" => cod("{base}.entradas()", lista_de(CUALQUIERA))
         "delete" => cod("{base}.borrar({juntos})", LOGICO)
         "forEach" => cod("js_por_cada({de.t}, {d.accion_para(c, datos[0], [CUALQUIERA, CUALQUIERA]).t})", simple("nulo")) |> _con_ayuda(c)
-        "call" | "apply" | "bind" => c.raro("'.{metodo}()' de una función, que cambia su 'this'")
-        _ => cod("{base}.{nombre_de_campo(metodo)}({juntos})")
+        "bind" => c.raro("'.{metodo}()' de una función, que cambia su 'this'")
+        _ => si contains(d.con_metodos, metodo) { c.con_ayuda("js_metodo({de.t}, \"{metodo}\", {c.lista(datos, NADA_AUN).t})") } sino { cod("{base}.{nombre_de_campo(metodo)}({juntos})") }
     }
 }
 
@@ -175,6 +193,7 @@ accion _de_texto(d, c, de: Codigo, metodo: text, datos: [Ex]) -> Codigo? {
     fijo x = si len(dados) > 0 { dados[0] } sino { cod("", NADA_AUN) }
     fijo como_texto = si len(dados) > 0 { d.como_texto(c, x).t } sino { "" }
     segun metodo {
+        "normalize" => dar c.con_ayuda("js_normalizar({de.t}{si len(datos) > 0 { ", " + c.expr(datos[0]).t } sino { "" }})", TEXTO)
         "toUpperCase" | "toLocaleUpperCase" => dar cod("upper({de.t})", TEXTO)
         "toLowerCase" | "toLocaleLowerCase" => dar cod("lower({de.t})", TEXTO)
         "trim" => dar cod("trim({de.t})", TEXTO)
@@ -253,7 +272,7 @@ accion _cambiar(d, c, de: Codigo, datos: [Ex], todos: bool, es_regular: bool) ->
         }
         fijo por = d.como_texto(c, c.expr(datos[1]))
         segun datos[0] {
-            Ex.Regular(patron, marcas) si contains(marcas, "g") && starts_with(por.t, "\"") && !contains(por.t, "$") && !contains(por.t, "\{") && !contains(marcas, "i") =>
+            Ex.Regular(patron, marcas) si contains(marcas, "g") && !regex.is_match("\\\\u[dD][89a-fA-F]", patron) && starts_with(por.t, "\"") && !contains(por.t, "$") && !contains(por.t, "\{") && !contains(marcas, "i") =>
                 dar cod("regex.replace({texto_escrito(sin_codigos(replace(patron, "\\/", "/"))).t}, {por.t}, {de.t})", TEXTO)
             _ => dar c.con_ayuda("js_cambiar({de.t}, {que.t}, {por.t})", TEXTO)
         }
@@ -275,7 +294,24 @@ accion _usa_posicion(c, hacer: Ex) -> bool => segun hacer {
     _ => falso
 }
 
-accion _de_lista(d, c, objeto: Ex, de: Codigo, metodo: text, datos: [Ex]) -> Codigo? {
+# Lo que en JavaScript es un iterador: solo importa si alguien le pide sus valores con next().
+accion _de_a_uno(d, c, lista: Codigo) -> Codigo => si d.pide_uno { c.con_ayuda("js_iterador({lista.t})", Tipo { n: "generador", d: [lista.tipo.dentro()] }) } sino { lista }
+
+# f.call(quien, x) y f.apply(quien, datos), donde no se sabe qué función es.
+accion _con_otro_this(d, c, funcion: Ex, de: Codigo, metodo: text, datos: [Ex]) -> Codigo {
+    fijo es_metodo = segun funcion { Ex.Nombre(_) | Ex.Llamada(_, _, _, _) | Ex.Indice(_, _, _) => falso, _ => verdadero }
+    fijo quien = datos[0] ?? Ex.Nada
+    fijo sin_quien = quien == Ex.Nada || quien == Ex.Nombre("undefined") || quien == Ex.Nombre("self")
+    si es_metodo && !sin_quien { dar c.raro("'.{metodo}()' de una función, que cambia su 'this'") }
+    si !sin_quien { c.nota("aquí la función recibe otro 'this', que en Umbrix no llega: si lo usa, pásaselo como un dato") }
+    fijo dados = si metodo == "call" { c.lista(cortar(datos, 1), NADA_AUN) } sino si len(datos) < 2 { cod("[]", lista_de(NADA_AUN)) } sino { d.como_lista(c, datos[1]) }
+    dar c.con_ayuda("js_llamar({de.t}, {dados.t})", si de.tipo.n == "accion anonima" { de.tipo.dentro() } sino { CUALQUIERA })
+}
+
+accion _de_lista(d, c, objeto: Ex, dada: Codigo, metodo: text, datos: [Ex]) -> Codigo? {
+    # 'texto.match(/x/g).reduce(…)': lo que da puede no estar.
+    fijo es_lugar = segun objeto { Ex.Nombre(_) | Ex.Campo(_, _, _) | Ex.Indice(_, _, _) => verdadero, _ => falso }
+    fijo de = si dada.tipo.nulo && !es_lugar { c.con_ayuda("js_lista({dada.t})", sin_nulo(dada.tipo)) } sino { dada }
     fijo elemento = de.tipo.dentro()
     fijo base = con_fuerza(de, 100)
     # Las que reciben una acción.
@@ -283,11 +319,26 @@ accion _de_lista(d, c, objeto: Ex, de: Codigo, metodo: text, datos: [Ex]) -> Cod
         si len(datos) == 0 { dar nulo }
         si len(datos) > 1 { c.nota("el 'this' que recibe '{metodo}' no se usa en Umbrix") }
         fijo con_posicion = _usa_posicion(c, datos[0])
-        fijo hacer = d.accion_para(c, datos[0], si con_posicion { [elemento, ENTERO] } sino { [elemento] })
+        dato hacer = d.accion_para(c, datos[0], si con_posicion { [elemento, ENTERO] } sino { [elemento] })
+        # '(x, i, todos) => …' también recibe la lista.
+        fijo con_todos = segun datos[0] { Ex.Anonima(f) => len(f.parametros) == 3, _ => falso }
+        si con_todos {
+            hacer = d.accion_para(c, datos[0], [elemento, ENTERO, de.tipo])
+            hacer = cod("\\x, i => ({hacer.t})(x, i, {de.t})", hacer.tipo, 0)
+        }
         fijo da = hacer.tipo.dentro()
         fijo natural = !con_posicion
         fijo segura = si de.tipo.nulo && natural { c.con_ayuda("js_lista({de.t})").t } sino { de.t }
-        si con_posicion && !contains(["map", "filter", "forEach", "flatMap"], metodo) { dar c.raro("'.{metodo}()' con la posición de cada elemento") }
+        si con_posicion && !contains(["map", "filter", "forEach", "flatMap"], metodo) {
+            fijo lugar = c.con_ayuda("js_lugar_con_posicion({de.t}, {hacer.t})", ENTERO)
+            dar segun metodo {
+                "findIndex" => lugar
+                "some" => cod("{lugar.t} >= 0", LOGICO, 50)
+                "every" => c.con_ayuda("js_lugar_con_posicion({de.t}, \\x, i => !js_cierto(({hacer.t})(x, i))) < 0", LOGICO)
+                "find" => c.con_ayuda("js_en({de.t}, {lugar.t})", unir_tipos(elemento, INDEFINIDO))
+                _ => c.raro("'.{metodo}()' con la posición de cada elemento")
+            }
+        }
         segun metodo {
             "map" => dar si natural { cod("map({segura}, {hacer.t})", lista_de(da)) } sino { c.con_ayuda("js_mapear({de.t}, {hacer.t})", lista_de(da)) }
             "flatMap" => {
@@ -364,9 +415,9 @@ accion _de_lista(d, c, objeto: Ex, de: Codigo, metodo: text, datos: [Ex]) -> Cod
             dar c.con_ayuda("js_llenar({de.t}, {juntos})", lista_de(unir_tipos(si elemento.n == "nulo" { NADA_AUN } sino { elemento }, x.tipo)))
         }
         "flat" => dar c.con_ayuda("js_aplanar({de.t}{si juntos == "" { "" } sino { ", " + juntos }})", lista_de(si elemento.n == "lista" { elemento.dentro() } sino { CUALQUIERA }))
-        "keys" => dar cod("0..len({de.t})", lista_de(ENTERO), 60)
-        "values" => dar de
-        "entries" => dar c.con_ayuda("js_enumerar({de.t})", lista_de(lista_de(CUALQUIERA)))
+        "keys" => dar _de_a_uno(d, c, cod("0..len({de.t})", lista_de(ENTERO), 60))
+        "values" => dar _de_a_uno(d, c, de)
+        "entries" => dar _de_a_uno(d, c, c.con_ayuda("js_enumerar({de.t})", lista_de(lista_de(CUALQUIERA))))
         _ => dar nulo
     }
 }
@@ -397,7 +448,7 @@ accion _reducir(d, c, de: Codigo, metodo: text, datos: [Ex]) -> Codigo {
     si cuantos > 3 { dar c.raro("un 'reduce' que usa la lista completa") }
     si len(datos) == 1 {
         fijo hacer = d.accion_para(c, datos[0], [elemento, elemento])
-        dar si cuantos > 2 { c.raro("un 'reduce' con posición y sin valor inicial") } sino { c.con_ayuda("js_reducir({lista}, {hacer.t})", unir_tipos(elemento, hacer.tipo.dentro())) }
+        dar si cuantos > 2 { c.con_ayuda("js_reducir_desde_uno({lista}, {hacer.t})", CUALQUIERA) } sino { c.con_ayuda("js_reducir({lista}, {hacer.t})", unir_tipos(elemento, hacer.tipo.dentro())) }
     }
     fijo inicial = c.expr(datos[1])
     # Lo que se acumula puede cambiar de tipo: 0 y después decimales, o {} que se va llenando.
@@ -474,9 +525,9 @@ accion _de_map(d, c, objeto: Ex, de: Codigo, metodo: text, datos: [Ex]) -> Codig
         "set" => _aprende_map(c, objeto, dados, cod("{base}.set({juntos})", Tipo { n: "jsmapa", d: [unir_tipos(clave, dados[0].tipo), unir_tipos(valor, dados[1].tipo)] }))
         "delete" => cod("{base}.borrar({juntos})", LOGICO)
         "clear" => cod("{base}.clear()", simple("nulo"))
-        "keys" => cod("{base}.claves()", lista_de(clave))
-        "values" => cod("{base}.valores()", lista_de(valor))
-        "entries" => cod("{base}.entradas()", lista_de(par_de(clave, valor)))
+        "keys" => _de_a_uno(d, c, cod("{base}.claves()", lista_de(clave)))
+        "values" => _de_a_uno(d, c, cod("{base}.valores()", lista_de(valor)))
+        "entries" => _de_a_uno(d, c, cod("{base}.entradas()", lista_de(par_de(clave, valor))))
         _ => nulo
     }
 }
@@ -504,7 +555,7 @@ accion _de_set(d, c, objeto: Ex, de: Codigo, metodo: text, datos: [Ex]) -> Codig
         "add" => _aprende_map(c, objeto, dados, cod("{base}.add({juntos})", Tipo { n: "jsconjunto", d: [unir_tipos(elemento, dados[0].tipo)] }))
         "delete" => cod("{base}.borrar({juntos})", LOGICO)
         "clear" => cod("{base}.clear()", simple("nulo"))
-        "values" | "keys" => cod("{base}.elementos()", lista_de(elemento))
+        "values" | "keys" => _de_a_uno(d, c, cod("{base}.elementos()", lista_de(elemento)))
         _ => nulo
     }
 }
@@ -573,8 +624,16 @@ accion de_un_global(d, c, nombre: text, datos: [Ex], _esperado: Tipo) -> Codigo?
             c.nota("'{nombre}' impide cambiar el objeto; en Umbrix un mapa siempre se puede cambiar")
             dar x
         }
+        "Buffer.isBuffer" => dar cod("type_of({x.t}) == \"bytes\"", LOGICO, 40)
+        "Object.create" => {
+            si len(datos) == 1 && datos[0] == Ex.Nada { dar cod("\{\}", mapa_de(TEXTO, NADA_AUN)) }
+            c.nota("'Object.create' copia lo que hereda: si el original cambia después, la copia no lo ve")
+            dar c.con_ayuda("js_crear_desde({x.t})", CUALQUIERA)
+        }
+        "Object.getPrototypeOf" => dar c.con_ayuda("js_prototipo({x.t})", CUALQUIERA)
+        "Object.getOwnPropertySymbols" => dar cod("[]", lista_de(CUALQUIERA))
         "Object.hasOwn" => dar d.una_comparacion(c, datos[1], "in", datos[0])
-        "Object.is" => dar operar(x, "==", dados[1], LOGICO)
+        "Object.is" => dar c.con_ayuda("js_identico({juntos})", LOGICO)
         "Array.isArray" => dar cod("type_of({x.t}) == \"list\"", LOGICO, 40)
         "Array.of" => dar c.lista(datos, NADA_AUN)
         "Number.isInteger" | "Number.isSafeInteger" => dar c.con_ayuda("js_es_entero({x.t})", LOGICO)
@@ -585,11 +644,14 @@ accion de_un_global(d, c, nombre: text, datos: [Ex], _esperado: Tipo) -> Codigo?
         "String.fromCharCode" | "String.fromCodePoint" => dar si len(datos) == 1 && !hay_resto { cod("caracter({x.t})", TEXTO) } sino { cod("join(map({lista_junta}, \\x => caracter(x)), \"\")", TEXTO) }
         "JSON.stringify" => {
             si len(datos) == 1 && contains(["text", "bool", "int"], x.tipo.n) && !x.tipo.nulo { dar cod("json.stringify({x.t})", TEXTO) }
-            si len(datos) > 1 && datos[1] != Ex.Nada && datos[1] != Ex.Nombre("undefined") { dar c.raro("'JSON.stringify' con una función o una lista de claves") }
+            si len(datos) > 1 && datos[1] != Ex.Nada && datos[1] != Ex.Nombre("undefined") {
+                fijo cambiar = segun datos[1] { Ex.Lista(_) => dados[1], _ => d.accion_para(c, datos[1], [TEXTO, CUALQUIERA]) }
+                dar c.con_ayuda("js_json_con({x.t}, {cambiar.t}{si len(datos) > 2 { ", " + dados[2].t } sino { "" }})", TEXTO)
+            }
             dar c.con_ayuda("js_json({x.t}{si len(datos) > 2 { ", " + dados[2].t } sino { "" }})", TEXTO)
         }
         "JSON.parse" => {
-            si len(datos) > 1 { dar c.raro("'JSON.parse' con una función") }
+            si len(datos) > 1 { dar c.con_ayuda("js_leer_json({x.t}, {d.accion_para(c, datos[1], [TEXTO, CUALQUIERA]).t})", CUALQUIERA) }
             # JSON.parse(JSON.stringify(x)) es una copia.
             segun datos[0] {
                 Ex.Llamada(Ex.Campo(Ex.Nombre("JSON"), "stringify", _), [suyo], _, _) => {
@@ -609,10 +671,27 @@ accion de_un_global(d, c, nombre: text, datos: [Ex], _esperado: Tipo) -> Codigo?
             c.nota("'Promise.all' espera varias cosas a la vez; aquí cada una termina antes de empezar la siguiente")
             dar x
         }
+        # Cada tarea se hace en su turno, y así una que falla no detiene a las demás.
+        "Promise.allSettled" | "Promise.any" | "Promise.race" => {
+            fijo tareas = _tareas_de(d, c, datos[0], x)
+            dar si nombre != "Promise.allSettled" { c.con_ayuda("{si nombre == "Promise.any" { "js_alguna_resuelta" } sino { "js_carrera" }}({tareas})", CUALQUIERA) } sino { c.con_ayuda("js_todas_resueltas({tareas})", lista_de(mapa_de(TEXTO, CUALQUIERA))) }
+        }
         "process.exit" => dar cod("os.exit({juntos})", simple("nulo"))
         "process.cwd" => dar cod("os.cwd()", TEXTO)
         "Reflect.ownKeys" => dar c.con_ayuda("js_claves({x.t})", lista_de(TEXTO))
         _ => dar nulo
+    }
+}
+
+accion _tareas_de(d, c, expr: Ex, codigo: Codigo) -> text {
+    segun expr {
+        Ex.Lista(varias) si len(filter(varias, es_resto)) == 0 => dar "[{join(map(varias, \t => "\\() => {c.expr(t).t}"), ", ")}]"
+        # lista.map(async x => …): cada una se hace al pedirla.
+        Ex.Llamada(Ex.Campo(lista, "map", _), [hacer], _, _) => {
+            fijo de = d.como_lista(c, lista)
+            dar "map({de.t}, \\x => \\() => {con_fuerza(d.accion_para(c, hacer, [de.tipo.dentro()]), 100)}(x))"
+        }
+        _ => dar "map({codigo.t}, \\x => \\() => x)"
     }
 }
 
@@ -667,7 +746,10 @@ accion _matematica(d, c, nombre: text, dados: [Codigo], lista: text, hay_resto: 
         "round" => si x.tipo.n == "int" { x } sino { c.con_ayuda("js_redondear({x.t})", ENTERO) }
         "abs" => cod("math.abs({x.t})", x.tipo)
         "sqrt" => si x.t == "-1" { c.raro("la raíz de un negativo") } sino { c.con_ayuda("js_raiz({x.t})", DECIMAL) }
-        "sin" | "cos" | "tan" | "exp" => cod("math.{nombre}({x.t})", DECIMAL)
+        "sin" | "cos" | "tan" | "exp" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" => cod("math.{nombre}({x.t})", DECIMAL)
+        "atan2" => cod("math.atan2({x.t}, {d.como_numero(c, dados[1]).t})", DECIMAL)
+        "expm1" => cod("math.exp({x.t}) - 1.0", DECIMAL, 70)
+        "log1p" => c.con_ayuda("js_logaritmo(1.0 + {con_fuerza(x, 71)})", DECIMAL)
         "log" | "log10" => c.con_ayuda("js_logaritmo({x.t}{si nombre == "log" { "" } sino { ", 10" }})", DECIMAL)
         "log2" => c.con_ayuda("js_logaritmo({x.t}, 2)", DECIMAL)
         "cbrt" => c.con_ayuda("js_raiz_cubica({x.t})", DECIMAL)
@@ -769,9 +851,16 @@ accion _promesa(d, c, expr: Ex, es_orden: bool) -> Codigo {
     dato tipo = inicio.tipo
     fijo escritos: [text] = []
     bucle paso en reverse(pasos) {
-        si paso.metodo == "then" && len(paso.datos) > 1 { dar c.raro("un 'then' con dos funciones") }
         si paso.metodo == "finally" {
             push(escritos, "[\"finally\", {d.accion_para(c, paso.datos[0], []).t}]")
+            seguir
+        }
+        # then(bien, mal)
+        si paso.metodo == "then" && len(paso.datos) > 1 {
+            fijo bien = si paso.datos[0] == Ex.Nada || paso.datos[0] == Ex.Nombre("undefined") { cod("nulo", CUALQUIERA) } sino { d.accion_para(c, paso.datos[0], [tipo]) }
+            fijo mal = d.accion_para(c, paso.datos[1], [simple("error")])
+            push(escritos, "[\"then\", {bien.t}, {mal.t}]")
+            tipo = unir_tipos(bien.tipo.dentro(), mal.tipo.dentro())
             seguir
         }
         fijo hacer = d.accion_para(c, paso.datos[0], [si paso.metodo == "catch" { simple("error") } sino { tipo }])
@@ -789,6 +878,7 @@ accion _promesa(d, c, expr: Ex, es_orden: bool) -> Codigo {
 accion orden_de_js(d, c, expr: Ex) -> Codigo {
     segun expr {
         Ex.Llamada(Ex.Campo(_, "then" | "catch" | "finally", _), _, _, _) => dar _promesa(d, c, expr, verdadero)
+        Ex.Espera(dentro) => dar _promesa(d, c, dentro, falso)
         Ex.Llamada(Ex.Campo(objeto, "pop", falso), [], _, _) => {
             fijo de = c.expr(objeto)
             si de.tipo.n == "lista" { dar c.con_ayuda("js_sacar({de.t})", simple("nulo")) }
@@ -859,7 +949,7 @@ accion vuelta_de_js(d, c, destino: Ex, origen: Ex, que: text) -> map {
         _ => {}
     }
     fijo de = c.expr(origen)
-    fijo lista = si que == "cada" && de.tipo.n == "jsmapa" { cod("{con_fuerza(de, 100)}.valores()", lista_de(de.tipo.dentro(1))) } sino si de.tipo.es(["text"]) { cod(de.t, lista_de(TEXTO), de.f) } sino { d.lista_de_codigo(c, de) }
+    fijo lista = si que == "cada" && de.tipo.n == "jsmapa" { cod("{con_fuerza(de, 100)}.valores()", lista_de(de.tipo.dentro(1))) } sino si de.tipo.es(["text"]) { cod(de.t, lista_de(TEXTO), de.f) } sino { d.recorrido(c, origen) }
     dar _una_vuelta(c, destino, lista, lugar, directo)
 }
 

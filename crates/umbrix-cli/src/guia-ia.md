@@ -342,7 +342,7 @@ decir ruta.basename("/a/b.txt")
 decir raiz(2.0)
 ```
 
-`umbrix add python:numpy` agrega una al proyecto. `umbrix convertir programa.py` pasa a Umbrix un programa de Python, JavaScript o TypeScript; lo que no sabe convertir queda con `# REVISAR`.
+`umbrix add python:numpy` agrega una al proyecto. `umbrix convertir programa.py` pasa a Umbrix un programa de Python, JavaScript o TypeScript, y `umbrix convertir programa.urx` lo pasa a Python; lo que no sabe convertir queda con `# REVISAR`.
 
 ## Archivos, datos y fechas
 

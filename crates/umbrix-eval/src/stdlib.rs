@@ -99,6 +99,16 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
     match name {
         "math.sqrt" => Some(num_arg(args, 0, "math.sqrt", span).map(|x| Value::Float(x.sqrt()))),
         "math.tan" => Some(num_arg(args, 0, name, span).map(|x| Value::Float(x.tan()))),
+        "math.asin" => Some(num_arg(args, 0, name, span).map(|x| Value::Float(x.asin()))),
+        "math.acos" => Some(num_arg(args, 0, name, span).map(|x| Value::Float(x.acos()))),
+        "math.atan" => Some(num_arg(args, 0, name, span).map(|x| Value::Float(x.atan()))),
+        "math.sinh" => Some(num_arg(args, 0, name, span).map(|x| Value::Float(x.sinh()))),
+        "math.cosh" => Some(num_arg(args, 0, name, span).map(|x| Value::Float(x.cosh()))),
+        "math.tanh" => Some(num_arg(args, 0, name, span).map(|x| Value::Float(x.tanh()))),
+        "math.atan2" => Some((|| {
+            let (y, x) = (num_arg(args, 0, name, span)?, num_arg(args, 1, name, span)?);
+            Ok(Value::Float(y.atan2(x)))
+        })()),
         "math.exp" => Some(num_arg(args, 0, name, span).map(|x| Value::Float(x.exp()))),
         "math.log10" => Some(num_arg(args, 0, name, span).map(|x| Value::Float(x.log10()))),
         "math.log" => Some((|| {

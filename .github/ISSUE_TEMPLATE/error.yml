@@ -22,6 +22,6 @@ body:
     attributes:
       label: Versión y sistema
       description: Lo que muestra 'umbrix --version', y si usas Windows, Linux o macOS.
-      placeholder: Umbrix 1.5.0, Windows 11
+      placeholder: Umbrix 1.6.0, Windows 11
     validations:
       required: true

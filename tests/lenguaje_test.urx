@@ -1,0 +1,40 @@
+# Mirar las acciones por dentro, las expresiones regulares con sus escapes, y las librerías
+# std/complejo y std/acentos. También se ejecuta en Node.
+usar "std/test"
+usar "std/complejo"
+usar "std/acentos"
+
+# ---------- umbrix.llamar y umbrix.identidad ----------
+accion saludar(nombre: text, veces: int = 1, final: text = ".") -> text => "Hola {nombre}{final}{veces}"
+test_igual("llamar con una lista", umbrix.llamar(saludar, ["Ana"]), "Hola Ana.1")
+test_igual("llamar con nombres", umbrix.llamar(saludar, ["Ana"], { final: "!" }), "Hola Ana!1")
+fijo a = [1]
+fijo b = a
+test_igual("identidad: la misma lista", umbrix.identidad(a) == umbrix.identidad(b), verdadero)
+test_igual("identidad: otra igual", [a == [1], umbrix.identidad(a) == umbrix.identidad([1])], [verdadero, falso])
+test_igual("identidad: los valores simples no tienen", map([1, "a", 2.5, nulo, verdadero], \x => umbrix.identidad(x)), [0, 0, 0, 0, 0])
+
+# ---------- Los métodos de una estructura, por su nombre ----------
+estructura Caja { x: int
+    accion por(self, y: int) -> int => self.x * y }
+fijo caja = Caja { x: 4 }
+test_igual("un método por su nombre", [caja["por"](3), caja["x"]], [12, 4])
+test_igual("uno que no está", intentar(\=> caja["otro"]).ok, falso)
+
+# ---------- Expresiones regulares ----------
+test_igual("inicio y final de todo", [regex.is_match("\\Aab\\z", "ab"), regex.is_match("(?m)\\Ab", "a\nb"), regex.is_match("a\\Z", "a")], [verdadero, falso, verdadero])
+test_igual("letras por su número", regex.find_all("\\x41|\\u00f1", "AñB"), ["A", "ñ"])
+test_igual("lo que hay alrededor", regex.find_all("\\d+(?=€)|(?<=\\$)\\d+", "5€ 6 $7"), ["5", "7"])
+test_igual("lo que no hay alrededor", regex.find_all("(?<!-)\\b\\d(?!\\d)", "-1 2 34 5"), ["2", "5"])
+test_igual("un grupo repetido", regex.find_all("(\\w)\\1", "llave roo ab"), ["l", "o"])
+test_igual("un grupo repetido por su nombre", regex.is_match("(?P<c>['\"]).*(?P=c)", "dice 'hola'"), verdadero)
+
+# ---------- std/complejo ----------
+fijo z = complejo(1, 2)
+test_igual("complejos", [text(z * complejo(3, -1)), text(z + 1), text(z == complejo(1, 2)), "{complejo(3, 4).modulo()}"], ["5 + 5i", "2 + 2i", "true", "5"])
+
+# ---------- std/acentos ----------
+test_igual("sin acentos", sin_acentos("Ñandú, pingüino y Việt Nam"), "Nandu, pinguino y Viet Nam")
+test_igual("ida y vuelta", juntar_acentos(separar_acentos("canción")) == "canción" && len(separar_acentos("canción")) == 8, verdadero)
+
+test_resumen()
