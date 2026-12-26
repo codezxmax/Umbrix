@@ -1,0 +1,322 @@
+###
+  Escritor: lo que se sabe mientras se escribe un archivo en Python, y lo que usa de fuera.
+###
+
+usar "std/collections"
+usar "../compiler/arbol"
+usar "../compiler/enlace"
+usar "../compiler/lexico"
+usar "py_hoja"
+usar "py_nombres"
+usar "py_tipos"
+
+# Una nota para la persona, con la línea del original.
+estructura Nota { linea: int, texto: text }
+
+estructura Comentario {
+    desde: int,
+    linea: int,
+    ultima: int,
+    # Sin '#', un renglón por elemento.
+    renglones: [text],
+    # No tiene código a su izquierda.
+    esta_solo: bool,
+    puesto: bool = falso
+}
+
+estructura Escritor {
+    nombres: Nombres,
+    archivo: int,
+    # Lo que dijo el verificador: el tipo de cada expresión por su lugar, y los de las
+    # declaraciones.
+    tipos: map,
+    escritos: map,
+    casa: Casa,
+    hoja: Hoja = Hoja {},
+    # Los nombres que ya tienen dueño en este archivo.
+    ocupados: map<text, bool>,
+    # Lo que se usa del apoyo, de Python y de otros archivos, con el nombre que recibe aquí.
+    ayudas: map<text, text> = {},
+    modulos: map<text, text> = {},
+    importados: map<text, text> = {},
+    archivos_usados: map<text, text> = {},
+    # Dónde queda cada archivo del programa, por su número: 'umbrix_std.text'.
+    lugares: map<text, text>,
+    con_efecto: map<text, bool> = {},
+    # Los que se importan entre sí con este: se usan con su nombre delante.
+    en_circulo: map<text, bool> = {},
+    # 'usar python "numpy" como np'
+    paquetes: [text] = [],
+    genericos: map<text, bool> = {},
+    comentarios: [Comentario] = [],
+    vacias: map<text, bool> = {},
+    # Las funciones que hay que escribir antes de la orden actual.
+    previas: [[text]] = [[]],
+    comilla: text = "\"",
+    # Dentro de un texto cuyas partes no tienen un lugar propio.
+    a_ciegas: bool = falso,
+    # Dentro de un 'intentar' cuyo error se lee.
+    en_intento: bool = falso,
+    # Lo menos que puede valer cada variable en este punto.
+    hechos: map<text, int> = {},
+    supuestos: map<text, int> = {},
+    minimos: map<text, any> = {},
+    # Lo que compara el 'segun' cuyos patrones se están escribiendo.
+    sujeto: Expr? = nulo,
+    notas: [Nota] = []
+
+    # ---------- Tipos ----------
+
+    accion tipo(self, expr: Expr) -> text {
+        segun expr.clase {
+            ClaseExpr.Texto | ClaseExpr.Plantilla => dar "text"
+            ClaseExpr.Entero => dar "int"
+            ClaseExpr.Decimal => dar "float"
+            _ si self.a_ciegas => dar ""
+            _ => {}
+        }
+        fijo { archivo, desde, hasta } = expr.lugar
+        dar (self.tipos[text(archivo)] ?? {})["{desde}-{hasta}"] ?? ""
+    }
+
+    # El que está escrito en una declaración. El del resultado de una acción lleva una 'r'.
+    accion tipo_escrito(self, lugar: Lugar, prefijo: text = "") -> text =>
+        (self.escritos[text(lugar.archivo)] ?? {})["{prefijo}{lugar.desde}-{lugar.hasta}"] ?? ""
+
+    # Un tipo como lo escribe Python.
+    accion pista(self, tipo: Tipo) -> text => segun tipo {
+        Tipo.Simple(nombre) => segun nombre {
+            "int" | "float" | "bool" => nombre
+            "text" => "str"
+            "bytes" => "bytearray"
+            "void" => "None"
+            "map" => "dict"
+            "any" | "tensor" => self.de_python("typing", "Any")
+            "número" => "float"
+            _ => self.pista_de_forma(nombre)
+        }
+        Tipo.Generico("map", datos) => "dict[str, {self.pista(datos[1] ?? Tipo.Simple("any"))}]"
+        Tipo.Generico(nombre, _) => self.pista_de_forma(nombre)
+        Tipo.Lista(Tipo.Simple("any")) => "list"
+        Tipo.Lista(elemento) => "list[{self.pista(elemento)}]"
+        Tipo.Opcional(interno) => segun interno {
+            Tipo.Simple("any") => self.pista(interno)
+            _ => "{self.pista(interno)} | None"
+        }
+        Tipo.Funcion(parametros, resultado) => self.pista_de_funcion(parametros, resultado)
+    }
+
+    accion pista_de_funcion(self, parametros: [Tipo], resultado: Tipo) -> text {
+        fijo de = self.de_python("collections.abc", "Callable")
+        dar "{de}[[{join(map(parametros, \p => self.pista(p)), ", ")}], {self.pista(resultado)}]"
+    }
+
+    accion pista_de_forma(self, nombre: text) -> text {
+        si contains(self.nombres.variables, nombre) { dar self.nombrar(nombre) }
+        # '<T>'
+        dar self.de_python("typing", "Any")
+    }
+
+    # ---------- Nombres ----------
+
+    accion libre(self, base: text) -> text {
+        dato nombre = base
+        dato n = 2
+        bucle mientras contains(self.ocupados, nombre) {
+            nombre = "{base}_{n}"
+            n += 1
+        }
+        self.ocupados[nombre] = verdadero
+        dar nombre
+    }
+
+    # Una función del apoyo, por si el programa ya tiene algo con su nombre.
+    accion ayuda(self, nombre: text) -> text {
+        si !contains(self.ayudas, nombre) {
+            self.ayudas[nombre] = si contains(self.ocupados, nombre) { self.libre("_" + nombre) } sino { self.libre(nombre) }
+        }
+        dar self.ayudas[nombre]
+    }
+
+    # Un módulo de Python que se importa entero: 'math'.
+    accion modulo(self, nombre: text) -> text {
+        si !contains(self.modulos, nombre) {
+            self.modulos[nombre] = si contains(self.ocupados, nombre) { self.libre("_" + nombre) } sino { self.libre(nombre) }
+        }
+        dar self.modulos[nombre]
+    }
+
+    # Algo que se importa de un módulo de Python: 'from dataclasses import dataclass'.
+    accion de_python(self, modulo: text, nombre: text) -> text {
+        fijo clave = "{modulo}:{nombre}"
+        si !contains(self.modulos, clave) {
+            self.modulos[clave] = si contains(self.ocupados, nombre) { self.libre("_" + nombre) } sino { self.libre(nombre) }
+        }
+        dar self.modulos[clave]
+    }
+
+    # Cómo se llama aquí una variable, sin mirar si vive en una caja.
+    accion nombrar(self, id: text) -> text {
+        fijo variable = self.nombres.variables[id]
+        fijo suyo = variable.casa.archivo
+        si variable.casa.padre != nulo || variable.bloque.padre != nulo || suyo == self.archivo { dar variable.py }
+        si contains(self.en_circulo, text(suyo)) || (variable.asignada && variable.clase == ClaseDeNombre.Valor) {
+            dar "{self.otro_archivo(suyo)}.{variable.py}"
+        }
+        si !contains(self.importados, id) {
+            fijo previsto = self.nombres.en_archivo["{self.archivo}:{id}"] ?? nulo
+            self.importados[id] = previsto ?? self.libre(nombre_seguro(variable.nombre))
+        }
+        dar self.importados[id]
+    }
+
+    # El nombre de otro archivo del programa, para usar lo que tiene: 'tienda.total'.
+    accion otro_archivo(self, numero: int) -> text {
+        fijo clave = text(numero)
+        si !contains(self.archivos_usados, clave) {
+            self.archivos_usados[clave] = self.libre(ultimo(split(self.lugares[clave], ".")))
+        }
+        dar self.archivos_usados[clave]
+    }
+
+    # El nombre de una función que el programa no tenía.
+    accion inventar(self, base: text) -> text => self.libre(nombre_seguro(base))
+
+    accion variable_de(self, expr: Expr) -> Variable? => segun expr.clase {
+        ClaseExpr.Nombre(id) => self.nombres.variables[id] ?? nulo
+        ClaseExpr.Grupo(valor) => self.variable_de(valor)
+        _ => nulo
+    }
+
+    accion nota(self, lugar: Lugar, texto: text) {
+        si !alguno(self.notas, \n => n.linea == lugar.linea && n.texto == texto) {
+            push(self.notas, Nota { linea: lugar.linea, texto: texto })
+        }
+    }
+
+    # ---------- Funciones que van antes ----------
+
+    # El texto que da 'hacer', y las funciones que necesita antes de él.
+    accion con_previas(self, hacer: accion() -> any) {
+        push(self.previas, [])
+        fijo valor = hacer()
+        dar { valor: valor, previas: pop(self.previas) }
+    }
+
+    accion antes(self, renglones: [text]) {
+        bucle renglon en renglones { push(self.previas[len(self.previas) - 1], renglon) }
+    }
+
+    # Escribe en una hoja aparte lo que haga 'hacer', y da sus renglones.
+    accion aparte(self, hacer: accion()) -> [text] {
+        fijo hoja = self.hoja
+        self.hoja = Hoja {}
+        hacer()
+        fijo renglones = self.hoja.renglones
+        self.hoja = hoja
+        dar renglones
+    }
+
+    # Una orden de un renglón, después de las funciones que usa.
+    accion linea(self, hacer: accion() -> text) {
+        fijo { valor, previas } = self.con_previas(hacer)
+        self.poner_previas(previas)
+        self.hoja.orden(valor)
+    }
+
+    accion poner_previas(self, previas: [text]) {
+        si len(previas) == 0 { dar }
+        fijo entre = si self.hoja.nivel == 0 { 2 } sino { 1 }
+        self.hoja.separar(entre)
+        bucle previa en previas {
+            si starts_with(previa, "def ") { self.hoja.separar(entre) }
+            self.hoja.poner(previa)
+        }
+        self.hoja.separar(entre)
+    }
+
+    # ---------- Comentarios ----------
+
+    accion comentarios_entre(self, desde: int, hasta: int) -> [Comentario] {
+        # El primero que empieza después de 'desde'.
+        dato izquierda = 0
+        dato derecha = len(self.comentarios)
+        bucle mientras izquierda < derecha {
+            fijo medio = (izquierda + derecha) / 2
+            si self.comentarios[medio].desde < desde { izquierda = medio + 1 } sino { derecha = medio }
+        }
+        fijo elegidos: [Comentario] = []
+        bucle mientras izquierda < len(self.comentarios) && self.comentarios[izquierda].desde < hasta {
+            si !self.comentarios[izquierda].puesto { push(elegidos, self.comentarios[izquierda]) }
+            izquierda += 1
+        }
+        dar elegidos
+    }
+
+    accion esta_vacia(self, linea: int) -> bool => contains(self.vacias, text(linea))
+
+    accion poner_comentario(self, comentario: Comentario) {
+        comentario.puesto = verdadero
+        si self.esta_vacia(comentario.linea - 1) { self.hoja.separar() }
+        bucle renglon en comentario.renglones { self.hoja.poner(si renglon == "" { "#" } sino { "# {renglon}" }) }
+    }
+}
+
+# Los comentarios de un archivo, que el lector del compilador se salta.
+accion leer_comentarios(texto: text, fichas: [Ficha]) -> [Comentario] {
+    fijo letras = split(texto, "")
+    fijo comentarios: [Comentario] = []
+    dato pos = 0
+    dato linea = 1
+    dato hay_codigo = falso
+    bucle ficha en fichas {
+        bucle mientras pos < ficha.lugar.desde && pos < len(letras) {
+            fijo letra = letras[pos]
+            si letra == "\n" {
+                linea += 1
+                hay_codigo = falso
+                pos += 1
+            } sino si letra != "#" {
+                pos += 1
+            } sino {
+                fijo inicio = pos
+                fijo es_bloque = (letras[pos + 1] ?? "") == "#" && (letras[pos + 2] ?? "") == "#"
+                si es_bloque {
+                    pos += 3
+                    bucle mientras pos < len(letras) && !(letras[pos] == "#" && (letras[pos + 1] ?? "") == "#" && (letras[pos + 2] ?? "") == "#") { pos += 1 }
+                    pos += 3
+                } sino {
+                    bucle mientras pos < len(letras) && letras[pos] != "\n" { pos += 1 }
+                }
+                fijo dicho = join(cortar(letras, inicio, pos), "")
+                fijo renglones = si es_bloque { _sin_margen(cortar(dicho, 3, -3)) } sino { [_sin_almohadilla(dicho)] }
+                fijo saltos = len(split(dicho, "\n")) - 1
+                push(comentarios, Comentario {
+                    desde: inicio, linea: linea, ultima: linea + saltos, renglones: renglones, esta_solo: !hay_codigo
+                })
+                linea += saltos
+            }
+        }
+        si ficha.lugar.hasta > pos {
+            linea += len(filter(cortar(letras, pos, ficha.lugar.hasta), \l => l == "\n"))
+            pos = ficha.lugar.hasta
+            hay_codigo = verdadero
+        }
+    }
+    dar comentarios
+}
+
+accion _sin_almohadilla(renglon: text) -> text {
+    fijo sin = cortar(renglon, 1)
+    dar regex.replace("\\s+$", "", si starts_with(sin, " ") { cortar(sin, 1) } sino { sin })
+}
+
+accion _sin_margen(texto: text) -> [text] {
+    fijo renglones = map(split(texto, "\n"), \r => regex.replace("\\s+$", "", r))
+    fijo llenos = filter(renglones, \r => r != "")
+    fijo margen = reducir(llenos, 1000, \m, r => math.min(m, len(r) - len(regex.replace("^\\s+", "", r))))
+    dato utiles = map(renglones, \r => cortar(r, margen))
+    bucle mientras len(utiles) > 0 && utiles[0] == "" { utiles = cortar(utiles, 1) }
+    bucle mientras len(utiles) > 0 && utiles[len(utiles) - 1] == "" { pop(utiles) }
+    dar utiles
+}

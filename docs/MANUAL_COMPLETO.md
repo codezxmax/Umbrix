@@ -1,4 +1,4 @@
-# Manual Completo de Umbrix (`.urx`) — v1.5.0
+# Manual Completo de Umbrix (`.urx`) — v1.6.0
 
 Guía oficial y definitiva para aprender, dominar y construir aplicaciones reales con **Umbrix**, un lenguaje de programación moderno, bilingüe (**Español ↔ Inglés corto**), seguro y con motor nativo en Rust (0 dependencias externas).
 
@@ -54,7 +54,7 @@ Guía oficial y definitiva para aprender, dominar y construir aplicaciones reale
 
 ### Opción A: Instalador gráfico `.exe` en Windows (Recomendada)
 
-1. Descarga **`Umbrix-Setup-v1.5.0.exe`** desde [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.5.0).
+1. Descarga **`Umbrix-Setup-v1.6.0.exe`** desde [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.6.0).
 2. Ejecútalo. El instalador copia automáticamente:
    - El binario `umbrix.exe` (con icono oficial azul moderno).
    - Los 89 módulos de la librería estándar en `%USERPROFILE%\.umbrix\std\`.
@@ -64,7 +64,7 @@ Guía oficial y definitiva para aprender, dominar y construir aplicaciones reale
 
 ```powershell
 umbrix --version
-# Umbrix 1.5.0
+# Umbrix 1.6.0
 ```
 
 ### Opción B: Linux y macOS
@@ -110,7 +110,7 @@ usar "std/text"
 
 # 2. DATOS — Define constantes y datos inmutables
 fijo lenguaje = "Umbrix"
-fijo version = "1.5.0"
+fijo version = "1.6.0"
 
 # 3. ACCIONES — Declara la lógica reutilizable
 accion saludar(nombre: text) -> text => "Hola, {nombre}. Bienvenido a {lenguaje} v{version}"
@@ -851,7 +851,7 @@ Los nombres que empiezan con `_` son privados: solo se ven en su archivo.
 Servidor rápido en 1 línea (`examples/servidor_web.urx`):
 
 ```umbrix
-http.serve(8080, \req => "Hola desde Umbrix v1.5.0! Método: {req.method}, Ruta: {req.path}")
+http.serve(8080, \req => "Hola desde Umbrix v1.6.0! Método: {req.method}, Ruta: {req.path}")
 ```
 
 API JSON + HTML con `std/web` y `std/ui`:
@@ -864,7 +864,7 @@ accion rutas(req) {
     si req.path == "/api/estado" {
         dar ok_json({ servicio: "Umbrix API", activo: verdadero })
     }
-    fijo hero = ui_hero("UMBRIX WEB", "Hola Mundo", "Servido en puro .urx", ui_badge("v1.5.0"))
+    fijo hero = ui_hero("UMBRIX WEB", "Hola Mundo", "Servido en puro .urx", ui_badge("v1.6.0"))
     dar pagina_html("Inicio", hero)
 }
 
@@ -1135,7 +1135,27 @@ decir "Total: ${precio * 3:miles.2}"
 decir decimal("100.00").repartir(3)
 ```
 
-`std/grande` tiene enteros sin límite de tamaño; `std/fraccion`, fracciones exactas; y `std/estadistica`, `media`, `mediana`, `desviacion`, `percentil` y `correlacion`.
+`std/grande` tiene enteros sin límite de tamaño; `std/fraccion`, fracciones exactas; y `std/estadistica`, `media`, `mediana`, `desviacion`, `percentil` y `correlacion`. `std/complejo` tiene los números complejos.
+
+**Valores de a uno** con `std/generador`: cada uno se calcula cuando alguien lo pide, así que la fuente puede no terminar nunca.
+
+```umbrix
+usar "std/generador"
+
+accion pares() => generador(\ceder {
+    dato n = 0
+    bucle mientras verdadero {
+        ceder(n)
+        n += 2
+    }
+})
+bucle x en pares() {
+    si x > 6 { parar }
+    decir x
+}
+```
+
+**Textos sin acentos** con `std/acentos`, para buscar o comparar: `sin_acentos("Ñandú")` es `"Nandu"`.
 
 **Tareas que se repiten** con `std/cron`:
 
@@ -1451,14 +1471,67 @@ umbrix convertir mi_proyecto -o nuevo
 
 El primero crea `reporte.urx` al lado. El segundo convierte la carpeta entera y conecta sus archivos entre sí con `usar`. `--mostrar` solo lo escribe en la pantalla, y `--reemplazar` permite escribir encima.
 
-El resultado es Umbrix normal, con tus nombres y tus comentarios. Lo que no tiene equivalente queda con una nota `# REVISAR` y un `fallar` en ese lugar: el programa se detiene ahí en vez de hacer algo distinto. Las bibliotecas que Umbrix no tiene se siguen usando desde Python o Node.
+El resultado es Umbrix normal, con tus nombres y tus comentarios. Entiende también lo más enredado: decoradores y `**kwargs`, generadores que no terminan, `with`, metaprogramación con `getattr`, prototipos, `call` y `apply`, `this` compartido, `get` y `set`, etiquetas y promesas.
+
+Lo que no tiene equivalente queda con una nota `# REVISAR` y un `fallar` en ese lugar: el programa se detiene ahí en vez de hacer algo distinto. Las bibliotecas que Umbrix no tiene se siguen usando desde Python o Node.
 
 Revisa el resultado con tus pruebas. Estas cosas cambian:
 
-- Un entero de más de 64 bits es un error, y en JavaScript los números muy grandes se redondean.
-- `null` y `undefined` son los dos `nulo`.
-- Los generadores (`yield`) juntan todo en una lista, y `async` se ejecuta de inmediato.
-- No se convierten metaclases, `eval`, expresiones regulares que miran alrededor (`(?=...)`) ni funciones con campos propios.
+- Un entero de más de 64 bits es un error, y en JavaScript los números muy grandes se redondean. `BigInt` pasa a ser un entero común.
+- `null` y `undefined` son los dos `nulo`, y una tupla de Python es una lista.
+- `async` se ejecuta de inmediato: cada cosa termina antes de empezar la siguiente.
+- Un error es un texto. Los datos que llevaba se guardan aparte y se leen igual, con `e.codigo`.
+- Un generador corre en su propia tarea, con una copia de las variables de afuera: lo que cambie no se ve desde quien lo usa. Si solo se recorre, se junta en una lista.
+- `Object.create` copia lo que hereda, y una propiedad del prototipo que no es un método pasa a ser de cada objeto.
+- No se convierten las metaclases ni `eval`.
+
+### Convertir de Umbrix a Python
+
+```bash
+umbrix convertir ventas.urx              # crea ventas.py
+umbrix convertir mi_proyecto -o en_python
+```
+
+El resultado funciona con Python 3.10 o más nuevo, sin instalar nada y sin tener Umbrix. Cada `.urx` es un `.py` con tus nombres y comentarios: las estructuras son clases con `@dataclass`, las opciones, un `Enum` o varias clases, `segun` es `match`, y los tipos quedan como pistas. Lo que usa de la librería de Umbrix va aparte, en la carpeta `umbrix_std`, y solo lo que hace falta.
+
+```umbrix
+estructura Producto {
+    nombre: text,
+    precio: int,
+    stock: int = 0
+
+    accion total(self) -> int => self.precio * self.stock
+}
+fijo productos = [Producto { nombre: "Pan", precio: 1200, stock: 3 }, Producto { nombre: "Leche", precio: 990 }]
+bucle p en filter(productos, \x => x.stock > 0) { decir "{p.nombre}: {p.total()}" }
+```
+
+```python
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass
+class Producto:
+    nombre: str
+    precio: int
+    stock: int = 0
+
+    def total(self) -> int:
+        return self.precio * self.stock
+
+
+productos = [Producto(nombre="Pan", precio=1200, stock=3), Producto(nombre="Leche", precio=990)]
+for p in [x for x in productos if x.stock > 0]:
+    print(f"{p.nombre}: {p.total()}")
+```
+
+Estas cosas cambian:
+
+- Un entero de Python no tiene límite: donde Umbrix avisa de un desborde, Python sigue.
+- `tensor`, `imagen`, `lienzo` y los WebSockets no están: si el programa los usa, el convertidor lo dice y Python se detiene ahí. Por eso no se pueden pasar los programas que entrenan con `std/red` o `std/aprender`.
+- El texto de algunos errores es el de Python.
 
 ### Ejecución desde Umbrix (`puente` / `bridge` y `std/interop`)
 
@@ -1522,7 +1595,7 @@ Umbrix exporta una librería C-ABI (`umbrix_ffi.dll` + `crates/umbrix-ffi/includ
 | `umbrix update [--check]` | Comprueba o instala la última versión desde GitHub Releases |
 | `umbrix add github:usuario/repo[@v1.0]` | Descarga un paquete en `.umbrix_modules/` y lo agrega a `umbrix.toml` |
 | `umbrix add python:numpy` / `node:lodash` | Agrega al proyecto una biblioteca de Python o de Node |
-| `umbrix convertir <archivo o carpeta> [-o salida]` | Pasa a Umbrix programas de Python, JavaScript o TypeScript |
+| `umbrix convertir <archivo o carpeta> [-o salida]` | Pasa a Umbrix programas de Python, JavaScript o TypeScript, y a Python los de Umbrix |
 | `umbrix api <openapi.json> [-o cliente.urx]` | Escribe el cliente de una API desde su documento OpenAPI |
 | `umbrix convertir-datos <de> <a>` | Pasa datos entre CSV, Excel, JSON, YAML, XML, SQLite y otros |
 | `umbrix install` | Descarga los paquetes del proyecto, en la versión exacta de `umbrix.lock` |
@@ -1538,7 +1611,7 @@ Umbrix exporta una librería C-ABI (`umbrix_ffi.dll` + `crates/umbrix-ffi/includ
 | `umbrix ast <archivo.urx>` | Muestra el árbol sintáctico abstracto (AST) |
 | `umbrix repl` | Inicia el REPL interactivo explícitamente. `:ayuda` muestra lo que se puede hacer |
 | `umbrix lsp` | Ayuda para editores, con el protocolo LSP |
-| `umbrix --version` | Muestra la versión instalada (`Umbrix 1.5.0`) |
+| `umbrix --version` | Muestra la versión instalada (`Umbrix 1.6.0`) |
 
 ### ¿Cuándo usar `run`, `build` o `bundle`?
 
@@ -1611,12 +1684,12 @@ decir fs.read(path.join(carpeta, "datos.json")) ?? "sin datos"
 
 ## 13. Uso en VS Code
 
-La extensión oficial **`umbrix-lang-1.5.0.vsix`** está incluida en `editors/` y en [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.5.0).
+La extensión oficial **`umbrix-lang-1.6.0.vsix`** está incluida en `editors/` y en [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.6.0).
 
 Para instalarla manualmente:
 
 ```powershell
-code --install-extension editors/umbrix-lang-1.5.0.vsix
+code --install-extension editors/umbrix-lang-1.6.0.vsix
 ```
 
 Qué incluye:
@@ -1668,7 +1741,7 @@ Cada error termina con un código, como `[U0301]`. `umbrix explicar U0301` cuent
 | `El resultado de ... no cabe en un 'int'` | El número pasa de 9223372036854775807 | Usa `float`, o `std/decimal` si necesitas todas las cifras |
 | `'x' está en "a" y también en "b"` | Dos módulos importados comparten ese nombre | Importa uno con alias: `usar "b" como b` |
 | `No se puede modificar 'x' porque fue definida con 'fijo'` | Intentaste modificar un `fijo`/`def` | Declárala con `dato`/`var` si necesita mutar |
-| No encuentra `std/...` al ejecutar desde otra carpeta | Versión antigua sin stdlib global | Ejecuta `umbrix update` o instala con `Umbrix-Setup-v1.5.0.exe` |
+| No encuentra `std/...` al ejecutar desde otra carpeta | Versión antigua sin stdlib global | Ejecuta `umbrix update` o instala con `Umbrix-Setup-v1.6.0.exe` |
 | `ocr`, `pytorch`, `image` o `email` devuelven error | Falta Python o su biblioteca | Instala Python y la biblioteca que dice el error (`rapidocr_onnxruntime`, `torch`, `pillow`) |
 
 ---

@@ -1,0 +1,37 @@
+zz_prueba/sub/uno.txt uno.txt uno .txt zz_prueba/sub True True True ['hola', 'mundo']
+['b.txt', 'dos.md', 'uno.txt'] ['b.txt', 'uno.txt'] 2
+zz_prueba/sub/uno.bak ('zz_prueba', 'sub', 'uno.txt') sub/uno.txt True True
+1 hola
+2 mundo
+HOLA
+MUNDO
+FIN
+
+7 9 b'\x00' b'\xff' b''
+'a,b\nc 1\n'
+x
+ y
+z ['1\n', '2\n']
+b'cd' 4 b'abcdef'
+abre 1
+abre 2
+cierra 2 True
+cierra 1 True
+abre 2
+abre 3
+abre 10
+cierra 10 True
+abre 11
+cierra 11 True
+cierra 3 True
+cierra 2 True
+3 fin
+abre 5
+cierra 5 False
+'z'!
+['12', '+', '3']
+(True, False) (False, True)
+False
+ab   |  2.3|007|[1, 2] x-x-   5 ----x----3.1421,234,56711111111'a'
+None {"a": [1, {"b": null}], "c": true} [1.5, "ñ"]
+True True

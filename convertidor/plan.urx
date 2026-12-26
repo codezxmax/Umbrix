@@ -385,6 +385,13 @@ accion propias_de(cuerpo: [Orden]) -> [text] {
     dar filter(claves(visita.apariciones), \nombre => len(filter(visita.apariciones[nombre], \a => a.escribe && !a.despues)) > 0)
 }
 
+# Lo que cambia un cuerpo, contando lo que cambian las acciones de adentro que no es de ellas.
+accion escritas_de(cuerpo: [Orden]) -> [text] {
+    fijo visita = _Visita { ajenas: declaradas_afuera(cuerpo) }
+    visita.ordenes(cuerpo, [])
+    dar filter(claves(visita.apariciones), \nombre => len(filter(visita.apariciones[nombre], \a => a.escribe)) > 0)
+}
+
 # Los nombres de 'global x' y 'nonlocal x' en una acción, sin entrar en las de adentro.
 accion declaradas_afuera(cuerpo: [Orden]) -> [text] {
     fijo nombres: [text] = []

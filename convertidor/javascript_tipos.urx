@@ -10,7 +10,7 @@ fijo INDEFINIDO = Tipo { n: "nulo", vacio: "undefined" }
 # Lo que da 'typeof' con cada tipo.
 fijo TIPOS_DE_JS = {
     int: "number", float: "number", num: "number", text: "string", bool: "boolean", accion: "function", "accion anonima": "function",
-    "clase misma": "function"
+    "clase misma": "function", simbolo: "symbol"
 }
 
 # Los que en una condición son verdaderos siempre que no falten.

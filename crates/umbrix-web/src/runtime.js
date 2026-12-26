@@ -173,7 +173,7 @@ function __text(v, parents = []) {
 // Shapes may say how they are shown, compared or added with methods of these names.
 const __METHODS = {
   text: ["a_texto", "to_text"], format: ["con_formato", "to_format"], eq: ["igual", "equals"],
-  order: ["comparar", "compare"], next: ["siguiente", "next"], neg: ["negar", "negate"],
+  order: ["comparar", "compare"], next: ["siguiente", "next"], step: ["proximo", "try_next"], neg: ["negar", "negate"],
   "+": ["mas", "plus"], "-": ["menos", "minus"], "*": ["por", "times"], "/": ["entre", "over"], "%": ["resto", "rem"],
 };
 function __own(v, what, args) {
@@ -297,6 +297,7 @@ function __arith(op, a, b) {
   if (!__isNum(a) || !__isNum(b)) {
     if (op === "+" && typeof a === "string" && typeof b === "string") return a + b;
     if (op === "+" && a instanceof __Bytes && b instanceof __Bytes) return __joinBytes([a.data, b.data]);
+    if (op === "+" && Array.isArray(a) && Array.isArray(b)) return a.concat(b);
     let own = __own(a, op, [b]);
     if (own === undefined && (op === "+" || op === "*")) own = __own(b, op, [a]);
     return own !== undefined ? own : __fail(`No se puede ${__VERBS[op]} '${__type(a)}' y '${__type(b)}'`);
@@ -352,6 +353,13 @@ function __rangeList(start, end, step = 1n, inclusive = false) {
   return out;
 }
 function* __elements(shape) {
+  // `proximo` gives [value], so nothing is a value too.
+  while (shape.def.special.step) {
+    const given = __own(shape, "step", []);
+    if (!Array.isArray(given)) __fail(`proximo() dio '${__type(given)}' y no una lista`);
+    if (given.length === 0) return;
+    yield given[0];
+  }
   for (;;) {
     const v = __own(shape, "next", []);
     if (v === null) return;
@@ -361,7 +369,7 @@ function* __elements(shape) {
 function __iter(v) {
   if (Array.isArray(v)) return v.slice();
   if (typeof v === "string" || v instanceof __Bytes) return [...v];
-  if (v instanceof __Shape && v.def.special.next) return __elements(v);
+  if (v instanceof __Shape && (v.def.special.step ?? v.def.special.next)) return __elements(v);
   return v instanceof Map ? [...v.keys()] : __fail(`No se puede iterar sobre '${__type(v)}'`);
 }
 function __pairs(v) {
@@ -506,7 +514,9 @@ function __index(obj, index) {
     return obj.has(__key(index)) ? obj.get(index) : __fail(`Clave '${index}' no encontrada en el mapa`);
   }
   if (obj instanceof __Shape) {
-    return obj["$" + __key(index)] ?? (("$" + index) in obj ? null : __fail(`La estructura '${obj.name}' no tiene el campo '${index}'`));
+    const v = obj["$" + __key(index)];
+    if (v !== undefined) return v;
+    return obj.def.methods.has(index) ? __field(obj, index) : __fail(`La estructura '${obj.name}' no tiene el campo '${index}'`);
   }
   if (obj instanceof __Bytes) return BigInt(obj.room[__position(index, obj.size)]);
   const items = typeof obj === "string" ? __letters(obj) : obj;
@@ -541,6 +551,15 @@ function __wrongCount(f, given) {
   __fail(`La acción '${f.name}' esperaba ${expected} argumento(s), pero recibió ${given}`);
 }
 // With `isWhole`, the arguments that are missing are `undefined`.
+const __identities = new WeakMap();
+let __lastIdentity = 0;
+// A number that only this list, map, structure or action has.
+function __identity(value) {
+  if ((typeof value !== "object" && typeof value !== "function") || value === null) return 0;
+  if (!__identities.has(value)) __identities.set(value, ++__lastIdentity);
+  return __identities.get(value);
+}
+
 function __call(f, args, isWhole) {
   if (f instanceof __Act) {
     if (!isWhole && (args.length < f.required || args.length > f.params.length)) __wrongCount(f, args.length);
@@ -1009,8 +1028,24 @@ function __regex(pattern) {
       else if (e === "W") out += inside ? bad("\\W no va dentro de una clase en el navegador") : `[^${word}]`;
       else if (e === "b") out += inside ? bad("\\b no va dentro de una clase") : `(?:(?<=[${word}])(?![${word}])|(?<![${word}])(?=[${word}]))`;
       else if (e === "B") out += `(?:(?<=[${word}])(?=[${word}])|(?<![${word}])(?![${word}]))`;
-      else if (/[1-9]/.test(e)) bad(`no se admiten referencias a grupos como \\${e}`);
-      else if (/[dDsSnrt]/.test(e)) out += `\\${e}`;
+      else if (e === "k" || /[1-9]/.test(e)) {
+        const back = /^(?:k<[^>]+>|\d+)/.exec(chars.slice(i, i + 80).join("")) ?? bad("falta el nombre del grupo en \\k<nombre>");
+        if (inside) bad("una referencia a un grupo no va dentro de una clase");
+        // Apart from a digit that may follow.
+        out += `(?:\\${back[0]})`;
+        i += [...back[0]].length - 1;
+      }
+      else if (/[dDsSnrtfv0]/.test(e)) out += `\\${e}`;
+      else if (e === "A" || e === "z" || e === "Z") {
+        out += inside ? bad("\\b no va dentro de una clase") : e === "A" ? "(?<![\\s\\S])" : "(?![\\s\\S])";
+      } else if (e === "x" || e === "u") {
+        const digits = e === "x" ? 2 : 4;
+        const hex = chars.slice(i + 1, i + 1 + digits).join("");
+        if (hex.length < digits || !/^[0-9a-f]+$/i.test(hex)) bad(`después de '\\${e}' van ${digits} cifras de 0 a f`);
+        const letter = String.fromCharCode(parseInt(hex, 16));
+        out += inside && letter === "-" ? "\\-" : plain(letter);
+        i += digits;
+      }
       else if (/[a-z0-9]/i.test(e)) bad(`escape desconocido '\\${e}'`);
       else out += inside && e === "-" ? "\\-" : plain(e);
     } else if (inside) {
@@ -1022,8 +1057,9 @@ function __regex(pattern) {
       if (chars[i + 1] === "^") out += chars[++i];
       if (chars[i + 1] === "]") bad("una clase '[]' no puede estar vacía");
     } else if (c === "(" && chars[i + 1] === "?") {
-      const group = /^\(\?(?::|P?<(?![=!]))/.exec(chars.slice(i, i + 4).join("")) ?? bad("no se admiten condiciones como (?=...)");
-      out += group[0].replace("P", "");
+      const named = /^\(\?P=(\w+)\)/.exec(chars.slice(i, i + 80).join(""));
+      const group = named ?? /^\(\?(?:[:=!]|<[=!]|P?<)/.exec(chars.slice(i, i + 4).join("")) ?? bad("las opciones como (?i) van al principio de todo");
+      out += named ? `(?:\\k<${named[1]}>)` : group[0].replace("P", "");
       i += group[0].length - 1;
     } else if (c === "{") {
       const count = /^\{\d+(,\d*)?\}/.exec(chars.slice(i, i + 20).join(""));
@@ -1510,6 +1546,13 @@ const __modules = {
       return Number.isFinite(scaled) ? scaled : n;
     },
     tan: (x) => Math.tan(__num(x, "math.tan")),
+    asin: (x) => Math.asin(__num(x, "math.asin")),
+    acos: (x) => Math.acos(__num(x, "math.acos")),
+    atan: (x) => Math.atan(__num(x, "math.atan")),
+    sinh: (x) => Math.sinh(__num(x, "math.sinh")),
+    cosh: (x) => Math.cosh(__num(x, "math.cosh")),
+    tanh: (x) => Math.tanh(__num(x, "math.tanh")),
+    atan2: (y, x) => Math.atan2(__num(y, "math.atan2"), __num(x, "math.atan2", 2)),
     exp: (x) => Math.exp(__num(x, "math.exp")),
     log: (x, base) => Math.log(__num(x, "math.log")) / (base === undefined ? 1 : Math.log(__num(base, "math.log", 2))),
     log10: (x) => Math.log10(__num(x, "math.log10")),
@@ -1601,6 +1644,7 @@ const __modules = {
   // Here only one thing happens at a time, so it is always the turn of whoever asks.
   canal: { turno: (name, f) => { __want(name, "text", "canal.turno"); return __call(f, []); } },
   bytes: __bytesModule,
+  umbrix: { identidad: (v) => __identity(v), llamar: (f, args, named = new Map()) => named.size ? __callNamed(f, __want(args, "list", "umbrix.llamar"), [...named]) : __call(f, __want(args, "list", "umbrix.llamar")) },
   xml: {
     trocear: (s, from = 0n, count = 9007199254740991n) =>
       __cutXml(__want(s, "text", "xml.trocear"), Math.max(0, Number(from)), Math.max(1, Number(count))),

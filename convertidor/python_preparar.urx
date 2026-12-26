@@ -1,0 +1,480 @@
+###
+  Lo que se cambia en un programa de Python antes de convertirlo, para que el resto vea formas que
+  Umbrix tiene: tuplas con nombres y enumeraciones hechas con una llamada, funciones que se definen
+  en varios lugares, clases que heredan de un diccionario o una lista, y decoradores en métodos.
+###
+
+usar "arbol"
+usar "ayudas"
+usar "plan"
+usar "python_sintaxis"
+
+accion preparar_python(ordenes: [Orden]) -> [Orden] =>
+    ordenes |> con_uno_por_with |> con_clases_escritas |> con_clases_adaptadas |> con_funciones_variables
+
+# 'P = namedtuple("P", "x y")' y 'Color = Enum("Color", "ROJO VERDE")' son clases.
+accion con_clases_escritas(ordenes: [Orden]) -> [Orden] {
+    bucle orden en ordenes {
+        segun orden.clase {
+            Or.Asigna([Ex.Nombre(nombre)], "=", Ex.Llamada(funcion, [Ex.Texto(_), campos], con_nombre, _), _, _) => {
+                fijo cual = nombre_de_clase(funcion)
+                si contains(["namedtuple", "NamedTuple"], cual) {
+                    fijo suyos = _campos_escritos(campos)
+                    si suyos != nulo { orden.clase = Or.DefineClase(_tupla_con_nombres(nombre, suyos, con_nombre, orden.linea)) }
+                }
+                si contains(["Enum", "IntEnum"], cual) {
+                    fijo suyos = _campos_escritos(campos)
+                    si suyos != nulo {
+                        orden.clase = Or.DefineClase(Clase {
+                            nombre: nombre, padres: [Ex.Nombre(cual)], cuerpo: mapi(suyos, \n, i => _campo_de_clase(n, Ex.Entero(text(i + 1)), orden.linea))
+                        })
+                    }
+                }
+            }
+            Or.DefineClase(definida) => {
+                segun definida.padres {
+                    # class P(namedtuple("P", "x y")): también con métodos.
+                    [Ex.Llamada(funcion, [Ex.Texto(_), campos], con_nombre, _)] si nombre_de_clase(funcion) == "namedtuple" => {
+                        fijo suyos = _campos_escritos(campos)
+                        si suyos != nulo {
+                            fijo base = _tupla_con_nombres(definida.nombre, suyos, con_nombre, orden.linea)
+                            fijo propias = filter(definida.cuerpo, \o => segun o.clase { Or.Asigna([Ex.Nombre("__slots__")], _, _, _, _) => falso, _ => verdadero })
+                            definida.padres = []
+                            definida.decoradores = [...definida.decoradores, ...base.decoradores]
+                            definida.cuerpo = [...base.cuerpo, ...propias]
+                        }
+                    }
+                    _ => {}
+                }
+                con_clases_escritas(definida.cuerpo)
+            }
+            Or.Define(funcion) => con_clases_escritas(funcion.cuerpo)
+            _ => { bucle bloque en bloques_de(orden) { con_clases_escritas(bloque) } }
+        }
+    }
+    dar ordenes
+}
+
+# Una función que se define en más de un lugar, o dentro de un 'if' y se usa fuera de él, es una
+# variable que guarda una u otra: 'if rapido: def f… else: def f…'.
+accion con_funciones_variables(ordenes: [Orden]) -> [Orden] {
+    _funciones_del_bloque(ordenes)
+    dar ordenes
+}
+
+accion _funciones_del_bloque(cuerpo: [Orden]) {
+    # Dónde se define cada una, sin entrar en otras funciones.
+    fijo lugares = {}
+    fijo asignadas = {}
+    accion mirar(varias: [Orden], hondo: bool) {
+        bucle orden en varias {
+            segun orden.clase {
+                Or.Define(funcion) => {
+                    _funciones_del_bloque(funcion.cuerpo)
+                    si len(filter(funcion.decoradores, \d => contains(["overload", "setter", "register", "deleter"], nombre_de_decorador(d)))) > 0 { seguir }
+                    fijo suyos = lugares[funcion.nombre] ?? []
+                    push(suyos, { bloque: varias, orden: orden, hondo: hondo })
+                    lugares[funcion.nombre] = suyos
+                }
+                Or.DefineClase(definida) => {
+                    bucle interna en definida.cuerpo { segun interna.clase { Or.Define(metodo) => _funciones_del_bloque(metodo.cuerpo), _ => {} } }
+                }
+                Or.Asigna(destinos, "=", _, _, _) => { bucle destino en destinos { bucle nombre en nombres_de(destino) { asignadas[nombre] = verdadero } } }
+                _ => {}
+            }
+            bucle bloque en bloques_de(orden) { mirar(bloque, verdadero) }
+        }
+    }
+    mirar(cuerpo, falso)
+    bucle nombre, suyos en lugares {
+        fijo varias_veces = len(suyos) > 1 || contains(asignadas, nombre)
+        si !varias_veces && !(suyos[0].hondo && _se_usa_fuera(cuerpo, suyos[0].bloque, nombre)) { seguir }
+        bucle i, suyo en suyos {
+            segun suyo.orden.clase {
+                Or.Define(funcion) => {
+                    fijo otro = si len(suyos) == 1 { "_{nombre}_suya" } sino { "_{nombre}_{i + 1}" }
+                    funcion.nombre = otro
+                    fijo guarda = Orden { clase: Or.Asigna([Ex.Nombre(nombre)], "=", Ex.Nombre(otro), nulo, ""), linea: suyo.orden.linea }
+                    py_meter_despues(suyo.bloque, suyo.orden, guarda)
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+accion py_meter_despues(bloque: [Orden], orden: Orden, nueva: Orden) {
+    fijo quedan: [Orden] = []
+    bucle una en bloque {
+        push(quedan, una)
+        si una.linea == orden.linea && una.clase == orden.clase { push(quedan, nueva) }
+    }
+    bucle i, una en quedan { si i < len(bloque) { bloque[i] = una } sino { push(bloque, una) } }
+}
+
+accion _se_usa_fuera(cuerpo: [Orden], bloque: [Orden], nombre: text) -> bool {
+    dato todas = 0
+    dato adentro = 0
+    cada_expresion(cuerpo, \e { si e == Ex.Nombre(nombre) { todas += 1 } })
+    cada_expresion(bloque, \e { si e == Ex.Nombre(nombre) { adentro += 1 } })
+    dar todas > adentro
+}
+
+accion mapi(lista: [any], hacer: accion(any, int) -> any) -> [any] {
+    fijo todos: [any] = []
+    bucle i, x en lista { push(todos, hacer(x, i)) }
+    dar todos
+}
+
+# "x y", "x, y", ["x", "y"] y [("x", int), ("y", int)]
+accion _campos_escritos(campos: Ex) -> [text]? {
+    segun campos {
+        Ex.Texto(escritos) => dar filter(split(replace(escritos, ",", " "), " "), \n => n != "")
+        Ex.Lista(varios) | Ex.Tupla(varios) => {
+            fijo nombres = map(varios, \v => segun v { Ex.Texto(n) => n, Ex.Tupla([Ex.Texto(n), _]) => n, _ => "" })
+            dar si contains(nombres, "") { nulo } sino { nombres }
+        }
+        _ => dar nulo
+    }
+}
+
+accion _tupla_con_nombres(nombre: text, campos: [text], con_nombre: [Par], linea: int) -> Clase {
+    fijo defectos = segun filter(con_nombre, \p => nombre_de_par(p) == "defaults") {
+        [par] => segun par.valor { Ex.Tupla(varios) | Ex.Lista(varios) => varios, _ => [] }
+        _ => []
+    }
+    fijo sin_defecto = len(campos) - len(defectos)
+    dar Clase {
+        nombre: nombre, padres: [], decoradores: [Ex.Nombre("namedtuple")],
+        cuerpo: mapi(campos, \n, i => _campo_de_clase(n, si i < sin_defecto { nulo } sino { defectos[i - sin_defecto] }, linea))
+    }
+}
+
+accion _campo_de_clase(nombre: text, valor: Ex?, linea: int) -> Orden => Orden { clase: Or.Asigna([Ex.Nombre(nombre)], "=", valor, nulo, ""), linea: linea }
+
+# ---------- Clases ----------
+
+# Los tipos de Python de los que una clase puede heredar, y qué guarda en Umbrix.
+fijo _BASES = {
+    dict: "dict", OrderedDict: "dict", UserDict: "dict", defaultdict: "defaultdict", Counter: "Counter", list: "list", UserList: "list",
+    set: "set"
+}
+
+# Lo que esas clases saben hacer sin escribirlo. Lo primero siempre; lo demás, si se usa.
+fijo _COMUNES = """
+def __len__(self): return len(self._base)
+def __contains__(self, x): return x in self._base
+def __iter__(self): return list(self._base)
+def __repr__(self): return repr(self._base)
+def copy(self): return self._base.copy()
+def clear(self): self._base.clear()
+"""
+fijo _DE_DICCIONARIO = """
+def __getitem__(self, clave): return self._base[clave]
+def __setitem__(self, clave, valor): self._base[clave] = valor
+def __delitem__(self, clave): del self._base[clave]
+def keys(self): return list(self._base.keys())
+def values(self): return list(self._base.values())
+def items(self): return list(self._base.items())
+def get(self, clave, respaldo=None): return self._base.get(clave, respaldo)
+def pop(self, clave, *respaldo): return self._base.pop(clave, *respaldo)
+def setdefault(self, clave, valor=None): return self._base.setdefault(clave, valor)
+def update(self, otro=(), **mas):
+    self._base.update(otro)
+    self._base.update(mas)
+def most_common(self, n=None): return self._base.most_common(n)
+"""
+fijo _DE_LISTA = """
+def __getitem__(self, i): return self._base[i]
+def __setitem__(self, i, valor): self._base[i] = valor
+def __delitem__(self, i): del self._base[i]
+def append(self, valor): self._base.append(valor)
+def extend(self, varios): self._base.extend(varios)
+def insert(self, i, valor): self._base.insert(i, valor)
+def pop(self, i=-1): return self._base.pop(i)
+def remove(self, valor): self._base.remove(valor)
+def index(self, valor): return self._base.index(valor)
+def count(self, valor): return self._base.count(valor)
+def reverse(self): self._base.reverse()
+def sort(self, key=None, reverse=False): self._base.sort(key=key, reverse=reverse)
+"""
+fijo _DE_CONJUNTO = """
+def add(self, valor): self._base.add(valor)
+def remove(self, valor): self._base.remove(valor)
+def discard(self, valor): self._base.discard(valor)
+def update(self, varios): self._base.update(varios)
+def pop(self): return self._base.pop()
+"""
+
+accion con_clases_adaptadas(ordenes: [Orden]) -> [Orden] {
+    fijo usados = {}
+    dato mira = falso
+    accion mirar(varias: [Orden]) {
+        bucle orden en varias {
+            segun orden.clase {
+                Or.DefineClase(definida) => {
+                    si _base_de(definida) != "" { mira = verdadero }
+                    mirar(definida.cuerpo)
+                }
+                Or.Define(funcion) => mirar(funcion.cuerpo)
+                _ => { bucle bloque en bloques_de(orden) { mirar(bloque) } }
+            }
+        }
+    }
+    mirar(ordenes)
+    si mira { cada_expresion(ordenes, \e { segun e { Ex.Campo(_, nombre, _) => { usados[nombre] = verdadero }, _ => {} } }) }
+    _clases_del_bloque(ordenes, usados, {})
+    dar ordenes
+}
+
+# 'with a, b:' es uno dentro del otro.
+accion con_uno_por_with(ordenes: [Orden]) -> [Orden] {
+    bucle orden en ordenes {
+        segun orden.clase {
+            Or.Con(abiertos, cuerpo) => {
+                con_uno_por_with(cuerpo)
+                si len(abiertos) > 1 {
+                    dato dentro = cuerpo
+                    bucle abierto en reverse(cortar(abiertos, 1)) { dentro = [Orden { clase: Or.Con([abierto], dentro), linea: orden.linea }] }
+                    orden.clase = Or.Con([abiertos[0]], dentro)
+                }
+            }
+            Or.Define(funcion) => con_uno_por_with(funcion.cuerpo)
+            Or.DefineClase(definida) => con_uno_por_with(definida.cuerpo)
+            _ => { bucle bloque en bloques_de(orden) { con_uno_por_with(bloque) } }
+        }
+    }
+    dar ordenes
+}
+
+accion _base_de(definida: Clase) -> text {
+    bucle padre en definida.padres {
+        fijo suya = _BASES[nombre_de_clase(padre)] ?? ""
+        si suya != "" { dar suya }
+    }
+    dar ""
+}
+
+accion _clases_del_bloque(cuerpo: [Orden], usados: map, vistos: map) {
+    fijo quedan: [Orden] = []
+    bucle orden en cuerpo {
+        push(quedan, orden)
+        segun orden.clase {
+            Or.DefineClase(definida) => {
+                _con_propiedades(definida)
+                _que_termina(definida)
+                fijo base = _base_de(definida)
+                si base != "" { _heredar_de(definida, base, usados) }
+                bucle nueva en _con_metodos_decorados(definida, vistos) { push(quedan, nueva) }
+                bucle interna en definida.cuerpo { segun interna.clase { Or.Define(metodo) => _clases_del_bloque(metodo.cuerpo, usados, vistos), _ => {} } }
+            }
+            Or.Define(funcion) => _clases_del_bloque(funcion.cuerpo, usados, vistos)
+            _ => { bucle bloque en bloques_de(orden) { _clases_del_bloque(bloque, usados, vistos) } }
+        }
+    }
+    bucle i, una en quedan { si i < len(cuerpo) { cuerpo[i] = una } sino { push(cuerpo, una) } }
+}
+
+# 'x = property(leer_x, poner_x)' es lo mismo que escribirla con '@property'.
+accion _con_propiedades(definida: Clase) {
+    fijo quedan: [Orden] = []
+    bucle orden en definida.cuerpo {
+        fijo partes = segun orden.clase {
+            Or.Asigna([Ex.Nombre(nombre)], "=", Ex.Llamada(Ex.Nombre("property"), datos, con_nombre, _), _, _) => _partes_de_propiedad(nombre, datos, con_nombre)
+            _ => nulo
+        }
+        si partes == nulo {
+            push(quedan, orden)
+        } sino {
+            bucle nueva en analizar_python(partes) {
+                nueva.linea = orden.linea
+                push(quedan, nueva)
+            }
+        }
+    }
+    definida.cuerpo = quedan
+}
+
+# Si '__next__' le pide valores a otro con 'next()', termina cuando ese otro termina.
+accion _que_termina(definida: Clase) {
+    fijo suyo = _metodo_de(definida, "__next__")
+    si suyo == nulo { dar }
+    dato pide = falso
+    cada_expresion(suyo.cuerpo, \e { segun e { Ex.Llamada(Ex.Nombre("next"), [_], _, _) => { pide = verdadero }, _ => {} } })
+    si !pide { dar }
+    suyo.nombre = "_pide_otro"
+    fijo linea = suyo.cuerpo[0]?.linea ?? 1
+    bucle nueva en analizar_python("def __next__(self):\n    try: return self._pide_otro()\n    except StopIteration: raise StopIteration\n") {
+        nueva.linea = linea
+        push(definida.cuerpo, nueva)
+    }
+}
+
+accion _partes_de_propiedad(nombre: text, datos: [Ex], con_nombre: [Par]) -> text? {
+    fijo dada = \i, cual => segun datos[i] ?? reducir(con_nombre, Ex.Nada, \antes, p => si nombre_de_par(p) == cual { p.valor } sino { antes }) {
+        Ex.Nombre(suya) => suya
+        _ => ""
+    }
+    fijo lee = dada(0, "fget")
+    si lee == "" { dar nulo }
+    fijo pone = dada(1, "fset")
+    fijo primera = "@property\ndef {nombre}(self): return self.{lee}()\n"
+    dar si pone == "" { primera } sino { primera + "@{nombre}.setter\ndef {nombre}(self, valor): self.{pone}(valor)\n" }
+}
+
+accion _metodo_de(definida: Clase, nombre: text) -> Funcion? {
+    bucle orden en definida.cuerpo { segun orden.clase { Or.Define(funcion) => { si funcion.nombre == nombre { dar funcion } }, _ => {} } }
+    dar nulo
+}
+
+# 'class Registro(dict)': guarda un diccionario en '_base' y le pasa lo que no hace ella misma.
+accion _heredar_de(definida: Clase, base: text, usados: map) {
+    definida.padres = filter(definida.padres, \p => !contains(_BASES, nombre_de_clase(p)))
+    push(definida.decoradores, Ex.Nombre("hereda de {base}"))
+    fijo es_dict = contains(["dict", "defaultdict", "Counter"], base)
+    fijo linea = si len(definida.cuerpo) == 0 { 1 } sino { definida.cuerpo[0].linea }
+    bucle orden en definida.cuerpo {
+        segun orden.clase {
+            Or.Define(funcion) => { funcion.cuerpo = map(funcion.cuerpo, \o => _sin_super(o, base)) }
+            _ => {}
+        }
+    }
+    fijo inicio = _metodo_de(definida, "__init__")
+    si inicio != nulo {
+        fijo la_crea = alguna(inicio.cuerpo, \o => segun o.clase { Or.Asigna([Ex.Campo(_, "_base", _)], _, _, _, _) => verdadero, _ => falso }, \_o => verdadero)
+        si !la_crea { inicio.cuerpo = [...analizar_python("self._base = {base}()"), ...inicio.cuerpo] }
+    }
+    fijo sin_inicio = segun base {
+        "dict" | "Counter" => "def __init__(self, datos=(), **mas):\n    self._base = {base}(datos)\n    self._base.update(mas)\n"
+        "defaultdict" => "def __init__(self, crear=None, datos=()):\n    self._base = defaultdict(crear)\n    self._base.update(datos)\n"
+        _ => "def __init__(self, datos=()):\n    self._base = {base}(datos)\n"
+    }
+    fijo suyos = _COMUNES + (si es_dict { _DE_DICCIONARIO } sino si base == "list" { _DE_LISTA } sino { _DE_CONJUNTO }) + (si inicio == nulo { sin_inicio } sino { "" })
+    bucle nueva en analizar_python(suyos) {
+        segun nueva.clase {
+            Or.Define(funcion) => {
+                fijo hace_falta = starts_with(funcion.nombre, "__") || contains(usados, funcion.nombre)
+                fijo la_tiene = _metodo_de(definida, funcion.nombre) != nulo || funcion.nombre == "__repr__" && _metodo_de(definida, "__str__") != nulo
+                si la_tiene || !hace_falta { seguir }
+                si funcion.nombre == "__getitem__" && _metodo_de(definida, "__missing__") != nulo {
+                    funcion.cuerpo = analizar_python("return self._base[clave] if clave in self._base else self.__missing__(clave)")
+                }
+                nueva.linea = linea
+                push(definida.cuerpo, nueva)
+            }
+            _ => {}
+        }
+    }
+}
+
+# 'super().metodo(…)' y 'dict.metodo(self, …)' de una clase que guarda su tipo en '_base'.
+accion _sin_super(orden: Orden, base: text) -> Orden {
+    fijo suya = Ex.Campo(Ex.Nombre("self"), "_base", falso)
+    fijo llamada = segun orden.clase {
+        Or.Evalua(expr) | Or.Devuelve(expr) => si expr == nulo { nulo } sino { _pedido_a_la_base(expr, base) }
+        _ => nulo
+    }
+    si llamada != nulo {
+        fijo datos = llamada.datos
+        fijo nueva = segun llamada.metodo {
+            "__init__" => Or.Asigna([suya], "=", Ex.Llamada(Ex.Nombre(base), datos, llamada.con_nombre, falso), nulo, "")
+            "__setitem__" => Or.Asigna([Ex.Indice(suya, datos[0], falso)], "=", datos[1], nulo, "")
+            "__delitem__" => Or.Borra([Ex.Indice(suya, datos[0], falso)])
+            _ => nulo
+        }
+        si nueva != nulo { dar Orden { clase: nueva, linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado } }
+    }
+    fijo e = \x => _expr_sin_super(x, base)
+    fijo q = \x => si x == nulo { nulo } sino { _expr_sin_super(x, base) }
+    fijo b = \varias => map(varias, \o => _sin_super(o, base))
+    fijo clase = segun orden.clase {
+        Or.Asigna(destinos, op, valor, tipo, cual) => Or.Asigna(map(destinos, e), op, q(valor), tipo, cual)
+        Or.Evalua(valor) => Or.Evalua(e(valor))
+        Or.Devuelve(valor) => Or.Devuelve(q(valor))
+        Or.Lanza(valor) => Or.Lanza(q(valor))
+        Or.Si(c, x, y) => Or.Si(e(c), b(x), b(y))
+        Or.Mientras(c, x, y) => Or.Mientras(e(c), b(x), b(y))
+        Or.Recorre(d, o, x, y, que) => Or.Recorre(d, e(o), b(x), b(y), que)
+        Or.Con(abiertos, x) => Or.Con(abiertos, b(x))
+        Or.Borra(varios) => Or.Borra(map(varios, e))
+        Or.Intenta(x, atrapados, y, z) => Or.Intenta(b(x), map(atrapados, \a => Atrapa { clases: a.clases, nombre: a.nombre, cuerpo: b(a.cuerpo) }), b(y), b(z))
+        _ => orden.clase
+    }
+    dar Orden { clase: clase, linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado }
+}
+
+accion _pedido_a_la_base(expr: Ex, base: text) -> map? {
+    segun expr {
+        Ex.Llamada(Ex.Campo(Ex.Llamada(Ex.Nombre("super"), _, _, _), metodo, _), datos, con_nombre, _) => dar { metodo: metodo, datos: datos, con_nombre: con_nombre }
+        Ex.Llamada(Ex.Campo(Ex.Nombre(tipo), metodo, _), [Ex.Nombre("self"), ...datos], con_nombre, _) => { si _BASES[tipo] == base { dar { metodo: metodo, datos: datos, con_nombre: con_nombre } } }
+        _ => {}
+    }
+    dar nulo
+}
+
+accion _expr_sin_super(expr: Ex, base: text) -> Ex {
+    fijo suya = Ex.Campo(Ex.Nombre("self"), "_base", falso)
+    fijo pedido = _pedido_a_la_base(expr, base)
+    fijo e = \x => _expr_sin_super(x, base)
+    fijo pares = \varios => map(varios, \p => Par { clave: p.clave, valor: e(p.valor) })
+    si pedido != nulo { dar Ex.Llamada(Ex.Campo(suya, pedido.metodo, falso), map(pedido.datos, e), pares(pedido.con_nombre), falso) }
+    dar segun expr {
+        Ex.Llamada(f, datos, con_nombre, q) => Ex.Llamada(e(f), map(datos, e), pares(con_nombre), q)
+        Ex.Campo(o, n, q) => Ex.Campo(e(o), n, q)
+        Ex.Indice(o, i, q) => Ex.Indice(e(o), e(i), q)
+        Ex.Binaria(a, op, b) => Ex.Binaria(e(a), op, e(b))
+        Ex.Logica(a, op, b) => Ex.Logica(e(a), op, e(b))
+        Ex.Unaria(op, a) => Ex.Unaria(op, e(a))
+        Ex.Eleccion(a, b, c) => Ex.Eleccion(e(a), e(b), e(c))
+        Ex.Tupla(v) => Ex.Tupla(map(v, e))
+        Ex.Lista(v) => Ex.Lista(map(v, e))
+        Ex.Plantilla(partes) => Ex.Plantilla(map(partes, \p => segun p { Parte.Valor(x, c, f) => Parte.Valor(e(x), c, f), _ => p }))
+        Ex.Compara(a, resto) => Ex.Compara(e(a), map(resto, \r => Comparado { op: r.op, valor: e(r.valor) }))
+        _ => expr
+    }
+}
+
+# '@medir' sobre un método: la clase conserva el original, una variable guarda el decorado, y el
+# método lo llama. Devuelve lo que va después de la clase.
+accion _con_metodos_decorados(definida: Clase, vistos: map) -> [Orden] {
+    fijo despues: [Orden] = []
+    fijo quedan: [Orden] = []
+    bucle orden en definida.cuerpo {
+        push(quedan, orden)
+        segun orden.clase {
+            Or.Define(funcion) => {
+                fijo nombres = map(funcion.decoradores, nombre_de_decorador)
+                fijo suyos = filter(funcion.decoradores, \d => !contains([...DECORADORES, "cached_property", "deleter", "overload", "register", "singledispatchmethod"], nombre_de_decorador(d)))
+                si len(suyos) == 0 || contains(nombres, "staticmethod") || contains(nombres, "classmethod") || contains(nombres, "property") || len(funcion.parametros) == 0 { seguir }
+                fijo simples = len(filter(funcion.parametros, \p => p.defecto != nulo || p.clase != "")) == 0
+                fijo recibe = map(cortar(funcion.parametros, 1), \p => nombres_de(p.nombre)[0])
+                fijo dados = si simples { join(recibe, ", ") } sino { "*args, **kwargs" }
+                fijo suelta = si contains(vistos, funcion.nombre) { "_{definida.nombre}_{funcion.nombre}_original" } sino { "_{funcion.nombre}_original" }
+                vistos[funcion.nombre] = verdadero
+                fijo guardado = "_{funcion.nombre}_de_{definida.nombre}"
+                fijo partes = "def {suelta}(self{si dados == "" { "" } sino { ", " + dados }}): return self._{funcion.nombre}_original({dados})\n{guardado} = {suelta}\n"
+                fijo escritas = analizar_python(partes)
+                segun escritas[1].clase {
+                    Or.Asigna(destinos, _, valor, _, _) => {
+                        fijo decorado = reducir(reverse(suyos), valor ?? Ex.Nada, \hecho, d => Ex.Llamada(d, [hecho], [], falso))
+                        escritas[1].clase = Or.Asigna(destinos, "=", decorado, nulo, "")
+                    }
+                    _ => {}
+                }
+                bucle nueva en escritas {
+                    nueva.linea = orden.linea
+                    push(despues, nueva)
+                }
+                bucle nueva en analizar_python("def {funcion.nombre}(self{si dados == "" { "" } sino { ", " + dados }}): return {guardado}(self{si dados == "" { "" } sino { ", " + dados }})\n") {
+                    nueva.linea = orden.linea
+                    push(quedan, nueva)
+                }
+                funcion.nombre = "_{funcion.nombre}_original"
+                funcion.decoradores = []
+            }
+            _ => {}
+        }
+    }
+    definida.cuerpo = quedan
+    dar despues
+}

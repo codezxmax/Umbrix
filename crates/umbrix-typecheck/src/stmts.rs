@@ -531,6 +531,20 @@ impl TypeChecker {
             // A shape with `siguiente` gives its elements one by one.
             Type::Shape(name) | Type::Generic { name, .. } => {
                 let args = source.named().map_or(&[][..], |(_, args)| args);
+                let boxed = self.shapes.get(name).and_then(|s| {
+                    s.get("proximo")
+                        .or_else(|| s.get("try_next"))
+                        .map(|m| self.seen_from(name, args, &m.ty))
+                });
+                if let Some(given) = boxed {
+                    return match given {
+                        Type::Act { ret, .. } => match *ret {
+                            Type::List(t) => (*t, Type::Any),
+                            _ => (Type::Any, Type::Any),
+                        },
+                        _ => (Type::Any, Type::Any),
+                    };
+                }
                 let next = self.shapes.get(name).and_then(|s| {
                     s.get("siguiente")
                         .or_else(|| s.get("next"))

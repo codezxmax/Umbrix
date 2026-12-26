@@ -54,7 +54,7 @@ fn the_libraries_do_the_same_in_node() {
     }
     let sb = Sandbox::new();
     let names = [
-        "bytes", "zip", "excel", "qr", "yaml", "xml", "markdown", "html_lectura", "agenda", "validar",
+        "bytes", "zip", "excel", "qr", "yaml", "xml", "markdown", "html_lectura", "agenda", "validar", "lenguaje",
         "ciencias",
     ];
     for name in names {

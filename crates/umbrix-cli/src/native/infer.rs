@@ -889,7 +889,8 @@ impl<'p> Facts<'p> {
             }
             name if name.starts_with("bits.") => plain(INT),
             "float" | "math.sqrt" | "math.pow" | "math.sin" | "math.cos" | "math.tan"
-            | "math.log" | "math.log10" | "math.exp" | "math.random" => plain(FLOAT),
+            | "math.asin" | "math.acos" | "math.atan" | "math.atan2" | "math.sinh" | "math.cosh"
+            | "math.tanh" | "math.log" | "math.log10" | "math.exp" | "math.random" => plain(FLOAT),
             "text" | "type_of" | "upper" | "lower" | "trim" | "join" | "replace"
             | "from_code" | "format" | "json.stringify" => plain(TEXT),
             "contains" => {
@@ -1250,6 +1251,11 @@ impl<'p> Facts<'p> {
         if source.may(OTHER) {
             let any = self.known(ANYWHERE);
             out = self.join(out, &any);
+        }
+        for p in self.special(source, ["proximo", "try_next"]) {
+            let given = self.call_proto(p, &[]);
+            let items = self.items(&given);
+            out = self.join(out, &items);
         }
         for p in self.special(source, ["siguiente", "next"]) {
             let given = self.call_proto(p, &[]);

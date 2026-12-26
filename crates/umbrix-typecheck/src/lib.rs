@@ -5,6 +5,7 @@ mod calls;
 mod exprs;
 mod flow;
 mod index;
+pub mod infer;
 mod patterns;
 mod stmts;
 
@@ -157,7 +158,12 @@ pub struct TypeChecker {
     /// Local names around a shape, which its code cannot use.
     out_of_reach: HashSet<String>,
     index: Option<Index>,
+    /// The type of each expression, for who translates the program to another language.
+    types: Option<ExprTypes>,
 }
+
+/// By the file, and the first and the last letter of the expression.
+pub type ExprTypes = HashMap<(u32, usize, usize), Type>;
 
 fn did_you_mean<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<String> {
     // Neither the names that only the compiler writes nor the ones of other files.
@@ -240,6 +246,7 @@ impl TypeChecker {
             complete: HashSet::new(),
             out_of_reach: HashSet::new(),
             index: None,
+            types: None,
         };
         tc.register_natives();
         tc

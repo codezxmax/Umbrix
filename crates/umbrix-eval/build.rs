@@ -38,7 +38,12 @@ fn main() {
     // The codes of the errors, which the compiler written in Umbrix also shows.
     let codes = Path::new("../umbrix-ast/src/codigos.txt").canonicalize().unwrap();
     println!("cargo:rerun-if-changed={}", codes.display());
-    let runtime = format!("{runtime}    (\"codigos.txt\", include_str!({codes:?})),\n");
+    // What a program converted to Python needs.
+    let python = Path::new("../../convertidor/nucleo.py").canonicalize().unwrap();
+    println!("cargo:rerun-if-changed={}", python.display());
+    let runtime = format!(
+        "{runtime}    (\"codigos.txt\", include_str!({codes:?})),\n    (\"py/nucleo.py\", include_str!({python:?})),\n"
+    );
     let code = format!(
         "pub const STD: &[(&str, &str)] = &[\n{entries}];\n\
          const JS: &[(&str, &str)] = &[\n{runtime}];\n\

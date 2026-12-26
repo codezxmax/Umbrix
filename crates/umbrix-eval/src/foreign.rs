@@ -181,12 +181,12 @@ impl Page {
                 Some(pattern) => !is_unreadable && codes::matches(pattern, &d.message),
                 None => is_unreadable && rule.found.is_none_or(|f| is_about(&d.message, f)),
             };
-            let is_other = rule.without.as_ref().is_some_and(|r| r.find_at(shown, 0).is_some());
+            let is_other = rule.without.as_ref().is_some_and(|r| r.find_at(shown, 0).is_ok_and(|f| f.is_some()));
             if !applies || is_other || (has_advice && rule.names.is_empty()) {
                 continue;
             }
             let (groups, from, to) = if let Some(regex) = &rule.line {
-                let Some(found) = regex.find_at(shown, 0) else {
+                let Ok(Some(found)) = regex.find_at(shown, 0) else {
                     continue;
                 };
                 let (from, to) = found[0]?;

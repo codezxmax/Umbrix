@@ -10,13 +10,21 @@ estructura Fuente { nombre: text, texto: text }
 estructura Proyecto {
     # El programa, con sus módulos en el lugar de cada importación.
     ordenes: [Orden] = [],
+    # Lo mismo por separado, cada archivo después de los que importa.
+    archivos: [Archivo] = [],
     avisos: [Aviso] = [],
     # Los archivos leídos, por su número.
     fuentes: [Fuente]
 }
 
 accion cargar(nombre: text) -> Proyecto {
-    fijo texto = fs.read(nombre)
+    fijo proyecto = leer_proyecto(nombre, fs.read(nombre))
+    si len(proyecto.avisos) == 0 { proyecto.ordenes = _podar(_unir(proyecto.archivos)) }
+    dar proyecto
+}
+
+# El programa y lo que importa, con los nombres de cada archivo ya enlazados.
+accion leer_proyecto(nombre: text, texto: text) -> Proyecto {
     fijo cargador = _Cargador { fuentes: [Fuente { nombre: nombre, texto: texto }] }
     cargador.numeros[_absoluta(nombre)] = 0
     cargador.leer(0, _carpeta_de(nombre))
@@ -26,9 +34,7 @@ accion cargar(nombre: text) -> Proyecto {
         fijo principal = pop(archivos)
         cargador.avisos = enlazar([principal, ...archivos])
     }
-    fijo proyecto = Proyecto { avisos: cargador.avisos, fuentes: cargador.fuentes }
-    si len(proyecto.avisos) == 0 { proyecto.ordenes = _podar(_unir(cargador.archivos)) }
-    dar proyecto
+    dar Proyecto { avisos: cargador.avisos, fuentes: cargador.fuentes, archivos: cargador.archivos }
 }
 
 estructura _Cargador {

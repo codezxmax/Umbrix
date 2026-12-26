@@ -57,7 +57,7 @@ use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use task::{Outcome, Task};
+use task::{Awake, Outcome, Task};
 use umbrix_ast::{Diagnostic, DiagnosticKind, Program, Span};
 use value::{CellRef, ShapeDef};
 
@@ -424,6 +424,10 @@ impl Interpreter {
 
     fn finish_tasks(&mut self) {
         for background in std::mem::take(&mut self.tasks) {
+            // One that waits for a channel that is not used any more ends with the program.
+            if !background.task.is_done_at_last() {
+                continue;
+            }
             let result = background.task.wait();
             if let (Err(message), false) = (&*result, background.reported) {
                 eprintln!("[paralelo] {}", message);
@@ -459,11 +463,13 @@ impl Interpreter {
     fn start_task(&mut self, code: Value, span: Span, reported: bool) -> Res<Arc<Task>> {
         let seed = self.seed(&code);
         let capture = seed.capture;
+        let awake = Awake::new();
         let handle = thread::Builder::new()
             .stack_size(SPAWN_STACK)
             .spawn(move || {
                 let (mut worker, code) = seed.wake();
                 let result = worker.invoke_value(&code, Vec::new(), span);
+                drop(awake);
                 worker.finish_tasks();
                 Outcome {
                     result: match result {

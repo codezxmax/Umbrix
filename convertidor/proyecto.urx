@@ -9,10 +9,14 @@ usar "clases_python"
 usar "conversor"
 usar "escritura"
 usar "javascript"
+usar "javascript_globales"
 usar "javascript_preparar"
+usar "javascript_previo"
 usar "javascript_sintaxis"
 usar "plan"
 usar "python"
+usar "python_modulos"
+usar "python_preparar"
 usar "python_sintaxis"
 usar "renombrar"
 
@@ -39,6 +43,10 @@ estructura _Archivo {
     marca: text = "",
     ordenes: [Orden] = [],
     de_js: ProgramaJs? = nulo,
+    # Lo único que exporta, si es algo que ya trae JavaScript.
+    sale: any = nulo,
+    # Las funciones que exporta y usan su 'this'.
+    con_this: map = {},
     propios: [text] = [],
     mapa: map? = nulo,
     # Los archivos que usa, y si alguno lo usa a él.
@@ -155,6 +163,12 @@ estructura _Proyecto {
             fijo ruta = si camino == "" { base } sino { _junto(base, camino) }
             dar si self.archivo_de(ruta) != "" || self.es_paquete(ruta) { ruta } sino { "" }
         }
+        # Un archivo que se llama como un módulo de Python, dentro de un paquete, solo se nombra
+        # con su paquete: 'import math' en algorithms/math/gcd.py es el de Python.
+        si contains(DE_PYTHON, split(modulo, ".")[0]) {
+            fijo suyo = _junto(self.carpeta_principal(), camino)
+            dar si self.archivo_de(suyo) != "" { suyo } sino { "" }
+        }
         # Desde su carpeta hacia arriba.
         dato base = carpeta
         bucle mientras verdadero {
@@ -164,6 +178,12 @@ estructura _Proyecto {
             base = _carpeta(base)
         }
         dar ""
+    }
+
+    # La carpeta del programa: la de más afuera entre los archivos que se pidieron.
+    accion carpeta_principal(self) -> text {
+        fijo pedidas = map(filter(valores(self.archivos), \a => a.pedido), \a => _carpeta(a.ruta))
+        dar reducir(pedidas, pedidas[0] ?? "", \a, b => si len(b) < len(a) { b } sino { a })
     }
 
     # Lo que un archivo del proyecto tiene con ese nombre.
@@ -211,12 +231,20 @@ estructura _Proyecto {
         }
         intentar {
             si self.es_python {
-                archivo.ordenes = con_importas_directas(analizar_python(archivo.codigo))
+                archivo.ordenes = preparar_python(con_importas_directas(analizar_python(archivo.codigo), \modulo =>
+                        self.solo && !starts_with(modulo, ".") || contains(DE_PYTHON, split(modulo, ".")[0]) || self.busca(archivo.ruta, modulo) != ""))
             } sino {
                 fijo programa = analizar_javascript(archivo.codigo, ends_with(lower(archivo.ruta), "ts"))
                 programa.ordenes = con_importas(programa.ordenes)
                 bucle nombre, suyo en exportados_de_node(programa.ordenes) { programa.exportados[nombre] = { nombre: suyo, de: "" } }
                 archivo.de_js = programa
+                archivo.ordenes = programa.ordenes
+                si !self.solo { self.leer_los_que_usa(archivo) }
+                fijo limpias = con_atajos(programa.ordenes, \modulo => self.sale_de(archivo, modulo))
+                archivo.sale = limpias.sale
+                archivo.con_this = exportadas_con_this(limpias.ordenes, programa.exportados)
+                programa.ordenes = con_formas_simples(si limpias.sale != nulo && archivo.lo_usan { sin_su_salida(limpias.ordenes) } sino { limpias.ordenes },
+                    self.ajenas_con_this(archivo, limpias.ordenes), map(claves(archivo.con_this), \n => programa.exportados[n].nombre))
                 archivo.ordenes = programa.ordenes
             }
         } si_falla e {
@@ -225,13 +253,40 @@ estructura _Proyecto {
         fijo nombres = [...propias_de(archivo.ordenes), ...definidas_en(archivo.ordenes)]
         archivo.propios = si archivo.de_js == nulo { nombres } sino { [...nombres, ..._nacen_al_exportar(archivo)] }
         # Los que usa van antes que él.
-        si !self.solo {
-            bucle importa en importaciones(archivo.ordenes, verdadero) { self.anotar_uso(archivo, importa.modulo, importa.nombres) }
-            si archivo.de_js != nulo {
-                bucle de en [...archivo.de_js.reexporta, ...map(valores(archivo.de_js.exportados), \x => x.de)] { si de != "" { self.anotar_uso(archivo, de, []) } }
+        si !self.solo && archivo.de_js == nulo { self.leer_los_que_usa(archivo) }
+        push(self.orden, archivo.ruta)
+    }
+
+    accion leer_los_que_usa(self, archivo: _Archivo) {
+        bucle importa en importaciones(archivo.ordenes, verdadero) { self.anotar_uso(archivo, importa.modulo, importa.nombres) }
+        si archivo.de_js != nulo {
+            bucle de en [...archivo.de_js.reexporta, ...map(valores(archivo.de_js.exportados), \x => x.de)] { si de != "" { self.anotar_uso(archivo, de, []) } }
+        }
+    }
+
+    # Las funciones que este archivo importa y usan su 'this'.
+    accion ajenas_con_this(self, archivo: _Archivo, ordenes: [Orden]) -> map {
+        fijo todas = {}
+        si self.solo { dar todas }
+        bucle orden en ordenes {
+            segun orden.clase {
+                Or.Importa(modulo, nombres, alias) => {
+                    fijo donde = self.busca(archivo.ruta, modulo)
+                    fijo suyas = si donde == "" || self.archivo_de(donde) == "" { {} } sino { self.archivos[self.archivo_de(donde)].con_this }
+                    si alias != nulo && contains(suyas, "") { todas[alias] = suyas[""] }
+                    bucle uno en nombres { si contains(suyas, uno.nombre) { todas[uno.alias ?? uno.nombre] = suyas[uno.nombre] } }
+                }
+                _ => {}
             }
         }
-        push(self.orden, archivo.ruta)
+        dar todas
+    }
+
+    # Lo que exporta otro archivo, si es algo que ya trae JavaScript: 'module.exports = Math.max'.
+    accion sale_de(self, archivo: _Archivo, modulo: text) -> any {
+        fijo donde = self.busca(archivo.ruta, modulo)
+        si donde == "" || self.archivo_de(donde) == "" { dar nulo }
+        dar self.archivos[self.archivo_de(donde)].sale
     }
 
     accion anotar_uso(self, archivo: _Archivo, modulo: text, nombres: [Importado]) {

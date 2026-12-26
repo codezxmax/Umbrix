@@ -71,9 +71,12 @@ test_igual("regex: detalle", [m.texto, m.inicio, m.fin, m.grupos, m.nombres.mes]
 test_igual("regex: reemplazar con una acción", regex_reemplazar_con("\\d+", \x => text(int(x.texto) * 2), "3 y 4"), "6 y 8")
 test_igual("regex: dividir y escapar", [regex_dividir("\\s*[,;]\\s*", "a , b;c"), regex_coincide(regex_escapar("a.b*(c)"), "xa.b*(c)"), regex_coincide(regex_escapar("a.b"), "axb")], [["a", "b", "c"], verdadero, falso])
 test_igual("regex: opciones", [regex_buscar_todos("(?i)ÁRBOL", "un árbol"), regex_buscar_todos("(?s)<b>(.*?)</b>", "<b>x\ny</b>"), regex_buscar_todos("(?m)^.$", "a\nbc\nd")], [["árbol"], ["x\ny"], ["a", "d"]])
-bucle malo en ["(", "[", "(?=a)", "(a)\\1", "*a", "[z-a]"] {
+bucle malo en ["(", "[", "(?=a", "(a)\\2", "(?P=x)", "*a", "[z-a]"] {
     test_falla("regex: '{malo}' se rechaza", \() => regex_coincide(malo, "a"), "Expresión regular inválida")
 }
+test_igual("regex: condiciones", [regex_buscar_todos("\\w+(?=,)", "uno, dos tres,"), regex_buscar_todos("a(?!b)\\w", "ab ac ad"), regex_buscar_todos("(?<=\\$)\\d+", "$15 y 20 y $7"), regex_buscar_todos("(?<!-)\\b\\d+", "-3 4")], [["uno", "tres"], ["ac", "ad"], ["15", "7"], ["4"]])
+test_igual("regex: miles", regex_reemplazar("\\B(?=(\\d\{3\})+$)", ".", "1234567"), "1.234.567")
+test_igual("regex: referencias a grupos", [regex.search("\\b(\\w+) \\1\\b", "ayer fue fue ayer").texto, regex.search("(?<c>['\"]).*?\\k<c>", "di 'hola \"x\"' ya").texto, regex_coincide("^(a|b)*\\1$", "abb")], ["fue fue", "'hola \"x\"'", verdadero])
 test_igual("regex: un patrón malicioso no se cuelga", regex_coincide("^(a+)+$", repetir("a", 24) + "b"), falso)
 
 # ---------- Plantillas ----------

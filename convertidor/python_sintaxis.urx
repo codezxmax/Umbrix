@@ -36,6 +36,8 @@ estructura _Analizador {
     comentada: int = 0,
     # Dentro de 'for x in', donde 'in' no es una comparación.
     sin_en: bool = falso,
+    # Dentro de 'case', donde 'x as y' le da nombre a algo.
+    en_patron: bool = falso,
     hondo: int = 0
 
     accion actual(self) -> Ficha => self.fichas[self.pos]
@@ -295,9 +297,8 @@ estructura _Analizador {
 
     accion orden_lanza(self) -> Or {
         fijo valor = self.valor_opcional()
-        # 'raise X from e' solo cambia lo que se muestra.
-        si self.toma("from") { self.expresion() }
-        dar Or.Lanza(valor)
+        si !self.toma("from") { dar Or.Lanza(valor) }
+        dar Or.Lanza(Ex.Llamada(Ex.Nombre("raise from"), [valor ?? Ex.Nada, self.expresion()], [], falso))
     }
 
     accion orden_intenta(self) -> Or {
@@ -438,12 +439,20 @@ estructura _Analizador {
 
     # Lo que va después de 'case', donde un 'if' no elige entre dos valores.
     accion patron(self) -> Ex {
-        accion uno() => si self.toma("*") { Ex.Esparcido(self.binaria(1), falso) } sino { self.binaria(1) }
+        accion uno() => si self.toma("*") { Ex.Esparcido(self.binaria(1), falso) } sino { self.con_nombre_de_patron(self.binaria(1)) }
+        self.en_patron = verdadero
         fijo primero = uno()
-        si !self.es(",") { dar primero }
         fijo elementos: [Ex] = [primero]
+        fijo es_uno = !self.es(",")
         bucle mientras self.toma(",") && !self.es(":") { push(elementos, uno()) }
-        dar Ex.Tupla(elementos)
+        self.en_patron = falso
+        dar si es_uno { primero } sino { Ex.Tupla(elementos) }
+    }
+
+    # 'case int() as n'
+    accion con_nombre_de_patron(self, patron: Ex) -> Ex {
+        si !self.en_patron || !self.toma("as") { dar patron }
+        dar Ex.AsignaValor(Ex.Nombre(self.nombre()), "as", patron)
     }
 
     accion evalua_o_asigna(self) -> Or {
@@ -496,7 +505,7 @@ estructura _Analizador {
         si self.hondo > 200 { error_de_origen("hay demasiadas expresiones una dentro de otra", self.linea()) }
         fijo expr = self.una_expresion()
         self.hondo -= 1
-        dar expr
+        dar self.con_nombre_de_patron(expr)
     }
 
     accion una_expresion(self) -> Ex {
@@ -767,10 +776,11 @@ estructura _Analizador {
     accion texto(self) -> Ex {
         fijo partes: [Parte] = []
         dato es_plantilla = falso
+        dato es_de_bytes = falso
         bucle mientras self.actual().clase == "texto" {
             fijo ficha = self.actual()
             self.pos += 1
-            si contains(ficha.prefijo, "b") { dar Ex.Raro("los bytes b\"...\"") }
+            si contains(ficha.prefijo, "b") { es_de_bytes = verdadero }
             fijo es_crudo = contains(ficha.prefijo, "r")
             si contains(ficha.prefijo, "f") {
                 es_plantilla = verdadero
@@ -780,15 +790,19 @@ estructura _Analizador {
             }
         }
         si es_plantilla { dar Ex.Plantilla(partes) }
-        dar Ex.Texto(join(map(partes, \parte => segun parte {
+        fijo texto = join(map(partes, \parte => segun parte {
             Parte.Literal(texto) => texto
             _ => ""
-        }), ""))
+        }), "")
+        dar si es_de_bytes { Ex.Bytes(texto) } sino { Ex.Texto(texto) }
     }
 }
 
 accion numero_de_python(cifras: text) -> Ex {
-    si regex.is_match("[jJ]$", cifras) { dar Ex.Raro("los números complejos") }
+    si regex.is_match("[jJ]$", cifras) {
+        fijo parte = cortar(cifras, 0, -1)
+        dar Ex.Llamada(Ex.Nombre("complex"), [Ex.Entero("0"), si regex.is_match("[.eE]", parte) { Ex.Decimal(parte) } sino { Ex.Entero(parte) }], [], falso)
+    }
     fijo en_base = regex.is_match("^0[xXbBoO]", cifras)
     si !en_base && regex.is_match("[.eE]", cifras) { dar Ex.Decimal(cifras) }
     dar Ex.Entero(cifras)

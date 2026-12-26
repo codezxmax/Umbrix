@@ -5,6 +5,7 @@
 ###
 
 usar "arbol"
+usar "ayudas"
 usar "plan"
 
 # Un campo de los objetos. 'se_da' si se escribe al crear uno; 'parametro' es su nombre ahí.
@@ -56,6 +57,11 @@ estructura InfoClase {
     creador: text = "",
     es_error: bool = falso,
     es_enum: bool = falso,
+    # Una enumeración cuyas opciones son números, y una clase de datos que se puede ordenar.
+    es_de_enteros: bool = falso,
+    se_ordena: bool = falso,
+    # "dict", "list" o "set" si hereda de uno de esos tipos.
+    base: text = "",
     es_datos: bool = falso,
     es_tupla: bool = falso
 
@@ -78,7 +84,7 @@ estructura InfoClase {
 fijo _ESCRITOS = {
     "__init__": "iniciar", "__str__": "a_texto", "__repr__": "a_texto", "__eq__": "igual", "__lt__": "menor_que",
     "__add__": "mas", "__sub__": "menos", "__mul__": "por", "__truediv__": "entre", "__mod__": "resto",
-    "__neg__": "negar", "__len__": "largo", "__getitem__": "obtener", "__setitem__": "poner",
+    "__neg__": "negar", "__len__": "largo", "__getitem__": "obtener", "__setitem__": "poner", "__delitem__": "borrar",
     "__contains__": "tiene", "__iter__": "elementos", "__next__": "siguiente", "__call__": "llamar",
     "__bool__": "es_cierto", "__enter__": "__enter__", "__exit__": "__exit__"
 }
@@ -99,6 +105,8 @@ accion clases_de_python(ordenes: [Orden]) -> map {
         }
     }
     mirar(ordenes)
+    # Las que están en una función sin nombre.
+    cada_expresion(ordenes, \e { segun e { Ex.Anonima(f) => mirar(f.cuerpo), _ => {} } })
     bucle nombre en claves(clases) { _atributos_cambiados(ordenes, clases, nombre) }
     dar clases
 }
@@ -128,6 +136,7 @@ accion _nueva(definida: Clase, linea: int, clases: map) -> InfoClase {
     bucle padre en map(definida.padres, _nombre) {
         si contains(clases, padre) && info.padre == "" { info.padre = padre } sino si contains(["Enum", "IntEnum", "StrEnum"], padre) {
             info.es_enum = verdadero
+            info.es_de_enteros = padre == "IntEnum"
         } sino si padre == "NamedTuple" {
             info.es_datos = verdadero
             info.es_tupla = verdadero
@@ -136,6 +145,13 @@ accion _nueva(definida: Clase, linea: int, clases: map) -> InfoClase {
         } sino si !contains(["object", "ABC", "Generic", "Protocol", ""], padre) { push(info.padres_ajenos, padre) }
     }
     info.es_datos = info.es_datos || contains(decoradores, "dataclass")
+    bucle decorador en definida.decoradores {
+        segun decorador {
+            Ex.Llamada(_, _, con_nombre, _) => { bucle par en con_nombre { si par.clave == Ex.Texto("order") && par.valor == Ex.Logico(verdadero) { info.se_ordena = verdadero } } }
+            _ => {}
+        }
+    }
+    bucle marca en decoradores { si starts_with(marca, "hereda de ") { info.base = cortar(marca, 10) } }
     si contains(decoradores, "namedtuple") {
         info.es_datos = verdadero
         info.es_tupla = verdadero
@@ -144,6 +160,7 @@ accion _nueva(definida: Clase, linea: int, clases: map) -> InfoClase {
     si arriba != nulo {
         info.es_error = info.es_error || arriba.es_error
         info.es_datos = info.es_datos || arriba.es_datos
+        si info.base == "" { info.base = arriba.base }
         info._atributos_de = { ...arriba._atributos_de }
         info._todos_los_sueltos = [...arriba._todos_los_sueltos]
         info.todas_las_propiedades = [...arriba.todas_las_propiedades]
@@ -186,7 +203,7 @@ accion _leer_cuerpo(info: InfoClase, clases: map) {
                         defecto: si valor == nulo { nulo } sino { _defecto_de_campo(valor) }
                     })
                 } sino si valor != nulo && !starts_with(nombre, "__") {
-                    info.atributos[nombre] = valor
+                    info.atributos[nombre] = si info.es_enum && _nombre(valor) == "auto" { Ex.Entero(text(_siguiente_valor(info))) } sino { valor }
                     info._atributos_de[nombre] = info.nombre
                 }
             }
@@ -199,10 +216,22 @@ accion _leer_cuerpo(info: InfoClase, clases: map) {
     }
     # Con '__next__', el objeto se recorre a sí mismo.
     fijo se_recorre = len(filter(propios, \m => m.nombre == "__next__")) > 0
-    info.metodos = filter(propios, \m => !(se_recorre && m.nombre == "__iter__"))
+    # Lo que haga '__iter__' antes de empezar se conserva en 'empezar()'.
+    bucle metodo en propios { si se_recorre && metodo.nombre == "__iter__" && !_solo_se_da(metodo.funcion) { metodo.escrito = "empezar" } }
+    info.metodos = filter(propios, \m => !(se_recorre && m.nombre == "__iter__" && m.escrito != "empezar"))
     fijo arriba = clases[info.padre] ?? nulo
     si arriba == nulo { dar }
     fijo nombres = map(propios, \m => m.nombre)
+    # Un '@classmethod' que usa su clase es otro para cada una que lo hereda.
+    fijo suyos = map(info.sueltos, \m => m.nombre)
+    bucle heredado en arriba._todos_los_sueltos {
+        si contains(suyos, heredado.nombre) || !_usa_su_clase(heredado) { seguir }
+        push(suyos, heredado.nombre)
+        fijo copia = _copia_para(heredado, info.nombre, heredado.escrito)
+        copia.de = info.nombre
+        push(info.sueltos, copia)
+        info._todos_los_sueltos = [copia, ...info._todos_los_sueltos]
+    }
     bucle heredado en arriba.metodos {
         si contains(nombres, heredado.nombre) || contains(heredado.escrito, "_de_") { seguir }
         push(info.metodos, _copia_para(heredado, info.nombre, heredado.escrito))
@@ -227,6 +256,29 @@ accion _leer_cuerpo(info: InfoClase, clases: map) {
     }
 }
 
+# 'def __iter__(self): return self'
+accion _solo_se_da(funcion: Funcion) -> bool => segun funcion.cuerpo {
+    [{ clase: Or.Devuelve(valor) }] => len(funcion.parametros) > 0 && valor == funcion.parametros[0].nombre
+    _ => falso
+}
+
+# El que da 'auto()': uno más que el último.
+accion _siguiente_valor(info: InfoClase) -> int {
+    dato mayor = 0
+    bucle _nombre_, valor en info.atributos {
+        segun valor { Ex.Entero(cifras) => { mayor = math.max(mayor, int(cifras)) }, _ => {} }
+    }
+    dar mayor + 1
+}
+
+accion _usa_su_clase(metodo: Metodo) -> bool {
+    si !contains(map(metodo.funcion.decoradores, _nombre), "classmethod") || len(metodo.funcion.parametros) == 0 { dar falso }
+    fijo clase = metodo.funcion.parametros[0].nombre
+    dato la_usa = falso
+    cada_expresion(metodo.funcion.cuerpo, \e { si e == clase { la_usa = verdadero } })
+    dar la_usa
+}
+
 accion _inicio_de(clases: map, clase: text) -> Metodo? {
     dato actual = clase
     bucle mientras contains(clases, actual) {
@@ -235,6 +287,9 @@ accion _inicio_de(clases: map, clase: text) -> Metodo? {
     }
     dar nulo
 }
+
+# El '__init__' de una clase de error, o el que hereda de otra del programa.
+accion inicio_de_error(clases: map, clase: text) -> Metodo? => _inicio_de(clases, clase)
 
 accion _copia_para(metodo: Metodo, clase: text, escrito: text) -> Metodo => Metodo {
     nombre: metodo.nombre, escrito: escrito, funcion: metodo.funcion,

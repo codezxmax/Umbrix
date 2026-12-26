@@ -1,0 +1,1101 @@
+###
+  Órdenes: cómo se escribe en Python cada instrucción, cada acción y cada estructura.
+###
+
+usar "std/collections"
+usar "../compiler/arbol"
+usar "py_escritor"
+usar "py_expresiones"
+usar "py_hoja"
+usar "py_nativas"
+usar "py_nombres"
+usar "py_sabe"
+usar "py_tipos"
+
+# ---------- Bloques ----------
+
+# Varias órdenes con sus comentarios. 'desde' y 'hasta' son el trozo del original que ocupan.
+accion escribir_ordenes(e: Escritor, ordenes: [Orden], desde: int, hasta: int, es_final: bool = falso) {
+    fijo puestas: map<text, bool> = {}
+    # Las definiciones que ya tienen todo lo que usan más arriba.
+    fijo completas: map<text, bool> = {}
+    accion poner(i: int) {
+        si contains(puestas, text(i)) { dar }
+        puestas[text(i)] = verdadero
+        fijo orden = ordenes[i]
+        # Lo que necesita ya definido va antes, aunque el original lo tenga después.
+        bucle j en _las_que_necesita(ordenes, i, completas) { poner(j) }
+        fijo principio = si i == 0 { desde } sino { ordenes[i - 1].lugar.hasta }
+        _orden_comentada(e, orden, principio, es_final && i == len(ordenes) - 1)
+    }
+    bucle i, _o en ordenes { poner(i) }
+    fijo ultima = si len(ordenes) == 0 { desde } sino { ordenes[len(ordenes) - 1].lugar.hasta }
+    bucle comentario en e.comentarios_entre(ultima, hasta) {
+        si comentario.esta_solo { e.poner_comentario(comentario) } sino { _poner_al_lado(e, comentario) }
+    }
+}
+
+accion _define(orden: Orden) -> text => segun orden.clase {
+    ClaseOrden.Accion(funcion) => funcion.nombre
+    ClaseOrden.Estructura(nombre, _, _, _, _) | ClaseOrden.Contrato(nombre, _) | ClaseOrden.Opciones(nombre, _, _) => nombre
+    _ => ""
+}
+
+# Las definiciones de más abajo que una orden usa, directamente o por medio de otras, que también
+# pueden estar más arriba.
+accion _las_que_necesita(ordenes: [Orden], i: int, completas: map<text, bool>) -> [int] {
+    fijo despues: map<text, int> = {}
+    dato hay_abajo = falso
+    bucle j en 0..len(ordenes) {
+        fijo nombre = _define(ordenes[j])
+        si nombre == "" || j == i || contains(despues, nombre) { seguir }
+        despues[nombre] = j
+        si j > i { hay_abajo = verdadero }
+    }
+    si !hay_abajo { dar [] }
+    fijo faltan: map<text, bool> = {}
+    accion mirar(nodos: [any]) => recorrer(nodos, \nodo {
+        segun nodo.clase {
+            ClaseExpr.Nombre(nombre) | ClaseExpr.Forma(nombre, _) => pedir(nombre)
+            _ => {}
+        }
+    })
+    accion pedir(nombre: text) {
+        si !contains(despues, nombre) || contains(faltan, nombre) || contains(completas, nombre) { dar }
+        faltan[nombre] = verdadero
+        fijo orden = ordenes[despues[nombre]]
+        bucle contrato en _contratos_de(orden) { pedir(contrato) }
+        mirar(hijos(orden))
+    }
+    fijo orden = ordenes[i]
+    si _define(orden) == "" {
+        mirar([orden])
+    } sino {
+        # Una definición solo necesita aquello de lo que hereda.
+        bucle contrato en _contratos_de(orden) { pedir(contrato) }
+        dar ordenar(filter(map(claves(faltan), \n => despues[n]), \j => j > i))
+    }
+    bucle nombre en claves(faltan) { completas[nombre] = verdadero }
+    dar ordenar(filter(map(claves(faltan), \n => despues[n]), \j => j > i))
+}
+
+accion _contratos_de(orden: Orden) -> [text] => segun orden.clase {
+    ClaseOrden.Estructura(_, _, contratos, _, _) => contratos
+    _ => []
+}
+
+# También 'fijo doble = \\x => x * 2', que en Python es una función con nombre.
+accion _es_definicion(e: Escritor, orden: Orden) -> bool => _define(orden) != "" || (segun orden.clase {
+    ClaseOrden.Variable(nombre, _, _, { clase: ClaseExpr.Lambda }) => !e.nombres.variables[nombre].asignada
+    _ => falso
+})
+
+accion _orden_comentada(e: Escritor, orden: Orden, principio: int, es_final: bool) {
+    fijo { desde, hasta, linea } = orden.lugar
+    fijo antes = e.comentarios_entre(principio, desde)
+    fijo arriba = e.hoja.nivel == 0
+    # Los que siguen al código en su mismo renglón son de la orden anterior.
+    fijo de_al_lado = filter(antes, \c => !c.esta_solo)
+    fijo propios = filter(antes, \c => c.esta_solo)
+    fijo explican = si _define(orden) != "" { _que_explican(propios, linea) } sino { [] }
+    bucle comentario en de_al_lado { _poner_al_lado(e, comentario) }
+    fijo sueltos = cortar(propios, 0, len(propios) - len(explican))
+    fijo primera = si len(propios) > 0 { propios[0].linea } sino { linea }
+    fijo define = _es_definicion(e, orden)
+    si define { e.hoja.separar(si arriba { 2 } sino { 1 }) } sino si e.esta_vacia(primera - 1) { e.hoja.separar() }
+    bucle comentario en sueltos { e.poner_comentario(comentario) }
+    si e.esta_vacia(linea - 1) && len(sueltos) > 0 && !define { e.hoja.separar() }
+    si arriba && define && len(sueltos) > 0 { e.hoja.separar(2) }
+    fijo donde = len(e.hoja.renglones)
+    fijo textos: [text] = []
+    bucle comentario en explican {
+        comentario.puesto = verdadero
+        bucle renglon en comentario.renglones { push(textos, renglon) }
+    }
+    escribir_orden(e, orden, textos, es_final)
+    # Los que quedaron dentro de una expresión van encima.
+    fijo dentro = e.comentarios_entre(desde, hasta)
+    si len(dentro) > 0 {
+        fijo despues = cortar(e.hoja.renglones, donde)
+        bucle mientras len(e.hoja.renglones) > donde { pop(e.hoja.renglones) }
+        bucle comentario en dentro { e.poner_comentario(comentario) }
+        bucle renglon en despues { push(e.hoja.renglones, renglon) }
+    }
+    si define { e.hoja.separar(si arriba { 2 } sino { 1 }) }
+}
+
+# Un título con adornos no explica la acción que viene después.
+accion _que_explican(comentarios: [Comentario], linea: int) -> [Comentario] {
+    fijo pegados = _pegados(comentarios, linea)
+    fijo hay_adornos = alguno(pegados, \c => alguno(c.renglones, \r => regex.is_match("[-=*#~_]\{4,\}", r)))
+    dar si hay_adornos { [] } sino { pegados }
+}
+
+# Los que están justo encima de una definición, sin renglones vacíos en medio.
+accion _pegados(comentarios: [Comentario], linea: int) -> [Comentario] {
+    fijo pegados: [Comentario] = []
+    dato esperada = linea - 1
+    bucle comentario en reverse(comentarios) {
+        si comentario.ultima != esperada { parar }
+        push(pegados, comentario)
+        esperada = comentario.linea - 1
+    }
+    dar reverse(pegados)
+}
+
+accion _poner_al_lado(e: Escritor, comentario: Comentario) {
+    fijo ultimo = e.hoja.renglones[len(e.hoja.renglones) - 1] ?? ""
+    fijo dicho = comentario.renglones[0] ?? ""
+    si ultimo == "" || contains(ultimo, "  # ") || starts_with(trim(ultimo), "#") || len(ultimo) + len(dicho) + 4 > 100 || len(comentario.renglones) > 1 {
+        e.poner_comentario(comentario)
+        dar
+    }
+    comentario.puesto = verdadero
+    pop(e.hoja.renglones)
+    push(e.hoja.renglones, "{ultimo}  # {dicho}")
+}
+
+# Un bloque dentro de otra orden, que empieza después de 'inicio' y termina en su llave.
+accion bloque(e: Escritor, inicio: text, ordenes: [Orden], desde: int, hasta: int, es_final: bool = falso) {
+    e.hoja.orden(inicio)
+    e.hoja.nivel += 1
+    fijo antes = len(e.hoja.renglones)
+    fijo hechos = e.hechos
+    escribir_ordenes(e, ordenes, desde, _fin(ordenes, hasta), es_final)
+    e.hechos = hechos
+    si todos(cortar(e.hoja.renglones, antes), \r => trim(r) == "" || starts_with(trim(r), "#")) { e.hoja.poner("pass") }
+    e.hoja.nivel -= 1
+}
+
+# Hasta dónde llegan los comentarios de un bloque.
+accion _fin(ordenes: [Orden], hasta: int) -> int => hasta
+
+# ---------- Órdenes ----------
+
+accion escribir_orden(e: Escritor, orden: Orden, explican: [text], es_final: bool) {
+    fijo lugar = orden.lugar
+    segun orden.clase {
+        ClaseOrden.Variable(nombre, _, tipo, valor) => _variable(e, orden, nombre, tipo != nulo, valor)
+        ClaseOrden.AbreMapa(nombres, resto, _, valor) => _abrir_mapa(e, nombres, resto, valor)
+        ClaseOrden.AbreLista(nombres, resto, _, valor) => _abrir_lista(e, nombres, resto, valor)
+        ClaseOrden.Asigna(destino, valor) => _asignar(e, destino, valor)
+        ClaseOrden.Accion(funcion) => _accion(e, funcion, explican)
+        ClaseOrden.Estructura(nombre, _, contratos, campos, metodos) =>
+            _estructura(e, orden, nombre, contratos, campos, metodos, explican)
+        ClaseOrden.Contrato(nombre, metodos) => _contrato(e, orden, nombre, metodos, explican)
+        ClaseOrden.Opciones(nombre, _, variantes) => _opciones(e, orden, nombre, variantes, explican)
+        ClaseOrden.Usar => {}
+        ClaseOrden.Paralelo(cuerpo) => e.linea(\ { dar tarea(e, cuerpo, lugar, verdadero).t })
+        ClaseOrden.Dar(valor) => _dar(e, valor, es_final)
+        ClaseOrden.Decir(valor) => _decir(e, valor)
+        ClaseOrden.Si(condicion, entonces, si_no) => _si(e, "if", condicion, entonces, si_no, lugar, es_final)
+        ClaseOrden.Segun(sujeto, casos) => _segun(e, sujeto, casos, lugar, es_final)
+        ClaseOrden.Repite(veces, cuerpo) => {
+            olvidar_lo_que_cambia(e, cuerpo)
+            fijo inicio = _cabeza(e, \ { dar "for _ in range({expr(e, veces).t}):" })
+            bloque(e, inicio, cuerpo, veces.lugar.hasta, lugar.hasta)
+        }
+        ClaseOrden.Mientras(condicion, cuerpo) => {
+            olvidar_lo_que_cambia(e, cuerpo)
+            fijo inicio = _cabeza(e, \ { dar "while {expr(e, condicion).t}:" })
+            fijo hechos = e.hechos
+            suponer(e, condicion, verdadero)
+            bloque(e, inicio, cuerpo, condicion.lugar.hasta, lugar.hasta)
+            e.hechos = hechos
+            suponer(e, condicion, falso)
+            si _tiene_parar(cuerpo) { e.hechos = hechos }
+        }
+        ClaseOrden.Recorre(nombre, segundo, origen, cuerpo) => _recorre(e, nombre, segundo, origen, cuerpo, lugar)
+        ClaseOrden.Intentar(cuerpo, error, respaldo) => _intentar(e, cuerpo, error, respaldo, lugar, es_final)
+        ClaseOrden.Parar => e.hoja.poner("break")
+        ClaseOrden.Seguir => e.hoja.poner("continue")
+        ClaseOrden.Evalua(valor) => _evaluar(e, valor)
+    }
+}
+
+accion _tiene_parar(cuerpo: [Orden]) -> bool {
+    dato hay = falso
+    recorrer(cuerpo, \nodo {
+        segun nodo.clase {
+            ClaseOrden.Parar => hay = verdadero
+            _ => {}
+        }
+    })
+    dar hay
+}
+
+# El inicio de un bloque, después de las funciones que usa.
+accion _cabeza(e: Escritor, hacer: accion() -> text) -> text {
+    fijo { valor, previas } = e.con_previas(hacer)
+    e.poner_previas(previas)
+    dar valor
+}
+
+# ---------- Variables ----------
+
+accion _variable(e: Escritor, orden: Orden, id: text, tiene_tipo: bool, valor: Expr) {
+    fijo variable = e.nombres.variables[id]
+    fijo es_primera = variable.lugar == orden.lugar || !variable.asignada
+    segun valor.clase {
+        ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("__externo") }, [{ clase: ClaseExpr.Texto("python") }, { clase: ClaseExpr.Texto(paquete) }]) => {
+            _importar(e, variable, paquete)
+            dar
+        }
+        ClaseExpr.Lambda(parametros, cuerpo) si !variable.asignada && !variable.celda => {
+            escribir_lambda(e, valor, parametros, cuerpo, e.nombrar(id))
+            dar
+        }
+        _ => {}
+    }
+    variable.es_ajena = es_ajeno(e, valor)
+    fijo escrita = e.nombrar(id)
+    si variable.celda {
+        e.linea(\ { dar "{escrita} = {e.ayuda("Celda")}({expr(e, valor).t})" })
+        dar
+    }
+    fijo tipo = e.tipo_escrito(orden.lugar)
+    fijo pista = si tipo != "" && es_primera && (tiene_tipo || _esta_vacio(valor)) { ": {e.pista(leer_tipo(tipo))}" } sino { "" }
+    dar_valor(e, valor, \v => "{escrita}{pista} = {v}")
+    recibir(e, id, valor)
+}
+
+accion _esta_vacio(valor: Expr) -> bool => segun valor.clase {
+    ClaseExpr.Lista(elementos) => len(elementos) == 0
+    ClaseExpr.Mapa(entradas) => len(entradas) == 0
+    _ => falso
+}
+
+# 'usar python "numpy" como np' es 'import numpy as np'.
+accion _importar(e: Escritor, variable: Variable, paquete: text) {
+    variable.es_ajena = verdadero
+    push(e.paquetes, si paquete == variable.py { "import {paquete}" } sino { "import {paquete} as {variable.py}" })
+}
+
+accion _abrir_mapa(e: Escritor, nombres: [text], resto: text?, valor: Expr) {
+    fijo tipo = e.tipo(valor)
+    fijo variables = map(nombres, \n => e.nombres.variables[n])
+    si resto != nulo || (!es_mapa(tipo) && !es_forma(tipo)) || alguno(variables, \v => v.celda) {
+        fijo todas = [...map(variables, \v => _destino(e, v.id)), ...(si resto == nulo { [] } sino { [_destino(e, resto)] })]
+        fijo pedidas = join(map(variables, \v => escrito(v.nombre)), ", ")
+        fijo coma = si len(todas) == 1 { "," } sino { "" }
+        fijo con_resto = si resto == nulo { "" } sino { ", resto=True" }
+        e.linea(\ { dar "{join(todas, ", ")}{coma} = {e.ayuda("abrir_mapa")}({expr(e, valor).t}, {pedidas}{con_resto})" })
+        dar
+    }
+    # Lo que se lee varias veces se guarda antes.
+    dato de = valor
+    dato dueno = ""
+    si es_simple(valor) {
+        dueno = expr(e, valor).t
+    } sino si len(nombres) == 1 {
+        fijo hecho = e.con_previas(\ { dar expr_con(e, valor, LLAMA) })
+        e.poner_previas(hecho.previas)
+        dueno = hecho.valor
+    } sino {
+        dueno = e.inventar("partes")
+        e.linea(\ { dar "{dueno} = {expr(e, valor).t}" })
+    }
+    bucle variable en variables {
+        fijo lectura = si es_mapa(tipo) { "{dueno}.get({escrito(variable.nombre)})" } sino { "{dueno}.{campo_seguro(variable.nombre)}" }
+        e.hoja.orden("{e.nombrar(variable.id)} = {lectura}")
+    }
+}
+
+accion _destino(e: Escritor, id: text) -> text {
+    fijo variable = e.nombres.variables[id]
+    dar si variable.celda { "{e.nombrar(id)}.valor" } sino { e.nombrar(id) }
+}
+
+accion _abrir_lista(e: Escritor, nombres: [text], resto: text?, valor: Expr) {
+    fijo escritos = map(nombres, \n => _destino(e, n))
+    bucle id en [...nombres, ...(si resto == nulo { [] } sino { [resto] })] { _nacer(e, id) }
+    # Python exige la cantidad justa; Umbrix deja que sobren.
+    fijo cola = si resto == nulo { "*_" } sino { "*{_destino(e, resto)}" }
+    fijo exacta = segun valor.clase {
+        ClaseExpr.Lista(elementos) => resto == nulo && len(elementos) == len(nombres)
+        _ => falso
+    }
+    fijo destinos = si exacta { escritos } sino { [...escritos, cola] }
+    fijo coma = si len(destinos) == 1 { "," } sino { "" }
+    e.linea(\ {
+        fijo v = segun valor.clase {
+            ClaseExpr.Lista(elementos) si exacta && len(elementos) > 1 => join(map(elementos, \x => expr(e, x).t), ", ")
+            _ => expr(e, valor).t
+        }
+        dar "{join(destinos, ", ")}{coma} = {v}"
+    })
+}
+
+# Una celda tiene que existir antes de recibir su valor.
+accion _nacer(e: Escritor, id: text) {
+    si e.nombres.variables[id].celda { e.hoja.poner("{e.nombrar(id)} = {e.ayuda("Celda")}(None)") }
+}
+
+# Solo el lector del compilador pone dos veces lo mismo en el mismo sitio.
+accion _es_el_mismo_lugar(a: Expr, b: Expr) -> bool => segun a.clase {
+    ClaseExpr.Nombre | ClaseExpr.Campo | ClaseExpr.Indice => type_of(b.clase) == type_of(a.clase)
+    _ => falso
+}
+
+fijo _ABREVIADAS = ["+", "-", "*"]
+
+accion _asignar(e: Escritor, destino: Expr, valor: Expr) {
+    # 'a += b' llega como 'a = a + b', con todo en el lugar de 'a'.
+    fijo abreviada = segun valor.clase {
+        ClaseExpr.Binaria(izquierda, signo, derecha) si izquierda.lugar == destino.lugar && _es_el_mismo_lugar(izquierda, destino) =>
+            { signo, derecha, izquierda }
+        _ => nulo
+    }
+    fijo tipo = e.tipo(destino)
+    fijo con_ayuda = _asignacion_con_ayuda(e, destino)
+    si con_ayuda == nulo && abreviada != nulo && tipo != "bytes" && (contains(_ABREVIADAS, abreviada.signo) || _division_directa(e, abreviada)) {
+        fijo signo = si abreviada.signo == "/" && e.tipo(abreviada.derecha) == "int" && tipo == "int" { "//" } sino { abreviada.signo }
+        e.linea(\ { dar "{_lugar_de(e, destino)} {signo}= {expr(e, abreviada.derecha).t}" })
+    } sino {
+        dar_valor(e, valor, si con_ayuda != nulo { con_ayuda } sino { \v => "{_lugar_de(e, destino)} = {v}" })
+    }
+    segun destino.clase {
+        ClaseExpr.Nombre(id) => {
+            recibir(e, id, valor)
+            si es_ajeno(e, valor) && contains(e.nombres.variables, id) { e.nombres.variables[id].es_ajena = verdadero }
+        }
+        _ => {}
+    }
+}
+
+accion _division_directa(e: Escritor, abreviada: map) -> bool {
+    si !contains(["/", "%"], abreviada.signo) { dar falso }
+    fijo tipos = [e.tipo(abreviada.izquierda), e.tipo(abreviada.derecha)]
+    si tipos[0] == "int" && tipos[1] == "int" { dar no_es_negativo(e, abreviada.izquierda) && es_positivo(e, abreviada.derecha) }
+    dar abreviada.signo == "/" && tipos[0] == "float" && es_numero(tipos[1])
+}
+
+# Dónde se guarda, cuando Python puede hacerlo directamente.
+accion _lugar_de(e: Escritor, destino: Expr) -> text => expr(e, destino).t
+
+# 'poner(xs, i, valor)' cuando la posición podría no valer en Python, o no se sabe qué es.
+accion _asignacion_con_ayuda(e: Escritor, destino: Expr) {
+    segun destino.clase {
+        ClaseExpr.Indice(objeto, indice) => {
+            fijo tipo = e.tipo(objeto)
+            fijo directo = es_mapa(tipo) || es_ajeno(e, objeto) || (!es_forma(tipo) && (es_clave_escrita(indice) || indice_seguro(e, objeto, indice) != nulo))
+            si !directo { dar \v => "{e.ayuda("poner")}({expr(e, objeto).t}, {expr(e, indice).t}, {v})" }
+        }
+        ClaseExpr.Campo(objeto, nombre) => {
+            fijo tipo = e.tipo(objeto)
+            fijo directo = es_mapa(tipo) || es_forma(tipo) || es_ajeno(e, objeto)
+            si !directo { dar \v => "{e.ayuda("poner_campo")}({expr(e, objeto).t}, {escrito(nombre)}, {v})" }
+        }
+        _ => {}
+    }
+    dar nulo
+}
+
+# ---------- Valores que ocupan varios renglones ----------
+
+# Escribe un valor en su destino. Un 'segun' reparte el destino en cada caso.
+accion dar_valor(e: Escritor, valor: Expr, destino: any = nulo) {
+    fijo poner = si destino == nulo { \v => "return {v}" } sino { destino }
+    segun valor.clase {
+        ClaseExpr.Grupo(interno) => dar_valor(e, interno, destino)
+        ClaseExpr.Segun(sujeto, casos) => _casos(
+            e, sujeto, map(casos, \c => { patron: c.patron, condicion: c.condicion, hacer: \ { dar_valor(e, c.valor, destino) } }), verdadero
+        )
+        ClaseExpr.Eleccion(condicion, entonces, si_no) si !_cabe_en_un_renglon(entonces, si_no) => {
+            _rama_de_valor(e, "if", condicion, entonces, destino, verdadero)
+            fijo hechos = e.hechos
+            suponer(e, condicion, falso)
+            segun si_no.clase {
+                ClaseExpr.Eleccion => _sino_de_valor(e, si_no, destino)
+                _ => {
+                    e.hoja.poner("else:")
+                    e.hoja.nivel += 1
+                    dar_valor(e, si_no, destino)
+                    e.hoja.nivel -= 1
+                }
+            }
+            e.hechos = hechos
+        }
+        ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("fail" | "fallar") }, [motivo]) => _fallar(e, motivo)
+        _ => e.linea(\ { dar poner(expr(e, valor).t) })
+    }
+}
+
+accion _rama_de_valor(e: Escritor, palabra: text, condicion: Expr, valor: Expr, destino: any, se_cumple: bool) {
+    e.hoja.orden(_cabeza(e, \ { dar "{palabra} {expr(e, condicion).t}:" }))
+    fijo hechos = e.hechos
+    suponer(e, condicion, se_cumple)
+    e.hoja.nivel += 1
+    dar_valor(e, valor, destino)
+    e.hoja.nivel -= 1
+    e.hechos = hechos
+}
+
+accion _sino_de_valor(e: Escritor, valor: Expr, destino: any) {
+    segun valor.clase {
+        ClaseExpr.Eleccion(condicion, entonces, si_no) => {
+            _rama_de_valor(e, "elif", condicion, entonces, destino, verdadero)
+            segun si_no.clase {
+                ClaseExpr.Eleccion => _sino_de_valor(e, si_no, destino)
+                _ => {
+                    e.hoja.poner("else:")
+                    e.hoja.nivel += 1
+                    dar_valor(e, si_no, destino)
+                    e.hoja.nivel -= 1
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+# 'a if c else b' se entiende si las dos partes son cortas.
+accion _cabe_en_un_renglon(a: Expr, b: Expr) -> bool =>
+    todos([a, b], \x => !_es_compuesta(x)) && (a.lugar.hasta - a.lugar.desde) + (b.lugar.hasta - b.lugar.desde) < 70
+
+accion _es_compuesta(x: Expr) -> bool => segun x.clase {
+    ClaseExpr.Grupo(valor) => _es_compuesta(valor)
+    ClaseExpr.Eleccion | ClaseExpr.Segun => verdadero
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("fail" | "fallar") }, _) => verdadero
+    _ => falso
+}
+
+accion _fallar(e: Escritor, motivo: Expr) => e.linea(\ { dar "raise RuntimeError({como_texto(e, motivo).t})" })
+
+accion _dar(e: Escritor, valor: Expr?, es_final: bool) {
+    si valor == nulo {
+        si !es_final { e.hoja.poner("return") }
+        dar
+    }
+    # Lo que no da nada se hace y ya.
+    si _no_da_nada(e, valor) {
+        _evaluar(e, valor)
+        si !es_final { e.hoja.poner("return") }
+        dar
+    }
+    dar_valor(e, valor)
+}
+
+accion _no_da_nada(e: Escritor, valor: Expr) -> bool => segun valor.clase {
+    ClaseExpr.Grupo(interno) => _no_da_nada(e, interno)
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre(nombre) }, _) si !contains(e.nombres.variables, nombre) =>
+        contains(["push", "say", "print"], nombre)
+    ClaseExpr.Llamada => e.tipo(valor) == "void"
+    _ => falso
+}
+
+accion _decir(e: Escritor, valor: Expr) {
+    fijo mostrar = \v => "print({v})"
+    si _es_compuesta(valor) {
+        fijo nombre = e.inventar("dicho")
+        dar_valor(e, valor, \v => "{nombre} = {v}")
+        e.hoja.poner("print({si e.tipo(valor) == "text" { nombre } sino { "{e.ayuda("texto")}({nombre})" }})")
+        dar
+    }
+    e.linea(\ { dar "print({si contains(["int", "text"], e.tipo(valor)) { expr(e, valor).t } sino { _dicho(e, valor) }})" })
+}
+
+accion _dicho(e: Escritor, valor: Expr) -> text => segun valor.clase {
+    ClaseExpr.Texto("") => ""
+    _ => como_texto(e, valor).t
+}
+
+accion _evaluar(e: Escritor, valor: Expr) {
+    segun valor.clase {
+        ClaseExpr.Grupo(interno) => _evaluar(e, interno)
+        ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("fail" | "fallar") }, [motivo]) => _fallar(e, motivo)
+        ClaseExpr.Segun | ClaseExpr.Eleccion si !_cabe_como_orden(valor) => dar_valor(e, valor, \v => v)
+        # Una sola orden dentro de llaves: '\{\}' es un bloque vacío.
+        ClaseExpr.Mapa([]) => {}
+        ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("map") }, [origen, { clase: ClaseExpr.Lambda([parametro], cuerpo) }]) => e.linea(\ { dar expr(e, valor).t })
+        _ => e.linea(\ { dar expr(e, valor).t })
+    }
+}
+
+accion _cabe_como_orden(valor: Expr) -> bool => falso
+
+# ---------- Decisiones ----------
+
+accion _si(e: Escritor, palabra: text, condicion: Expr, entonces: [Orden], si_no: [Orden]?, lugar: Lugar, es_final: bool) {
+    fijo inicio = _cabeza(e, \ { dar "{palabra} {expr(e, condicion).t}:" })
+    fijo hechos = e.hechos
+    suponer(e, condicion, verdadero)
+    fijo hasta = _fin_de_rama(entonces, condicion.lugar.hasta, si_no, lugar.hasta)
+    bloque(e, inicio, entonces, condicion.lugar.hasta, hasta, es_final)
+    e.hechos = hechos
+    suponer(e, condicion, falso)
+    fijo negado = e.hechos
+    si si_no != nulo {
+        fijo unica = si len(si_no) == 1 { si_no[0] } sino { nulo }
+        segun unica?.clase {
+            ClaseOrden.Si(otra, suyas, final) => {
+                fijo { valor, previas } = e.con_previas(\ { dar expr(e, otra).t })
+                si len(previas) == 0 {
+                    _si(e, "elif", otra, suyas, final, unica.lugar, es_final)
+                } sino {
+                    bloque(e, "else:", si_no, hasta, lugar.hasta, es_final)
+                }
+            }
+            _ => bloque(e, "else:", si_no, hasta, lugar.hasta, es_final)
+        }
+    }
+    e.hechos = hechos
+    fijo tocadas = [...entonces, ...(si_no ?? [])]
+    # 'si i < 0 \{ dar \}': lo que sigue solo ocurre si no se cumple.
+    si si_no == nulo && siempre_sale(entonces) { e.hechos = negado } sino { olvidar_lo_que_cambia(e, tocadas) }
+}
+
+accion _fin_de_rama(entonces: [Orden], desde: int, si_no: [Orden]?, hasta: int) -> int {
+    si si_no == nulo { dar hasta }
+    dar si len(entonces) > 0 { entonces[len(entonces) - 1].lugar.hasta } sino { desde }
+}
+
+accion _segun(e: Escritor, sujeto: Expr, casos: [Caso], lugar: Lugar, es_final: bool) {
+    fijo hechos = e.hechos
+    fijo listos: [any] = []
+    bucle i, caso en casos {
+        fijo desde = _inicio_del_caso(caso, sujeto)
+        fijo siguiente = casos[i + 1] ?? nulo
+        fijo fin = si siguiente == nulo { lugar.hasta } sino { _fin_de_rama(caso.cuerpo, desde, [], 0) }
+        push(listos, { patron: caso.patron, condicion: caso.condicion, hacer: \ {
+            fijo antes = len(e.hoja.renglones)
+            escribir_ordenes(e, caso.cuerpo, desde, fin, es_final)
+            si todos(cortar(e.hoja.renglones, antes), \r => trim(r) == "" || starts_with(trim(r), "#")) { e.hoja.poner("pass") }
+        } })
+    }
+    _casos(e, sujeto, listos, falso)
+    e.hechos = hechos
+    olvidar_lo_que_cambia(e, _aplanados(map(casos, \c => c.cuerpo)))
+}
+
+accion _aplanados(listas: [[Orden]]) -> [Orden] {
+    fijo todas: [Orden] = []
+    bucle lista en listas {
+        bucle orden en lista { push(todas, orden) }
+    }
+    dar todas
+}
+
+accion _inicio_del_caso(caso: Caso, sujeto: Expr) -> int {
+    si len(caso.cuerpo) > 0 { dar caso.cuerpo[0].lugar.desde }
+    dar caso.condicion?.lugar?.hasta ?? sujeto.lugar.hasta
+}
+
+# 'match' con sus casos. Los de un 'segun' que da un valor fallan si ninguno sirve.
+accion _casos(e: Escritor, sujeto: Expr, casos: [any], da_valor: bool) {
+    dato visto = expr_con(e, sujeto, ELIGE)
+    fijo rangos = alguno(casos, \c => _usa_el_sujeto(c.patron))
+    fijo sujeto_de_antes = e.sujeto
+    fijo hecho = e.con_previas(\ { dar expr(e, sujeto).t })
+    e.poner_previas(hecho.previas)
+    dato nombre = hecho.valor
+    si rangos && !es_simple(sujeto) {
+        nombre = e.inventar("visto")
+        e.hoja.orden("{nombre} = {hecho.valor}")
+    }
+    # Los patrones de listas no miran dentro de unos bytes.
+    e.hoja.orden("match {si e.tipo(sujeto) == "bytes" { "list({nombre})" } sino { nombre }}:")
+    e.hoja.nivel += 1
+    dato hay_final = falso
+    bucle caso en casos {
+        fijo condiciones: [text] = []
+        e.sujeto = sujeto
+        fijo listo = e.con_previas(\ {
+            fijo patron = _patron(e, caso.patron, nombre, condiciones, e.tipo(sujeto))
+            si caso.condicion != nulo { push(condiciones, expr_con(e, caso.condicion, si len(condiciones) > 0 { Y } sino { ELIGE })) }
+            dar si len(condiciones) > 0 { "case {patron} if {join(condiciones, " and ")}:" } sino { "case {patron}:" }
+        })
+        e.sujeto = sujeto_de_antes
+        # Las funciones que usa una condición van antes de todo el 'match'.
+        si len(listo.previas) > 0 { _antes_del_match(e, listo.previas) }
+        e.hoja.orden(listo.valor)
+        si listo.valor == "case _:" { hay_final = verdadero }
+        e.hoja.nivel += 1
+        fijo hechos = e.hechos
+        fijo hacer = caso.hacer
+        hacer()
+        e.hechos = hechos
+        e.hoja.nivel -= 1
+    }
+    si da_valor && !hay_final && !_cubre_todo(e, sujeto, casos) {
+        e.hoja.poner("case _:")
+        e.hoja.nivel += 1
+        e.hoja.poner("raise RuntimeError(f\"Ningún caso coincide con '\{{e.ayuda("texto")}({nombre})\}'\")")
+        e.hoja.nivel -= 1
+    }
+    e.hoja.nivel -= 1
+}
+
+accion _antes_del_match(e: Escritor, previas: [text]) {
+    fijo renglones = e.hoja.renglones
+    dato donde = len(renglones) - 1
+    fijo margen = repetir_margen(e.hoja.nivel - 1)
+    bucle mientras !starts_with(renglones[donde], "{margen}match ") { donde -= 1 }
+    fijo cola = cortar(renglones, donde)
+    bucle mientras len(renglones) > donde { pop(renglones) }
+    bucle previa en previas { push(renglones, si previa == "" { "" } sino { margen + previa }) }
+    bucle renglon en cola { push(renglones, renglon) }
+}
+
+accion repetir_margen(nivel: int) -> text => join(map(0..nivel, \_i => "    "), "")
+
+# Un 'segun' sobre unas opciones que las nombra todas no necesita un caso final.
+accion _cubre_todo(e: Escritor, sujeto: Expr, casos: [any]) -> bool => falso
+
+# Un rango se compara con el valor entero.
+accion _usa_el_sujeto(patron: Patron) -> bool => segun patron {
+    Patron.Igual(valor) => !_es_literal(valor)
+    Patron.Alguno(patrones) => alguno(patrones, _usa_el_sujeto)
+    _ => falso
+}
+
+accion _es_literal(x: Expr) -> bool => segun x.clase {
+    ClaseExpr.Entero | ClaseExpr.Decimal | ClaseExpr.Texto | ClaseExpr.Logico | ClaseExpr.Nulo => verdadero
+    ClaseExpr.Unaria("-", { clase: ClaseExpr.Entero | ClaseExpr.Decimal }) => verdadero
+    # 'Color.Rojo'
+    ClaseExpr.Campo({ clase: ClaseExpr.Nombre }, _) => verdadero
+    ClaseExpr.Grupo(valor) => _es_literal(valor)
+    _ => falso
+}
+
+# ---------- Patrones ----------
+
+# El patrón en Python. Lo que él no sabe comparar se agrega a las condiciones. 'visto' es el
+# nombre del valor que se compara, o un texto vacío dentro de otro patrón.
+accion _patron(e: Escritor, patron: Patron, visto: text, condiciones: [text], tipo: text) -> text => segun patron {
+    Patron.Cualquiera => "_"
+    Patron.Atrapa(nombre) => _atrapar(e, nombre, condiciones)
+    Patron.Igual(valor) => _patron_igual(e, valor, visto, condiciones)
+    Patron.Opcion(camino, datos) => _patron_opcion(e, camino, datos, condiciones)
+    Patron.Lista(elementos, hay_mas, resto) => _patron_lista(e, elementos, hay_mas, resto, condiciones, tipo)
+    Patron.Mapa(campos) => _patron_mapa(e, campos, condiciones, tipo)
+    Patron.Alguno(patrones) => _patron_alguno(e, patrones, visto, condiciones, tipo)
+}
+
+accion _atrapar(e: Escritor, id: text, condiciones: [text]) -> text => e.nombrar(id)
+
+accion _patron_igual(e: Escritor, valor: Expr, visto: text, condiciones: [text]) -> text {
+    segun valor.clase {
+        ClaseExpr.Grupo(interno) => dar _patron_igual(e, interno, visto, condiciones)
+        ClaseExpr.Binaria(desde, ".." | "..=", hasta) => {
+            fijo nombre = si visto == "" { e.inventar("n") } sino { visto }
+            fijo es_num = es_numero(e.tipo(e.sujeto ?? valor)) && visto != ""
+            fijo signo = segun valor.clase {
+                ClaseExpr.Binaria(_, "..=", _) => "<="
+                _ => "<"
+            }
+            push(condiciones, "{expr_con(e, desde, COMPARA + 1)} <= {nombre} {signo} {expr_con(e, hasta, COMPARA + 1)}")
+            # Un rango solo contiene números.
+            dar si es_num { "_" } sino si visto == "" { "(int() | float()) as {nombre}" } sino { "int() | float()" }
+        }
+        ClaseExpr.Campo(objeto, nombre) => {
+            fijo grupo = e.variable_de(objeto)
+            si grupo != nulo && grupo.clase == ClaseDeNombre.Opciones {
+                fijo clase = "{expr(e, objeto).t}.{campo_seguro(nombre)}"
+                dar si son_simples(grupo) { clase } sino { clase + "()" }
+            }
+        }
+        _ => {}
+    }
+    si _es_literal(valor) { dar expr(e, valor).t }
+    fijo nombre = si visto == "" { e.inventar("n") } sino { visto }
+    push(condiciones, "{nombre} == {expr_con(e, valor, COMPARA + 1)}")
+    dar si visto == "" { nombre } sino { "_" }
+}
+
+accion _patron_opcion(e: Escritor, camino: Expr, datos: [Patron], condiciones: [text]) -> text {
+    fijo clase = segun camino.clase {
+        ClaseExpr.Campo(objeto, nombre) => "{expr(e, objeto).t}.{campo_seguro(nombre)}"
+        _ => expr(e, camino).t
+    }
+    dar "{clase}({join(map(datos, \d => _patron(e, d, "", condiciones, "")), ", ")})"
+}
+
+accion _patron_lista(e: Escritor, elementos: [Patron], hay_mas: bool, resto: text?, condiciones: [text], tipo: text) -> text {
+    fijo partes = map(elementos, \p => _patron(e, p, "", condiciones, elemento_de(tipo)))
+    si hay_mas { push(partes, si resto == nulo { "*_" } sino { "*{e.nombrar(resto)}" }) }
+    dar "[{join(partes, ", ")}]"
+}
+
+accion _patron_mapa(e: Escritor, campos: [CampoPatron], condiciones: [text], tipo: text) -> text {
+    fijo partes = map(campos, \c => { clave: c.clave, patron: _patron(e, c.patron, "", condiciones, "") })
+    fijo como_mapa = "\{{join(map(partes, \p => "{escrito(p.clave)}: {p.patron}"), ", ")}\}"
+    fijo como_forma = join(map(partes, \p => "{campo_seguro(p.clave)}={p.patron}"), ", ")
+    si es_mapa(tipo) { dar como_mapa }
+    si es_forma(tipo) && contains(e.nombres.variables, nombre_de_forma(tipo)) {
+        dar "{e.nombrar(nombre_de_forma(tipo))}({como_forma})"
+    }
+    # Puede ser un mapa o cualquier estructura.
+    dar "{como_mapa} | object({como_forma})"
+}
+
+accion _patron_alguno(e: Escritor, patrones: [Patron], visto: text, condiciones: [text], tipo: text) -> text {
+    # Si alguna alternativa necesita una condición, todas van en una.
+    si visto != "" && alguno(patrones, _usa_el_sujeto) {
+        fijo partes = map(patrones, \p => segun p {
+            Patron.Igual(valor) => _condicion_de(e, valor, visto)
+            _ => "True"
+        })
+        push(condiciones, "({join(partes, " or ")})")
+        dar "_"
+    }
+    dar join(map(patrones, \p => _patron(e, p, visto, condiciones, tipo)), " | ")
+}
+
+accion _condicion_de(e: Escritor, valor: Expr, visto: text) -> text {
+    fijo condiciones: [text] = []
+    fijo patron = _patron_igual(e, valor, visto, condiciones)
+    dar condiciones[0] ?? "{visto} == {patron}"
+}
+
+# ---------- Bucles ----------
+
+accion _recorre(e: Escritor, nombre: text, segundo: text?, origen: Expr, cuerpo: [Orden], lugar: Lugar) {
+    olvidar_lo_que_cambia(e, cuerpo)
+    fijo tipo = e.tipo(origen)
+    fijo variables = map([nombre, ...(si segundo == nulo { [] } sino { [segundo] })], \n => e.nombres.variables[n])
+    # Una caja nueva en cada vuelta para lo que cambia una acción.
+    fijo recibe = map(variables, \v => si v.celda { e.inventar(v.py) } sino { v.py })
+    bucle variable en variables { variable.es_ajena = es_ajeno(e, origen) }
+    fijo inicio = _cabeza(e, \ {
+        dato de = si segundo == nulo { recorrible(e, origen) } sino { _de_a_pares(e, origen, tipo) }
+        # Umbrix recorre una copia: aquí solo hace falta si algo cambia en el camino.
+        si _se_puede_cambiar(origen) && puede_cambiar(e, cuerpo, _tipo_del_dueno(e, origen)) && !_solo_cambia_el_actual(e, cuerpo, origen, nombre, segundo) {
+            de = "list({de})"
+        }
+        dar "for {join(recibe, ", ")} in {de}:"
+    })
+    fijo hechos = e.hechos
+    si len(filter(variables, \v => v.celda)) > 0 {
+        e.hoja.orden(inicio)
+        e.hoja.nivel += 1
+        bucle i, variable en variables {
+            si variable.celda { e.hoja.poner("{variable.py} = {e.ayuda("Celda")}({recibe[i]})") }
+        }
+        escribir_ordenes(e, cuerpo, origen.lugar.hasta, lugar.hasta)
+        e.hoja.nivel -= 1
+    } sino {
+        bloque(e, inicio, cuerpo, origen.lugar.hasta, lugar.hasta)
+    }
+    e.hechos = hechos
+}
+
+# De 'claves(mapa)' lo que puede cambiar es el mapa.
+accion _tipo_del_dueno(e: Escritor, origen: Expr) -> text => segun origen.clase {
+    ClaseExpr.Grupo(valor) => _tipo_del_dueno(e, valor)
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("keys" | "claves" | "values" | "valores" | "reverse") }, [dueno]) => e.tipo(dueno)
+    _ => e.tipo(origen)
+}
+
+accion _se_puede_cambiar(origen: Expr) -> bool => segun origen.clase {
+    ClaseExpr.Grupo(valor) => _se_puede_cambiar(valor)
+    ClaseExpr.Binaria | ClaseExpr.Texto | ClaseExpr.Plantilla | ClaseExpr.Lista => falso
+    ClaseExpr.Llamada({ clase: ClaseExpr.Nombre(nombre) }, _) => contains(["keys", "claves", "values", "valores", "reverse"], nombre)
+    ClaseExpr.Llamada => falso
+    _ => verdadero
+}
+
+# 'bucle i, x en xs \{ xs[i] = ... \}' solo cambia lo que ya se leyó.
+accion _solo_cambia_el_actual(e: Escritor, cuerpo: [Orden], origen: Expr, nombre: text, segundo: text?) -> bool => falso
+
+accion _de_a_pares(e: Escritor, origen: Expr, tipo: text) -> text {
+    si es_mapa(tipo) { dar "{expr_con(e, origen, LLAMA)}.items()" }
+    si es_lista(tipo) || tipo == "text" || tipo == "bytes" { dar "enumerate({_dentro_de(recorrible(e, origen))})" }
+    si es_forma(tipo) { dar "vars({expr(e, origen).t}).items()" }
+    dar "{e.ayuda("pares")}({expr(e, origen).t})"
+}
+
+accion _dentro_de(texto: text) -> text => texto
+
+accion _intentar(e: Escritor, cuerpo: [Orden], error: text?, respaldo: [Orden], lugar: Lugar, es_final: bool) {
+    fijo medio = si len(cuerpo) > 0 { cuerpo[len(cuerpo) - 1].lugar.hasta } sino { lugar.desde }
+    fijo variable = si error == nulo { nulo } sino { e.nombres.variables[error] }
+    fijo en_intento = e.en_intento
+    e.en_intento = en_intento || (variable != nulo && len(variable.leida_desde) > 0)
+    bloque(e, "try:", cuerpo, lugar.desde, medio, es_final)
+    e.en_intento = en_intento
+    olvidar_lo_que_cambia(e, cuerpo)
+    si variable == nulo || len(variable.leida_desde) == 0 {
+        bloque(e, "except Exception:", respaldo, medio, lugar.hasta, es_final)
+        dar
+    }
+    fijo atrapado = e.inventar(si variable.py == "error" { "fallo" } sino { "error" })
+    e.hoja.poner("except Exception as {atrapado}:")
+    quitar(e.ocupados, atrapado)
+    e.hoja.nivel += 1
+    fijo mensaje = "{e.ayuda("mensaje")}({atrapado})"
+    e.hoja.poner("{variable.py} = {si variable.celda { "{e.ayuda("Celda")}({mensaje})" } sino { mensaje }}")
+    fijo hechos = e.hechos
+    escribir_ordenes(e, respaldo, medio, lugar.hasta, es_final)
+    e.hechos = hechos
+    e.hoja.nivel -= 1
+    olvidar_lo_que_cambia(e, respaldo)
+}
+
+# ---------- Tareas ----------
+
+# 'paralelo' trabaja con una copia de lo que ve, que recibe como argumentos.
+accion tarea(e: Escritor, cuerpo: [Orden], lugar: Lugar, esta_sola: bool = falso) -> Py {
+    fijo casa = casa_de(e, lugar)
+    fijo recibe = filter(valores(casa.usa), \v => v.clase == ClaseDeNombre.Valor || v.clase == ClaseDeNombre.Parametro)
+    fijo nombre = e.inventar("tarea")
+    fijo en_intento = e.en_intento
+    # Quien la espere puede leer su error.
+    e.en_intento = verdadero
+    fijo comilla = e.comilla
+    e.comilla = "\""
+    e.antes(e.aparte(\ {
+        e.hoja.orden("def {nombre}({join(map(recibe, \v => _nombre_en_tarea(e, v)), ", ")}):")
+        en_casa(e, casa, \ { cuerpo_de_funcion(e, casa, cuerpo, lugar.hasta, verdadero) })
+    }))
+    e.comilla = comilla
+    e.en_intento = en_intento
+    fijo dados = map(recibe, \v => e.nombrar(v.id))
+    fijo final = si esta_sola { [...dados, "sola=True"] } sino { dados }
+    dar py("{e.ayuda("paralelo")}({join([nombre, ...final], ", ")})")
+}
+
+accion _nombre_en_tarea(e: Escritor, variable: Variable) -> text => variable.py
+
+# ---------- Acciones ----------
+
+accion _accion(e: Escritor, funcion: Funcion, explican: [text]) {
+    fijo casa = casa_de(e, funcion.lugar)
+    _funcion(e, funcion, casa, e.nombrar(funcion.nombre), explican, [])
+}
+
+accion _funcion(e: Escritor, funcion: Funcion, casa: Casa, nombre: text, explican: [text], adornos: [text]) {
+    bucle adorno en adornos { e.hoja.poner(adorno) }
+    fijo tardios: [any] = []
+    en_casa(e, casa, \ {
+        fijo reciben = map(funcion.parametros, \p => _parametro(e, p, tardios))
+        fijo todas = [...reciben, ...que_toma(e, casa)]
+        fijo resultado = e.tipo_escrito(funcion.lugar, "r")
+        fijo da = si resultado == "" { "" } sino { " -> {e.pista(leer_tipo(resultado))}" }
+        e.hoja.orden("def {nombre}({join(todas, ", ")}){da}:")
+        cuerpo_de_funcion(e, casa, funcion.cuerpo ?? [], funcion.lugar.hasta, falso, explican, tardios, _inicio_del_cuerpo(funcion))
+    })
+}
+
+accion _inicio_del_cuerpo(funcion: Funcion) -> int {
+    fijo ultimo = funcion.parametros[len(funcion.parametros) - 1] ?? nulo
+    dar ultimo?.defecto?.lugar?.hasta ?? ultimo?.lugar?.hasta ?? funcion.lugar.desde
+}
+
+accion _parametro(e: Escritor, parametro: Parametro, tardios: [any]) -> text {
+    fijo variable = e.nombres.variables[parametro.nombre]
+    si variable.nombre == "self" { dar "self" }
+    fijo tipo = e.tipo_escrito(parametro.lugar)
+    fijo defecto = parametro.defecto
+    si defecto == nulo { dar variable.py + (si tipo == "" { "" } sino { ": {e.pista(leer_tipo(tipo))}" }) }
+    dato valor = "None"
+    dato pista = si tipo == "" { "" } sino { e.pista(leer_tipo(tipo)) }
+    si _es_fijo_siempre(defecto) || _ya_existe(e, defecto, parametro) {
+        valor = expr(e, defecto).t
+    } sino {
+        # Python calcularía el valor una sola vez para todas las llamadas.
+        si tipo == "" || tipo == "any" || es_opcional(tipo) { valor = e.ayuda("SIN_DAR") }
+        push(tardios, { variable: variable.py, defecto: defecto, falta: valor })
+        si pista != "" && valor == "None" { pista = "{pista} | None" }
+    }
+    dar si pista == "" { "{variable.py}={valor}" } sino { "{variable.py}: {pista} = {valor}" }
+}
+
+# Una constante de más arriba, que nunca cambia y vale lo mismo en cada llamada.
+accion _ya_existe(e: Escritor, defecto: Expr, parametro: Parametro) -> bool {
+    fijo variable = e.variable_de(defecto)
+    si variable == nulo || variable.asignada || variable.casa.padre != nulo || variable.bloque.padre != nulo { dar falso }
+    fijo valor = variable.valores[0] ?? nulo
+    fijo es_antes = variable.casa.archivo != e.archivo || variable.lugar.desde < parametro.lugar.desde
+    dar es_antes && valor != nulo && _no_se_modifica(e, valor)
+}
+
+accion _no_se_modifica(e: Escritor, valor: Expr) -> bool => segun valor.clase {
+    ClaseExpr.Lista | ClaseExpr.Mapa => falso
+    _ => verdadero
+}
+
+accion _es_fijo_siempre(x: Expr) -> bool => segun x.clase {
+    ClaseExpr.Entero | ClaseExpr.Decimal | ClaseExpr.Logico | ClaseExpr.Texto | ClaseExpr.Nulo => verdadero
+    ClaseExpr.Unaria(_, valor) | ClaseExpr.Grupo(valor) => _es_fijo_siempre(valor)
+    _ => falso
+}
+
+accion cuerpo_de_funcion(e: Escritor, casa: Casa, cuerpo: [Orden], hasta: int, es_tarea: bool = falso, explican: [text] = [], tardios: [any] = [], desde: int = -1) {
+    e.hoja.nivel += 1
+    _explicacion(e, explican)
+    fijo antes = len(e.hoja.renglones)
+    si !es_tarea {
+        fijo ajenas = filter(valores(casa.cambia), \v => !v.celda)
+        fijo globales = filter(ajenas, \v => v.casa.padre == nulo)
+        fijo de_afuera = filter(ajenas, \v => v.casa.padre != nulo && !_es_de_una_tarea(casa, v))
+        si len(globales) > 0 { e.hoja.poner("global {join(ordenar(map(globales, \v => v.py)), ", ")}") }
+        si len(de_afuera) > 0 { e.hoja.poner("nonlocal {join(ordenar(map(de_afuera, \v => v.py)), ", ")}") }
+    }
+    bucle tardio en tardios {
+        e.hoja.poner("if {tardio.variable} is {tardio.falta}:")
+        e.hoja.nivel += 1
+        e.linea(\ { dar "{tardio.variable} = {expr(e, tardio.defecto).t}" })
+        e.hoja.nivel -= 1
+    }
+    bucle parametro en filter(e.nombres.todas, \v => v.casa.numero == casa.numero && v.clase == ClaseDeNombre.Parametro && v.celda) {
+        e.hoja.poner("{parametro.py} = {e.ayuda("Celda")}({parametro.py})")
+    }
+    fijo inicio = si desde >= 0 { desde } sino si len(cuerpo) > 0 { cuerpo[0].lugar.desde } sino { hasta }
+    escribir_ordenes(e, cuerpo, inicio, hasta, verdadero)
+    si todos(cortar(e.hoja.renglones, antes), \r => trim(r) == "" || starts_with(trim(r), "#")) && (len(explican) == 0 || len(e.hoja.renglones) > antes) {
+        e.hoja.poner("pass")
+    }
+    e.hoja.nivel -= 1
+}
+
+# Lo que una tarea recibió es suyo.
+accion _es_de_una_tarea(casa: Casa, variable: Variable) -> bool => falso
+
+accion _explicacion(e: Escritor, renglones: [text]) {
+    si len(renglones) == 0 { dar }
+    fijo limpios = map(renglones, \r => replace(r, "\\", "\\\\") |> replace("\"\"\"", "\\\"\\\"\\\""))
+    si len(limpios) == 1 && len(limpios[0]) < 90 {
+        fijo cierre = si ends_with(limpios[0], "\"") { " " } sino { "" }
+        e.hoja.poner("\"\"\"{limpios[0]}{cierre}\"\"\"")
+        dar
+    }
+    e.hoja.poner("\"\"\"{limpios[0]}")
+    bucle renglon en cortar(limpios, 1) { e.hoja.poner(renglon) }
+    e.hoja.poner("\"\"\"")
+}
+
+# ---------- Estructuras ----------
+
+# Los métodos con los que una estructura dice cómo se muestra, se compara o se suma.
+fijo _ESPECIALES = {
+    a_texto: ["__str__"], to_text: ["__str__"], igual: ["__eq__"], equals: ["__eq__"], negar: ["__neg__"], negate: ["__neg__"],
+    mas: ["__add__", "__radd__"], plus: ["__add__", "__radd__"], menos: ["__sub__"], minus: ["__sub__"],
+    por: ["__mul__", "__rmul__"], times: ["__mul__", "__rmul__"], entre: ["__truediv__"], over: ["__truediv__"],
+    resto: ["__mod__"], rem: ["__mod__"]
+}
+
+accion _estructura(e: Escritor, orden: Orden, id: text, contratos: [text], campos: [Parametro], metodos: [Funcion], explican: [text]) {
+    fijo bases = map(contratos, \c => e.nombrar(c))
+    fijo nombres = map(metodos, \m => m.nombre)
+    si contains(nombres, "comparar") || contains(nombres, "compare") { push(bases, e.ayuda("Comparable")) }
+    si len(filter(["siguiente", "next", "proximo", "try_next"], \n => contains(nombres, n))) > 0 { push(bases, e.ayuda("Recorrible")) }
+    # Un campo sin valor no puede ir después de uno que lo tiene, salvo que se den por su nombre.
+    fijo desordenados = alguno(campos, \c => c.defecto == nulo && _hay_defecto_antes(campos, c))
+    e.hoja.poner("@{e.de_python("dataclasses", "dataclass")}{si desordenados { "(kw_only=True)" } sino { "" }}")
+    e.hoja.orden("class {e.nombrar(id)}{si len(bases) > 0 { "({join(bases, ", ")})" } sino { "" }}:")
+    e.hoja.nivel += 1
+    _explicacion(e, explican)
+    fijo antes = len(e.hoja.renglones)
+    _campos(e, campos, orden.lugar.desde)
+    _metodos(e, metodos, campos, orden, falso)
+    # Un contrato puede dar el 'igual' que la clase escribiría por su cuenta.
+    bucle contrato en contratos { _igual_heredado(e, contrato, nombres) }
+    si len(e.hoja.renglones) == antes && len(explican) == 0 { e.hoja.poner("pass") }
+    e.hoja.nivel -= 1
+}
+
+accion _hay_defecto_antes(campos: [Parametro], campo: Parametro) -> bool {
+    bucle otro en campos {
+        si otro.lugar == campo.lugar { dar falso }
+        si otro.defecto != nulo { dar verdadero }
+    }
+    dar falso
+}
+
+accion _igual_heredado(e: Escritor, contrato: text, propios: [text]) {
+    segun e.nombres.variables[contrato]?.orden?.clase {
+        ClaseOrden.Contrato(_, metodos) => {
+            fijo da = filter(metodos, \m => m.cuerpo != nulo && (m.nombre == "igual" || m.nombre == "equals") && !contains(propios, m.nombre))
+            si len(da) > 0 { e.hoja.poner("__eq__ = {e.nombrar(contrato)}.{da[0].nombre}") }
+        }
+        _ => {}
+    }
+}
+
+accion _campos(e: Escritor, campos: [Parametro], inicio: int) {
+    dato desde = inicio
+    bucle campo en campos {
+        bucle comentario en e.comentarios_entre(desde, campo.lugar.desde) {
+            si comentario.esta_solo { e.poner_comentario(comentario) } sino { _poner_al_lado(e, comentario) }
+        }
+        desde = campo.defecto?.lugar?.hasta ?? campo.lugar.hasta
+        fijo tipo = e.tipo_escrito(campo.lugar)
+        fijo pista = si tipo == "" { e.de_python("typing", "Any") } sino { e.pista(leer_tipo(tipo)) }
+        fijo defecto = campo.defecto
+        fijo igual_a = si defecto == nulo { "" } sino { " = {_defecto_de_campo(e, defecto)}" }
+        e.hoja.orden("{campo_seguro(campo.nombre)}: {pista}{igual_a}")
+    }
+}
+
+accion _defecto_de_campo(e: Escritor, defecto: Expr) -> text {
+    si _es_fijo_siempre(defecto) { dar expr(e, defecto).t }
+    fijo nueva = segun defecto.clase {
+        ClaseExpr.Lista([]) => "list"
+        ClaseExpr.Mapa([]) => "dict"
+        _ => "lambda: {expr(e, defecto).t}"
+    }
+    dar "{e.de_python("dataclasses", "field")}(default_factory={nueva})"
+}
+
+accion _metodos(e: Escritor, metodos: [Funcion], campos: [Parametro], orden: Orden, es_contrato: bool) {
+    dato desde = si len(campos) > 0 { campos[len(campos) - 1].defecto?.lugar?.hasta ?? campos[len(campos) - 1].lugar.hasta } sino { orden.lugar.desde }
+    bucle metodo en ordenar_por(metodos, \m => m.lugar.desde) {
+        fijo antes = e.comentarios_entre(desde, metodo.lugar.desde)
+        fijo explican = _que_explican(filter(antes, \c => c.esta_solo), metodo.lugar.linea)
+        bucle comentario en cortar(antes, 0, len(antes) - len(explican)) {
+            si comentario.esta_solo { e.poner_comentario(comentario) } sino { _poner_al_lado(e, comentario) }
+        }
+        e.hoja.separar()
+        fijo textos: [text] = []
+        bucle comentario en explican {
+            comentario.puesto = verdadero
+            bucle renglon en comentario.renglones { push(textos, renglon) }
+        }
+        desde = metodo.lugar.hasta
+        fijo casa = casa_de(e, metodo.lugar)
+        fijo falta = es_contrato && metodo.cuerpo == nulo
+        fijo adornos = si falta { ["@{e.de_python("abc", "abstractmethod")}"] } sino { [] }
+        _funcion(e, metodo, casa, campo_seguro(metodo.nombre), textos, adornos)
+        fijo especiales = _ESPECIALES[metodo.nombre] ?? []
+        si len(especiales) > 0 && !falta {
+            e.hoja.separar()
+            bucle especial en especiales { e.hoja.poner("{especial} = {campo_seguro(metodo.nombre)}") }
+        }
+    }
+}
+
+accion _contrato(e: Escritor, orden: Orden, id: text, metodos: [Funcion], explican: [text]) {
+    e.hoja.poner("class {e.nombrar(id)}({e.de_python("abc", "ABC")}):")
+    e.hoja.nivel += 1
+    _explicacion(e, explican)
+    si len(metodos) == 0 && len(explican) == 0 { e.hoja.poner("pass") }
+    _metodos(e, metodos, [], orden, verdadero)
+    e.hoja.nivel -= 1
+}
+
+accion _opciones(e: Escritor, orden: Orden, id: text, variantes: [Variante], explican: [text]) {
+    fijo variable = e.nombres.variables[id]
+    si son_simples(variable) {
+        e.hoja.poner("class {e.nombrar(id)}({e.de_python("enum", "Enum")}):")
+        e.hoja.nivel += 1
+        _explicacion(e, explican)
+        bucle variante en variantes { e.hoja.poner("{campo_seguro(variante.nombre)} = {escrito(variante.nombre)}") }
+        e.hoja.nivel -= 1
+        dar
+    }
+    e.hoja.poner("class {e.nombrar(id)}:")
+    e.hoja.nivel += 1
+    _explicacion(e, explican)
+    bucle i, variante en variantes {
+        si i > 0 || len(explican) > 0 { e.hoja.separar() }
+        fijo desordenados = alguno(variante.datos, \c => c.defecto == nulo && _hay_defecto_antes(variante.datos, c))
+        e.hoja.poner("@{e.de_python("dataclasses", "dataclass")}")
+        e.hoja.poner("class {campo_seguro(variante.nombre)}:")
+        e.hoja.nivel += 1
+        _campos(e, variante.datos, si len(variante.datos) > 0 { variante.datos[0].lugar.desde } sino { 0 })
+        si len(variante.datos) == 0 { e.hoja.poner("pass") }
+        e.hoja.nivel -= 1
+    }
+    e.hoja.nivel -= 1
+}

@@ -1,0 +1,427 @@
+###
+  Lo que ejecuta 'umbrix convertir programa.urx'. Recibe un pedido con el programa y los tipos
+  que conoce el verificador, y escribe un JSON con cada archivo en Python.
+###
+
+usar "std/collections"
+usar "std/text"
+usar "../compiler/arbol"
+usar "../compiler/enlace"
+usar "../compiler/lexico"
+usar "../compiler/modulos"
+usar "py_escritor"
+usar "py_hoja"
+usar "py_nombres"
+usar "py_ordenes"
+
+estructura ArchivoPy { ruta: text, codigo: text, origen: text = "", notas: [Nota] = [] }
+
+# Dónde va lo que no es de la persona.
+fijo _PAQUETE = "umbrix_std"
+
+# Módulos que Python ya tiene: un archivo con su nombre los taparía.
+fijo _DE_PYTHON = split("abc argparse array ast asyncio atexit base64 binascii bisect calendar cmath cmd code codecs collections colorsys concurrent contextvars copy csv ctypes curses dataclasses datetime decimal difflib dis doctest email enum errno faulthandler filecmp fileinput fnmatch fractions ftplib functools gc getpass gettext glob graphlib gzip hashlib heapq hmac html http imaplib importlib inspect io ipaddress itertools json keyword linecache locale logging lzma mailbox marshal math mimetypes mmap multiprocessing netrc numbers operator optparse os pathlib pdb pickle pkgutil platform plistlib poplib posix pprint profile pstats pty pydoc queue quopri random re readline reprlib resource runpy sched secrets select selectors shelve shlex shutil signal site smtplib socket socketserver sqlite3 ssl stat statistics string stringprep struct subprocess symtable sys sysconfig syslog tarfile tempfile test textwrap this threading time timeit tkinter token tokenize tomllib trace traceback tracemalloc tty turtle types typing unicodedata unittest urllib uuid venv warnings wave weakref webbrowser winreg winsound wsgiref xml xmlrpc zipapp zipfile zipimport zlib zoneinfo umbrix_std", " ")
+
+accion principal(pedido: map) -> [ArchivoPy] {
+    fijo proyecto = leer_proyecto("<programa>", pedido.codigo)
+    si len(proyecto.avisos) > 0 { fallar(proyecto.avisos[0].mensaje) }
+    fijo fuentes = proyecto.fuentes
+    fijo archivos = filter(proyecto.archivos, \a => a.numero != 0)
+    _quitar_lo_que_sobra(archivos, fuentes, pedido.conservar)
+    fijo nombres = leer_nombres(archivos)
+    poner_nombres(nombres, _usados(nombres))
+    fijo lugares = _lugares(archivos, fuentes, pedido.raiz)
+    fijo circulos = _circulos(archivos)
+    fijo recursivos = _con_recursion(nombres)
+    fijo con_efecto = _con_efecto(archivos, fuentes)
+    fijo hechos: [ArchivoPy] = []
+    fijo del_nucleo: map = {}
+    bucle archivo en archivos {
+        fijo numero = text(archivo.numero)
+        si _es_de_la_libreria(fuentes[archivo.numero].nombre) && len(archivo.ordenes) == 0 { seguir }
+        fijo casa = nombres.archivos[numero]
+        fijo e = Escritor {
+            nombres: nombres, archivo: archivo.numero, tipos: pedido.tipos, escritos: pedido.escritos, casa: casa,
+            con_efecto: con_efecto, ocupados: _ocupados(nombres, archivo.numero), en_circulo: circulos[numero] ?? {}, lugares: lugares
+        }
+        si contains(recursivos, numero) { e.modulo("sys") }
+        fijo codigo = _escribir(e, archivo, fuentes[archivo.numero].texto)
+        bucle ayuda en claves(e.ayudas) { del_nucleo[ayuda] = verdadero }
+        fijo es_propio = !_es_de_la_libreria(fuentes[archivo.numero].nombre)
+        push(hechos, ArchivoPy {
+            ruta: replace(lugares[numero], ".", "/") + ".py", codigo: codigo,
+            origen: si es_propio { fuentes[archivo.numero].nombre } sino { "" }, notas: si es_propio { e.notas } sino { [] }
+        })
+    }
+    bucle nombre en pedido.conservar["nucleo"] ?? [] { del_nucleo[nombre] = verdadero }
+    si len(del_nucleo) > 0 {
+        push(hechos, ArchivoPy { ruta: "{_PAQUETE}/nucleo.py", codigo: _nucleo(claves(del_nucleo)) })
+    }
+    dar hechos
+}
+
+accion _es_de_la_libreria(nombre: text) -> bool => starts_with(nombre, "<umbrix>") || regex.is_match("(^|/)std/[^/]+\\.urx$", nombre)
+
+# ---------- Qué hace falta de la librería ----------
+
+# De los archivos de la persona queda todo; de la librería, solo lo que se usa.
+accion _quitar_lo_que_sobra(archivos: [Archivo], fuentes: [Fuente], conservar: map) {
+    fijo definen: map = {}
+    fijo por_otros: [text] = []
+    fijo pendientes: [any] = []
+    fijo de_la_libreria = filter(archivos, \a => _es_de_la_libreria(fuentes[a.numero].nombre))
+    bucle archivo en archivos {
+        fijo es_libreria = _es_de_la_libreria(fuentes[archivo.numero].nombre)
+        bucle orden en archivo.ordenes {
+            fijo nombre = si es_libreria { _nombre_que_define(orden) } sino { "" }
+            si nombre == "" { push(pendientes, orden) } sino {
+                definen[nombre] = [...(definen[nombre] ?? []), orden]
+                # Lo usa otro programa que se convirtió antes.
+                fijo previos = conservar[quitar_sufijo(path.name(fuentes[archivo.numero].nombre), ".urx")] ?? []
+                si contains(previos, nombre_limpio(nombre)) { push(por_otros, nombre) }
+            }
+        }
+    }
+    fijo usados: map = {}
+    accion pedir(nombre: text) {
+        si contains(usados, nombre) { dar }
+        usados[nombre] = verdadero
+        bucle orden en definen[nombre] ?? [] { push(pendientes, orden) }
+    }
+    bucle nombre en por_otros { pedir(nombre) }
+    bucle mientras len(pendientes) > 0 {
+        fijo orden = pop(pendientes)
+        recorrer([orden], \nodo {
+            segun nodo.clase {
+                ClaseExpr.Nombre(nombre) | ClaseExpr.Forma(nombre, _) => pedir(nombre)
+                ClaseOrden.Estructura(_, _, contratos, _, _) => bucle contrato en contratos { pedir(contrato) }
+                _ => {}
+            }
+        })
+    }
+    bucle archivo en de_la_libreria {
+        archivo.ordenes = filter(archivo.ordenes, \orden {
+            fijo nombre = _nombre_que_define(orden)
+            dar !_es_usar(orden) && (nombre == "" || contains(usados, nombre))
+        })
+    }
+}
+
+accion _es_usar(orden: Orden) -> bool => segun orden.clase {
+    ClaseOrden.Usar => verdadero
+    _ => falso
+}
+
+# Los archivos de la persona que hacen algo más que declarar.
+accion _con_efecto(archivos: [Archivo], fuentes: [Fuente]) -> map<text, bool> {
+    fijo hallados: map<text, bool> = {}
+    bucle archivo en archivos {
+        fijo es_suyo = !_es_de_la_libreria(fuentes[archivo.numero].nombre)
+        si es_suyo && alguno(archivo.ordenes, \o => !_es_usar(o) && _nombre_que_define(o) == "") || (es_suyo && len(aplanar(archivo.usos)) > 0) {
+            hallados[text(archivo.numero)] = verdadero
+        }
+    }
+    dar hallados
+}
+
+accion _nombre_que_define(orden: Orden) -> text => segun orden.clase {
+    ClaseOrden.Accion(funcion) => funcion.nombre
+    ClaseOrden.Estructura(nombre, _, _, _, _) | ClaseOrden.Contrato(nombre, _) | ClaseOrden.Opciones(nombre, _, _) => nombre
+    ClaseOrden.Variable(nombre, _, _, _) => nombre
+    _ => ""
+}
+
+# ---------- Nombres de archivos ----------
+
+accion _lugares(archivos: [Archivo], fuentes: [Fuente], raiz: text) -> map<text, text> {
+    fijo lugares: map<text, text> = {}
+    fijo tomados: map = {}
+    bucle archivo en archivos {
+        fijo nombre = replace(fuentes[archivo.numero].nombre, "\\", "/")
+        dato lugar = ""
+        si _es_de_la_libreria(nombre) {
+            lugar = "{_PAQUETE}.{_identificador(quitar_sufijo(path.name(nombre), ".urx"), falso)}"
+        } sino {
+            fijo relativo = si starts_with(nombre, raiz + "/") { cortar(nombre, len(raiz) + 1) } sino { path.name(nombre) }
+            fijo partes = map(split(quitar_sufijo(relativo, ".urx"), "/"), \p => _identificador(p, falso))
+            partes[0] = _identificador(partes[0], verdadero)
+            lugar = join(partes, ".")
+        }
+        fijo base = lugar
+        dato n = 2
+        bucle mientras contains(tomados, lugar) {
+            lugar = "{base}_{n}"
+            n += 1
+        }
+        tomados[lugar] = verdadero
+        lugares[text(archivo.numero)] = lugar
+    }
+    dar lugares
+}
+
+accion _identificador(nombre: text, es_primero: bool) -> text {
+    dato limpio = regex.replace("[^\\w]+", "_", regex.replace("^\\.+", "", nombre))
+    si limpio == "" || regex.is_match("^[0-9]", limpio) { limpio = "_" + limpio }
+    dar si es_palabra_de_python(limpio) || (es_primero && contains(_DE_PYTHON, limpio)) { limpio + "_" } sino { limpio }
+}
+
+# Los archivos que se importan entre sí, aunque sea por medio de otros.
+accion _circulos(archivos: [Archivo]) -> map {
+    fijo importa: map = {}
+    bucle archivo en archivos { importa[text(archivo.numero)] = aplanar(map(archivo.usos, \g => map(g, \u => text(u.destino)))) }
+    accion alcanza(desde: text) -> map {
+        fijo vistos: map = {}
+        fijo pendientes = [...(importa[desde] ?? [])]
+        bucle mientras len(pendientes) > 0 {
+            fijo otro = pop(pendientes)
+            si contains(vistos, otro) { seguir }
+            vistos[otro] = verdadero
+            bucle mas en importa[otro] ?? [] { push(pendientes, mas) }
+        }
+        dar vistos
+    }
+    fijo alcances: map = {}
+    bucle numero en claves(importa) { alcances[numero] = alcanza(numero) }
+    fijo circulos: map = {}
+    bucle numero, vistos en alcances {
+        fijo suyos: map<text, bool> = {}
+        bucle otro en claves(vistos) {
+            si contains(alcances[otro] ?? {}, numero) { suyos[otro] = verdadero }
+        }
+        circulos[numero] = suyos
+    }
+    dar circulos
+}
+
+# Lo que cada archivo usa de los otros.
+accion _usados(nombres: Nombres) -> map {
+    fijo usados: map = {}
+    bucle variable en nombres.todas {
+        si variable.casa.padre != nulo || variable.bloque.padre != nulo { seguir }
+        bucle casa en valores(variable.leida_desde) {
+            si casa.archivo == variable.casa.archivo { seguir }
+            fijo numero = text(casa.archivo)
+            si !contains(usados, numero) { usados[numero] = [] }
+            si !contains(usados[numero], variable.id) { push(usados[numero], variable.id) }
+        }
+    }
+    dar usados
+}
+
+accion _ocupados(nombres: Nombres, archivo: int) -> map<text, bool> {
+    fijo ocupados: map<text, bool> = {}
+    bucle variable en nombres.todas {
+        si variable.casa.archivo == archivo { ocupados[variable.py] = verdadero }
+    }
+    bucle clave, py en nombres.en_archivo {
+        si starts_with(clave, "{archivo}:") { ocupados[py] = verdadero }
+    }
+    dar ocupados
+}
+
+# Los archivos con acciones que se llaman a sí mismas, aunque sea por medio de otras. Python se
+# detiene a las mil llamadas y Umbrix llega mucho más lejos.
+accion _con_recursion(nombres: Nombres) -> map<text, bool> {
+    fijo archivos: map<text, bool> = {}
+    bucle variable en nombres.todas {
+        si variable.clase == ClaseDeNombre.Accion && _se_llama(variable, variable, {}) { archivos[text(variable.casa.archivo)] = verdadero }
+    }
+    dar archivos
+}
+
+accion _se_llama(buscada: Variable, desde: Variable, vistas: map) -> bool {
+    si contains(vistas, desde.id) { dar falso }
+    vistas[desde.id] = verdadero
+    bucle casa en valores(desde.leida_desde) {
+        dato actual: Casa? = casa
+        bucle mientras actual != nulo {
+            fijo duena = actual.duena
+            si duena != nulo && (duena.id == buscada.id || _se_llama(buscada, duena, vistas)) { dar verdadero }
+            actual = actual.padre
+        }
+    }
+    dar falso
+}
+
+# ---------- Un archivo ----------
+
+accion _escribir(e: Escritor, archivo: Archivo, texto: text) -> text {
+    fijo inicio = Lugar { desde: 0, hasta: 0, linea: 1, columna: 1, archivo: archivo.numero }
+    e.comentarios = leer_comentarios(texto, leer_fichas(texto, inicio).fichas)
+    bucle i, linea en split(texto, "\n") {
+        si trim(linea) == "" { e.vacias[text(i + 1)] = verdadero }
+    }
+    si _es_de_la_libreria_por_lugar(e, archivo) { e.comentarios = _los_de_sus_ordenes(e.comentarios, archivo.ordenes) }
+    fijo explica = _explicacion_del_archivo(e, archivo)
+    escribir_ordenes(e, archivo.ordenes, 0, len(texto) + 1)
+    dato cuerpo = _sin_vacios(e.hoja.renglones)
+    fijo cabeza = _importes(e, cuerpo, archivo)
+    dato separador = si len(cuerpo) > 0 && regex.is_match("^(@|def |class )", cuerpo[0]) { "\n\n\n" } sino { "\n\n" }
+    si contains(e.modulos, "sys") && !alguno(cuerpo, \r => contains(r, "{e.modulos["sys"]}.")) {
+        cuerpo = ["{e.modulos["sys"]}.setrecursionlimit(10_000)", "", ...(si separador == "\n\n\n" { [""] } sino { [] }), ...cuerpo]
+        separador = "\n\n"
+    }
+    fijo partes = filter([explica, cabeza, join(cuerpo, "\n")], \p => p != "")
+    dar si len(partes) > 1 && len(cuerpo) > 0 {
+        join(cortar(partes, 0, -1), "\n\n") + separador + partes[len(partes) - 1] + "\n"
+    } sino {
+        join(partes, "\n\n") + "\n"
+    }
+}
+
+accion _es_de_la_libreria_por_lugar(e: Escritor, archivo: Archivo) -> bool => starts_with(e.lugares[text(archivo.numero)], _PAQUETE)
+
+# Sin lo que explica cosas de la librería que aquí no están.
+accion _los_de_sus_ordenes(comentarios: [Comentario], ordenes: [Orden]) -> [Comentario] => filter(comentarios, \c {
+    si c.linea == 1 { dar verdadero }
+    dar alguno(ordenes, \o => (c.desde >= o.lugar.desde && c.desde < o.lugar.hasta) || c.ultima == o.lugar.linea - 1)
+})
+
+# El primer comentario del archivo, si es de varios renglones o está separado de lo que sigue.
+accion _explicacion_del_archivo(e: Escritor, archivo: Archivo) -> text {
+    fijo primero = e.comentarios[0] ?? nulo
+    si primero == nulo || len(archivo.ordenes) > 0 && primero.desde > archivo.ordenes[0].lugar.desde { dar "" }
+    si primero.linea > 2 || (len(primero.renglones) == 1 && !e.esta_vacia(primero.ultima + 1)) { dar "" }
+    primero.puesto = verdadero
+    fijo renglones = map(primero.renglones, \r => replace(r, "\\", "\\\\") |> replace("\"\"\"", "\\\"\\\"\\\""))
+    si len(renglones) == 1 { dar "\"\"\"{renglones[0]}{si ends_with(renglones[0], "\"") { " " } sino { "" }}\"\"\"" }
+    dar "\"\"\"{join(renglones, "\n")}\n\"\"\""
+}
+
+accion _sin_vacios(renglones: [text]) -> [text] {
+    dato desde = 0
+    dato hasta = len(renglones)
+    bucle mientras desde < hasta && renglones[desde] == "" { desde += 1 }
+    bucle mientras hasta > desde && renglones[hasta - 1] == "" { hasta -= 1 }
+    dar cortar(renglones, desde, hasta)
+}
+
+accion _importes(e: Escritor, cuerpo: [text], archivo: Archivo) -> text {
+    fijo grupos: [[text]] = []
+    fijo pedidos = map(aplanar(archivo.usos), \u => text(u.destino))
+    # Una clase de un archivo que este no usa, y que solo aparece en una pista de tipo: pedirla de
+    # verdad podría cerrar un círculo entre los dos.
+    fijo solo_pistas: map<text, bool> = {}
+    bucle id, alias en e.importados {
+        fijo variable = e.nombres.variables[id]
+        si !contains(pedidos, text(variable.casa.archivo)) && variable.py == alias && _es_solo_pista(cuerpo, alias) { solo_pistas[id] = verdadero }
+    }
+    si alguno(cuerpo, \r => contains(r, "class ") || contains(r, "TypeVar")) || len(solo_pistas) > 0 { push(grupos, ["from __future__ import annotations"]) }
+    fijo enteros: [text] = []
+    fijo por_modulo: map = {}
+    bucle clave, alias en e.modulos {
+        fijo partes = split(clave, ":")
+        si len(partes) == 1 {
+            push(enteros, _con_alias("import {clave}", clave, alias))
+        } sino {
+            si !contains(por_modulo, partes[0]) { por_modulo[partes[0]] = [] }
+            push(por_modulo[partes[0]], _con_alias(partes[1], partes[1], alias))
+        }
+    }
+    si len(solo_pistas) > 0 && !contains(e.modulos, "typing:TYPE_CHECKING") {
+        si !contains(por_modulo, "typing") { por_modulo["typing"] = [] }
+        push(por_modulo["typing"], "TYPE_CHECKING")
+    }
+    push(grupos, [...ordenar(enteros), ...map(ordenar(claves(por_modulo)), \m => "from {m} import {join(ordenar(por_modulo[m]), ", ")}")])
+    push(grupos, e.paquetes)
+    fijo propios: [text] = []
+    si len(e.ayudas) > 0 {
+        fijo nombres = map(claves(e.ayudas), \a => _con_alias(a, a, e.ayudas[a]))
+        push(propios, "from {_PAQUETE}.nucleo import {join(ordenar(nombres), ", ")}")
+    }
+    fijo de_archivos: map = {}
+    bucle id, alias en e.importados {
+        si contains(solo_pistas, id) { seguir }
+        fijo variable = e.nombres.variables[id]
+        fijo numero = text(variable.casa.archivo)
+        si !contains(de_archivos, numero) { de_archivos[numero] = [] }
+        push(de_archivos[numero], _con_alias(variable.py, variable.py, alias))
+    }
+    # En el orden en que el programa los pide, que es en el que se ejecutan.
+    fijo usados = [...claves(de_archivos), ...claves(e.archivos_usados)]
+    fijo numeros = unicos([...pedidos, ...ordenar_por(usados, \n => int(n))])
+    bucle numero en numeros {
+        fijo lugar = e.lugares[numero]
+        si !contains(usados, numero) {
+            # Nadie usa sus nombres, pero al importarlo hace algo.
+            si contains(e.con_efecto, numero) { push(propios, "import {lugar}") }
+            seguir
+        }
+        si contains(de_archivos, numero) { push(propios, "from {lugar} import {join(ordenar(de_archivos[numero]), ", ")}") }
+        si contains(e.archivos_usados, numero) {
+            fijo alias = e.archivos_usados[numero]
+            push(propios, _con_alias("import {lugar}", lugar, alias))
+        }
+    }
+    push(grupos, propios)
+    si len(solo_pistas) > 0 {
+        push(grupos, ["if TYPE_CHECKING:", ...ordenar(map(claves(solo_pistas), \id => "    from {e.lugares[text(e.nombres.variables[id].casa.archivo)]} import {e.nombres.variables[id].py}"))])
+    }
+    fijo hoja = Hoja {}
+    bucle grupo en filter(grupos, \g => len(g) > 0) {
+        si len(hoja.renglones) > 0 { push(hoja.renglones, "") }
+        bucle renglon en grupo { hoja.poner(_doblado(renglon)) }
+    }
+    dar hoja.texto()
+}
+
+accion _es_solo_pista(cuerpo: [text], nombre: text) -> bool {
+    fijo una = "\\b{nombre}\\b"
+    fijo es_codigo = \r => !starts_with(trim(r), "#") && !starts_with(trim(r), "\"\"\"")
+    dar !alguno(filter(cuerpo, es_codigo), \r => regex.is_match(una, regex.replace("(: |-> |\\[|, )" + una, "", r)))
+}
+
+accion _con_alias(texto: text, nombre: text, alias: text) -> text => si nombre == alias { texto } sino { "{texto} as {alias}" }
+
+accion _doblado(renglon: text) -> text {
+    si len(renglon) <= 100 || !contains(renglon, " import ") { dar renglon }
+    fijo partes = split(renglon, " import ")
+    fijo renglones: [text] = []
+    dato actual = "   "
+    bucle nombre en split(partes[1], ", ") {
+        si len(actual) + len(nombre) > 97 {
+            push(renglones, actual)
+            actual = "   "
+        }
+        actual += " {nombre},"
+    }
+    dar "{partes[0]} import (\n{join([...renglones, actual], "\n")}\n)"
+}
+
+# ---------- Apoyo ----------
+
+# Del archivo de apoyo, lo que se usa y lo que eso necesita.
+accion _nucleo(pedidas: [text]) -> text {
+    fijo trozos = split(umbrix.recurso("py/nucleo.py"), "\n\n\n")
+    fijo cabeza = trozos[0]
+    fijo define: map = {}
+    fijo palabras_de: [map] = []
+    bucle i, trozo en trozos {
+        fijo palabras: map = {}
+        bucle palabra en regex.find_all("[A-Za-z_]\\w*", trozo) { palabras[palabra] = verdadero }
+        push(palabras_de, palabras)
+        si i == 0 { seguir }
+        bucle nombre en regex.find_all("(?m)^(?:def |class )?([A-Za-z_]\\w*)(?:\\(| =|:)", trozo) { define[nombre] = i }
+    }
+    fijo usados: map = {}
+    fijo pendientes = [...pedidas]
+    bucle mientras len(pendientes) > 0 {
+        fijo i = define[pop(pendientes)] ?? -1
+        si i < 0 || contains(usados, text(i)) { seguir }
+        usados[text(i)] = verdadero
+        bucle palabra en claves(palabras_de[i]) { push(pendientes, palabra) }
+    }
+    fijo quedan = filter(1..len(trozos), \i => contains(usados, text(i)))
+    # De la cabeza quedan los módulos que se usan.
+    fijo renglones = filter(split(cabeza, "\n"), \r {
+        fijo importado = regex.search("^import ([\\w.]+)|^from [\\w.]+ import (\\w+)", r)
+        si importado == nulo { dar verdadero }
+        fijo nombre = split(importado.grupos[0] ?? importado.grupos[1], ".")[0]
+        dar alguno(quedan, \i => contains(palabras_de[i], nombre))
+    })
+    dar join([trim(join(renglones, "\n")), ...map(quedan, \i => trim(trozos[i]))], "\n\n\n") + "\n"
+}
+
+print(json.stringify(map(principal(json.parse(os.args()[0])), \a => {
+    ruta: a.ruta, codigo: a.codigo, origen: a.origen, notas: map(a.notas, \n => { linea: n.linea, texto: n.texto })
+})))

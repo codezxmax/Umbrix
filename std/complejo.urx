@@ -1,0 +1,96 @@
+###
+  Números complejos: complejo(3, 4) es 3 + 4i.
+
+  usar "std/complejo"
+  fijo z = complejo(3, 4)
+  decir z * complejo(0, 1)
+  decir z.modulo()
+###
+
+estructura Complejo {
+    real: float,
+    imag: float
+
+    accion mas(self, otro: any) -> Complejo {
+        fijo z = complejo(otro)
+        dar Complejo { real: self.real + z.real, imag: self.imag + z.imag }
+    }
+
+    accion menos(self, otro: any) -> Complejo {
+        fijo z = complejo(otro)
+        dar Complejo { real: self.real - z.real, imag: self.imag - z.imag }
+    }
+
+    accion por(self, otro: any) -> Complejo {
+        fijo z = complejo(otro)
+        dar Complejo { real: self.real * z.real - self.imag * z.imag, imag: self.real * z.imag + self.imag * z.real }
+    }
+
+    accion entre(self, otro: any) -> Complejo {
+        fijo z = complejo(otro)
+        fijo d = z.real * z.real + z.imag * z.imag
+        si d == 0.0 { fallar("División por cero") }
+        dar Complejo { real: (self.real * z.real + self.imag * z.imag) / d, imag: (self.imag * z.real - self.real * z.imag) / d }
+    }
+
+    accion negar(self) -> Complejo => Complejo { real: -self.real, imag: -self.imag }
+
+    accion conjugado(self) -> Complejo => Complejo { real: self.real, imag: -self.imag }
+
+    # El largo de la flecha que va de 0 al número.
+    accion modulo(self) -> float => math.sqrt(self.real * self.real + self.imag * self.imag)
+
+    # El ángulo de esa flecha, en radianes.
+    accion fase(self) -> float => math.atan2(self.imag, self.real)
+
+    accion potencia(self, exponente: any) -> Complejo {
+        # Con un entero se multiplica, que es exacto.
+        si type_of(exponente) == "int" {
+            si exponente < 0 { dar complejo(1).entre(self.potencia(-exponente)) }
+            dato total = complejo(1)
+            bucle exponente { total = total * self }
+            dar total
+        }
+        si self.real == 0.0 && self.imag == 0.0 { dar self }
+        fijo z = complejo(exponente) * Complejo { real: math.log(self.modulo()), imag: self.fase() }
+        dar complejo_exp(z)
+    }
+
+    accion igual(self, otro: any) -> bool => contains(["Complejo", "int", "float"], type_of(otro))
+        && self.real == complejo(otro).real && self.imag == complejo(otro).imag
+
+    accion a_texto(self) -> text {
+        si self.imag == 0.0 { dar text(self.real) }
+        fijo parte = "{math.abs(self.imag)}i"
+        si self.real == 0.0 { dar (si self.imag < 0.0 { "-" } sino { "" }) + parte }
+        dar "{self.real} {si self.imag < 0.0 { "-" } sino { "+" }} {parte}"
+    }
+}
+
+# complejo(3, 4), complejo(2.5), o el mismo si ya es uno.
+accion complejo(real: any, imag: any = 0) -> Complejo {
+    si type_of(real) == "Complejo" {
+        si imag == 0 { dar real }
+        dar real.mas(Complejo { real: 0.0, imag: float(imag) })
+    }
+    dar Complejo { real: float(real), imag: float(imag) }
+}
+
+# El número que está a esa distancia de 0 y en ese ángulo.
+accion desde_polar(modulo: any, fase: any) -> Complejo =>
+    Complejo { real: float(modulo) * math.cos(float(fase)), imag: float(modulo) * math.sin(float(fase)) }
+
+# e elevado a z.
+accion complejo_exp(z: any) -> Complejo {
+    fijo dado = complejo(z)
+    dar desde_polar(math.exp(dado.real), dado.imag)
+}
+
+# La raíz cuadrada: complejo_raiz(-1) es i.
+accion complejo_raiz(z: any) -> Complejo {
+    fijo dado = complejo(z)
+    fijo largo = dado.modulo()
+    fijo real = math.sqrt((largo + dado.real) / 2.0)
+    fijo imag = math.sqrt((largo - dado.real) / 2.0)
+    dar Complejo { real: real, imag: si dado.imag < 0.0 { -imag } sino { imag } }
+}

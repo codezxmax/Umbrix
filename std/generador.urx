@@ -1,0 +1,83 @@
+###
+  Generadores: acciones que entregan sus valores de a uno, y descansan hasta que alguien pide el
+  siguiente. Sirven para lo que no termina nunca, o para no juntar todo en una lista.
+
+  usar "std/generador"
+  accion pares() => generador(\ceder {
+      dato n = 0
+      bucle mientras verdadero {
+          ceder(n)
+          n += 2
+      }
+  })
+  bucle x en pares() {
+      si x > 10 => parar
+      decir x
+  }
+
+  Cada generador corre en su propia tarea, con una copia de las variables de afuera: lo que cambie
+  no se ve desde quien lo usa.
+###
+
+estructura Generador {
+    _ida: any,
+    _vuelta: any,
+    _termino: bool = falso,
+    # Lo que dio la acción al terminar.
+    final: any = nulo
+
+    # El siguiente valor en una lista, o [] si ya no hay. 'enviado' es lo que recibe quien llamó a
+    # ceder().
+    accion proximo(self, enviado: any = nulo) -> [any] {
+        si self._termino { dar [] }
+        canal.enviar(self._vuelta, [enviado])
+        fijo dado = canal.recibir(self._ida)
+        si type_of(dado) == "list" { dar dado }
+        self._termino = verdadero
+        si dado == nulo { dar [] }
+        si dado["error"] != nulo { fallar(dado.error) }
+        self.final = dado.final
+        dar []
+    }
+
+    accion siguiente(self) => self.proximo()[0] ?? nulo
+
+    # Los que quedan, hasta 'tope' si se da uno.
+    accion lista(self, tope: any = nulo) -> [any] {
+        fijo todos: [any] = []
+        bucle mientras tope == nulo || len(todos) < tope {
+            fijo dado = self.proximo()
+            si len(dado) == 0 { parar }
+            push(todos, dado[0])
+        }
+        dar todos
+    }
+
+    # Termina antes de tiempo: ceder() falla adentro, y lo que haya que cerrar se cierra.
+    accion cerrar(self) {
+        si !self._termino { canal.cerrar(self._vuelta) }
+        self._termino = verdadero
+    }
+}
+
+accion generador(cuerpo: any) -> Generador {
+    fijo ida = canal.crear(1)
+    fijo vuelta = canal.crear(1)
+    paralelo {
+        si canal.recibir(vuelta) != nulo {
+            fijo hecho = intentar(\=> cuerpo(\valor {
+                canal.enviar(ida, [valor])
+                fijo enviado = canal.recibir(vuelta)
+                si enviado == nulo { fallar("GeneratorExit: ") }
+                dar enviado[0]
+            }))
+            si hecho.ok {
+                canal.enviar(ida, { error: nulo, final: hecho.valor })
+            } sino si !starts_with(hecho.error, "GeneratorExit") {
+                canal.enviar(ida, { error: hecho.error, final: nulo })
+            }
+        }
+        canal.cerrar(ida)
+    }
+    dar Generador { _ida: ida, _vuelta: vuelta }
+}

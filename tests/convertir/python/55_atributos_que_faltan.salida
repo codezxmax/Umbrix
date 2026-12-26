@@ -1,0 +1,13 @@
+x 1 True
+y 2 True
+z None False
+9 {'x': 1, 'y': 2, 'z': 9} {'x': 1, 'y': 2, 'z': 9}
+hola 1 Hija True Hija Hija
+True True hija hija base
+Hija(5, 0) 8 6 Hija(7, 8)
+hija ['Base', 'Hija']
+Hija(1, 4) [1, 2] 7
+hola 1
+hola 1
+5 nada 5 True 1 5 True True
+None

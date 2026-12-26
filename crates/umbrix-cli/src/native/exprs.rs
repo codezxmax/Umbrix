@@ -713,6 +713,15 @@ impl Emitter<'_> {
             ("math.sin", [n]) if is_number(n) => (format!("{}.sin()", float(0)), Float),
             ("math.cos", [n]) if is_number(n) => (format!("{}.cos()", float(0)), Float),
             ("math.tan", [n]) if is_number(n) => (format!("{}.tan()", float(0)), Float),
+            ("math.asin", [n]) if is_number(n) => (format!("{}.asin()", float(0)), Float),
+            ("math.acos", [n]) if is_number(n) => (format!("{}.acos()", float(0)), Float),
+            ("math.atan", [n]) if is_number(n) => (format!("{}.atan()", float(0)), Float),
+            ("math.sinh", [n]) if is_number(n) => (format!("{}.sinh()", float(0)), Float),
+            ("math.cosh", [n]) if is_number(n) => (format!("{}.cosh()", float(0)), Float),
+            ("math.tanh", [n]) if is_number(n) => (format!("{}.tanh()", float(0)), Float),
+            ("math.atan2", [a, b]) if is_number(a) && is_number(b) => {
+                (format!("{}.atan2({})", float(0), float(1)), Float)
+            }
             ("math.exp", [n]) if is_number(n) => (format!("{}.exp()", float(0)), Float),
             ("math.pow", [a, b]) if is_number(a) && is_number(b) => {
                 (format!("{}.powf({})", float(0), float(1)), Float)

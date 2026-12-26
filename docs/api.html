@@ -43,6 +43,7 @@ dd { margin: .3rem 0 0 .8rem; color: var(--gris); max-width: 70ch; }
 <label for="buscar">Buscar una acción o módulo</label>
 <input id="buscar" type="search" autocomplete="off">
 <ul>
+<li><a href="#acentos">acentos</a></li>
 <li><a href="#agente">agente</a></li>
 <li><a href="#ai">ai</a></li>
 <li><a href="#api">api</a></li>
@@ -59,6 +60,7 @@ dd { margin: .3rem 0 0 .8rem; color: var(--gris); max-width: 70ch; }
 <li><a href="#comando">comando</a></li>
 <li><a href="#como_javascript">como_javascript</a></li>
 <li><a href="#como_python">como_python</a></li>
+<li><a href="#complejo">complejo</a></li>
 <li><a href="#components">components</a></li>
 <li><a href="#config">config</a></li>
 <li><a href="#conjunto">conjunto</a></li>
@@ -82,6 +84,7 @@ dd { margin: .3rem 0 0 .8rem; color: var(--gris); max-width: 70ch; }
 <li><a href="#forms">forms</a></li>
 <li><a href="#formulario">formulario</a></li>
 <li><a href="#fraccion">fraccion</a></li>
+<li><a href="#generador">generador</a></li>
 <li><a href="#geometria">geometria</a></li>
 <li><a href="#github">github</a></li>
 <li><a href="#grafos">grafos</a></li>
@@ -138,6 +141,23 @@ dd { margin: .3rem 0 0 .8rem; color: var(--gris); max-width: 70ch; }
 </nav>
 <main>
 <p id="nada" hidden>No hay nada con ese nombre.</p>
+<section id="acentos">
+<h2>acentos</h2>
+<pre class="usar"><code>usar "std/acentos"</code></pre>
+<p>Los acentos de las letras latinas: quitarlos, separarlos de su letra y volver a juntarlos.
+Sirve para buscar o comparar textos sin que importe cómo se escribieron.</p>
+<p>Ejemplo:</p>
+<pre class="ejemplo"><code>usar &quot;std/acentos&quot;
+decir sin_acentos(&quot;Ñandú en Coquimbó&quot;)          # Nandu en Coquimbo
+decir len(separar_acentos(&quot;á&quot;))                 # 2: la letra y su acento
+decir juntar_acentos(separar_acentos(&quot;á&quot;)) == &quot;á&quot;</code></pre>
+<dl>
+<dt><code>separar_acentos(texto: text) -&gt; text</code></dt><dd>Cada letra con acento queda como su letra y, después, la marca del acento.</dd>
+<dt><code>juntar_acentos(texto: text) -&gt; text</code></dt><dd>Lo contrario: cada letra con la marca que la sigue vuelve a ser una sola.</dd>
+<dt><code>sin_acentos(texto: text) -&gt; text</code></dt>
+<dt><code>es_marca(letra: text) -&gt; bool</code></dt><dd>Si es una marca que se escribe sobre la letra anterior.</dd>
+</dl>
+</section>
 <section id="agente">
 <h2>agente</h2>
 <pre class="usar"><code>usar "std/agente"</code></pre>
@@ -733,7 +753,7 @@ dice en &#39;vacio&#39;.</p>
 <dt><code>js_entero(valor: any, base: any = …)</code></dt><dd>parseInt(texto, base): lee mientras haya cifras.</dd>
 <dt><code>js_decimal(valor: any)</code></dt><dd>parseFloat(texto)</dd>
 <dt><code>js_es_entero(valor: any) -&gt; bool</code></dt>
-<dt><code>js_redondear(valor: any)</code></dt><dd>Math.round: el medio va hacia arriba, también en los negativos.</dd>
+<dt><code>js_redondear(dado: any)</code></dt><dd>Math.round: el medio va hacia arriba, también en los negativos.</dd>
 <dt><code>js_piso(valor: any)</code></dt><dd>Math.floor, Math.ceil y Math.trunc de algo que puede ser infinito o no ser un número.</dd>
 <dt><code>js_techo(valor: any)</code></dt>
 <dt><code>js_sin_decimales(valor: any)</code></dt>
@@ -742,6 +762,8 @@ dice en &#39;vacio&#39;.</p>
 <dt><code>js_logaritmo(valor: any, base: int = …)</code></dt>
 <dt><code>js_minimo(varios: [any])</code></dt>
 <dt><code>js_maximo(varios: [any])</code></dt>
+<dt><code>js_el_mayor(js_varios: [any] = …)</code></dt><dd>Math.max y Math.min guardadas en una variable: reciben los números que quieran.</dd>
+<dt><code>js_el_menor(js_varios: [any] = …)</code></dt>
 <dt><code>js_signo(valor: any)</code></dt>
 <dt><code>js_fijo(valor: any, cifras: int = …) -&gt; text</code></dt><dd>valor.toFixed(cifras), a partir del valor exacto que guarda el decimal.</dd>
 <dt><code>js_en_base(valor: any, base: int) -&gt; text</code></dt><dd>valor.toString(base)</dd>
@@ -751,11 +773,41 @@ dice en &#39;vacio&#39;.</p>
 <dt><code>js_cierto(valor: any) -&gt; bool</code></dt>
 <dt><code>js_o(a: any, b: any)</code></dt><dd>&#39;a || b&#39; y &#39;a &amp;&amp; b&#39; dan uno de los dos.</dd>
 <dt><code>js_y(a: any, b: any)</code></dt>
-<dt><code>js_parecido(a: any, b: any) -&gt; bool</code></dt><dd>&#39;a == b&#39;, que convierte lo que haga falta.</dd>
+<dt><code>js_es_el_mismo(a: any, b: any) -&gt; bool</code></dt><dd>&#39;a == b&#39;, que convierte lo que haga falta. &#39;a === b&#39; entre objetos y listas: son el mismo, y no solo iguales.</dd>
+<dt><code>js_identico(a: any, b: any) -&gt; bool</code></dt><dd>Object.is(a, b): NaN es igual a sí mismo.</dd>
+<dt><code>js_parecido(a: any, b: any) -&gt; bool</code></dt>
 <dt><code>js_comparar(a: any, b: any) -&gt; int</code></dt><dd>-1, 0 o 1, y 2 si no se pueden comparar. Los textos van por el código de cada letra.</dd>
 <dt><code>js_tipo(valor: any) -&gt; text</code></dt><dd>typeof valor</dd>
+<dt><code>js_cuantos(valor: any)</code></dt><dd>valor.length, cuando no se sabe qué es.</dd>
 <dt><code>js_juntar(lista: any, separador: text = …) -&gt; text</code></dt><dd>lista.join(separador): nulo no deja nada.</dd>
 <dt><code>js_lista(valor: any) -&gt; [any]</code></dt><dd>Los elementos de algo que se puede recorrer.</dd>
+<dt><code>js_de_a_uno(valor: any)</code></dt><dd>Lo que se recorre de a uno, sin juntarlo antes: puede no terminar nunca.</dd>
+<dt><code>estructura JsRecorrido { _iterador: any }
+    .next() -&gt; map
+    .proximo() -&gt; [any]</code></dt>
+<dt><code>js_iterador(valor: any)</code></dt><dd>Una lista con next(): lista.entries(), mapa.keys() o valor[Symbol.iterator]().</dd>
+<dt><code>js_primeros(lista: any, cuantos: int) -&gt; [any]</code></dt><dd>Los primeros de una lista, con nulos si no hay tantos: &#39;const [a, b] = lista&#39;.</dd>
+<dt><code>js_de_babel(valor: any) -&gt; map</code></dt><dd>El recorrido de &#39;for…of&#39; en el código que ya pasó por Babel.</dd>
+<dt><code>estructura JsIterador { _lista: [any], _i: int }
+    .next() -&gt; map
+    .proximo() -&gt; [any]
+    .elementos() -&gt; [any]</code></dt>
+<dt><code>estructura JsGenerador { _generador: any }
+    .next(enviado: any = …) -&gt; map
+    .proximo() -&gt; [any]
+    .terminar(valor: any = …) -&gt; map</code></dt><dd>Lo que da una función con &#39;function*&#39;.</dd>
+<dt><code>js_generador(cuerpo: any) -&gt; JsGenerador</code></dt>
+<dt><code>estructura JsPropiedad { leer: any, poner: any }</code></dt><dd>&#39;get&#39; y &#39;set&#39; de un objeto: la clave guarda las dos acciones.</dd>
+<dt><code>js_leer(valor: any)</code></dt><dd>objeto.campo, que puede ser una propiedad con &#39;get&#39;.</dd>
+<dt><code>js_escribir(objeto: any, nombre: text, valor: any)</code></dt><dd>objeto.campo = valor, que puede llamar a su &#39;set&#39;.</dd>
+<dt><code>js_poner_campo(hacer: any, nombre: text, valor: any)</code></dt>
+<dt><code>js_campo(objeto: any, nombre: text)</code></dt>
+<dt><code>js_metodo(valor: any, nombre: any, datos: [any]) -&gt; any</code></dt><dd>valor[nombre](...datos), donde solo al correr se sabe qué es el valor o qué se le pide.</dd>
+<dt><code>js_constructor(valor: any)</code></dt><dd>valor.constructor: la clase de JavaScript de la que es.</dd>
+<dt><code>js_es_de(valor: any, clase: any) -&gt; bool</code></dt><dd>valor instanceof clase, donde la clase está en una variable: es la acción que crea uno.</dd>
+<dt><code>js_crear_desde(prototipo: any)</code></dt><dd>Object.create(prototipo): un objeto nuevo con lo mismo.</dd>
+<dt><code>js_prototipo(valor: any)</code></dt><dd>Object.getPrototypeOf(valor): nulo si es un objeto escrito con llaves.</dd>
+<dt><code>js_lugar_con_posicion(lista: any, cumple: any) -&gt; int</code></dt><dd>El lugar del primero que cumple, donde la acción recibe también la posición. -1 si ninguno.</dd>
 <dt><code>js_mapear(lista: any, hacer: any) -&gt; [any]</code></dt><dd>Las acciones que también reciben la posición.</dd>
 <dt><code>js_filtrar(lista: any, cumple: any) -&gt; [any]</code></dt>
 <dt><code>js_buscar(lista: any, cumple: any)</code></dt>
@@ -764,6 +816,7 @@ dice en &#39;vacio&#39;.</p>
 <dt><code>js_alguno(lista: any, cumple: any) -&gt; bool</code></dt>
 <dt><code>js_todos(lista: any, cumple: any) -&gt; bool</code></dt>
 <dt><code>js_reducir(lista: [any], hacer: any)</code></dt><dd>reduce sin valor inicial empieza con el primero.</dd>
+<dt><code>js_reducir_desde_uno(lista: [any], hacer: any)</code></dt><dd>reduce sin valor inicial, con la posición: empieza por el segundo.</dd>
 <dt><code>js_reducir_con_posicion(lista: [any], inicial: any, hacer: any)</code></dt>
 <dt><code>js_tramo(valor: any, desde: any = …, hasta: any = …)</code></dt><dd>Un tramo de una lista o un texto; los negativos cuentan desde el final.</dd>
 <dt><code>js_en(valor: any, i: any)</code></dt><dd>valor[i]: nulo si no está.</dd>
@@ -775,31 +828,36 @@ dice en &#39;vacio&#39;.</p>
 <dt><code>js_extender(lista: [any], otros: [any]) -&gt; int</code></dt><dd>lista.push(...otros)</dd>
 <dt><code>js_por_cada(valor: any, hacer: any)</code></dt><dd>lista.forEach(hacer), y lo mismo de Map y Set.</dd>
 <dt><code>js_llamar(hacer: any, datos: [any])</code></dt><dd>Llama a una acción con los datos que recibe: si sobran no van, y si faltan son nulos, salvo los que tienen un valor por defecto.</dd>
+<dt><code>js_borrado(objeto: any, clave: any) -&gt; bool</code></dt><dd>&#39;delete objeto.clave&#39; como un valor.</dd>
 <dt><code>js_borrar(objeto: any, clave: any)</code></dt><dd>delete objeto[clave]</dd>
 <dt><code>js_largo(lista: [any], cuantos: int)</code></dt><dd>lista.length = n</dd>
 <dt><code>js_sacar_primero(lista: [any])</code></dt>
 <dt><code>js_poner_primero(lista: [any], nuevos: [any]) -&gt; int</code></dt>
 <dt><code>js_empalmar(lista: [any], desde: int, cuantos: any = …, nuevos: [any] = …) -&gt; [any]</code></dt><dd>lista.splice(desde, cuantos, ...nuevos): da los que quitó.</dd>
 <dt><code>js_invertir(lista: [any]) -&gt; [any]</code></dt>
-<dt><code>js_llenar(lista: [any], valor: any, desde: any = …, hasta: any = …) -&gt; [any]</code></dt>
+<dt><code>js_llenar(lista: [any], valor: any = …, desde: any = …, hasta: any = …) -&gt; [any]</code></dt>
 <dt><code>js_nueva_lista(cuantos: int) -&gt; [any]</code></dt><dd>new Array(n): Umbrix no tiene huecos, así que son nulos.</dd>
 <dt><code>js_aplanar(lista: [any], hondo: any = …) -&gt; [any]</code></dt>
 <dt><code>js_ordenar(lista: [any], comparar: any = …) -&gt; [any]</code></dt><dd>lista.sort(comparar): ordena la misma lista y la da. Sin &#39;comparar&#39;, los compara como textos.</dd>
 <dt><code>js_enumerar(lista: any) -&gt; [[any]]</code></dt>
 <dt><code>js_concatenar(lista: [any], otras: [any]) -&gt; [any]</code></dt>
 <dt><code>js_repetir(texto: text, veces: any) -&gt; text</code></dt>
-<dt><code>js_partir(texto: text, separador: text) -&gt; [text]</code></dt><dd>texto.split(separador): un texto vacío da [&quot;&quot;].</dd>
+<dt><code>js_partir(texto: text, separador: any) -&gt; [text]</code></dt><dd>texto.split(separador): un texto vacío da [&quot;&quot;].</dd>
+<dt><code>js_plantilla(leidos: [text], crudos: [text]) -&gt; [text]</code></dt>
+<dt><code>js_crudos(leidos: any) -&gt; [text]</code></dt>
+<dt><code>js_normalizar(texto: text, forma: text = …) -&gt; text</code></dt><dd>texto.normalize(&quot;NFD&quot;): las letras latinas con su acento aparte, o juntas otra vez.</dd>
 <dt><code>js_rellenar_inicio(texto: text, largo: int, con: text = …) -&gt; text</code></dt>
 <dt><code>js_rellenar_final(texto: text, largo: int, con: text = …) -&gt; text</code></dt>
 <dt><code>js_sin_inicio(texto: text) -&gt; text</code></dt>
 <dt><code>js_sin_final(texto: text) -&gt; text</code></dt>
-<dt><code>js_cambiar_uno(texto: text, que: text, por: any) -&gt; text</code></dt><dd>texto.replace(a, b) cambia solo la primera vez. &#39;b&#39; puede ser una acción.</dd>
+<dt><code>js_cambiar_uno(texto: text, que: any, por: any) -&gt; text</code></dt><dd>texto.replace(a, b) cambia solo la primera vez. &#39;b&#39; puede ser una acción.</dd>
 <dt><code>js_posicion_ultima(valor: any, que: any) -&gt; int</code></dt>
 <dt><code>js_posicion_desde(valor: any, que: any, desde: int) -&gt; int</code></dt>
 <dt><code>js_subtexto(texto: text, desde: any, hasta: any = …) -&gt; text</code></dt><dd>texto.substring(a, b): los negativos son 0 y se ordenan solos.</dd>
 <dt><code>js_comparar_textos(a: text, b: text) -&gt; int</code></dt><dd>a.localeCompare(b): primero por letra, después por acento y al final la minúscula.</dd>
 <dt><code>js_codigo(texto: text, i: int = …) -&gt; any</code></dt><dd>texto.charCodeAt(i)</dd>
 <dt><code>js_codificar(texto: text, dejar: text = …) -&gt; text</code></dt><dd>encodeURIComponent(texto), y encodeURI con lo que esa deja pasar.</dd>
+<dt><code>js_decodificar(texto: text) -&gt; text</code></dt><dd>decodeURIComponent</dd>
 <dt><code>js_claves(objeto: any) -&gt; [text]</code></dt><dd>Object.keys: las claves que son enteros van primero, en orden.</dd>
 <dt><code>js_valores(objeto: any) -&gt; [any]</code></dt>
 <dt><code>js_entradas(objeto: any) -&gt; [[any]]</code></dt>
@@ -809,7 +867,16 @@ dice en &#39;vacio&#39;.</p>
 <dt><code>js_sin(objeto: any, nombres: [any]) -&gt; map</code></dt><dd>&#39;const \{ a, ...resto \} = objeto&#39;</dd>
 <dt><code>js_tiene(objeto: any, clave: any) -&gt; bool</code></dt>
 <dt><code>js_copia_completa(valor: any)</code></dt>
+<dt><code>js_json_con(valor: any, cambiar: any, espacios: any = …) -&gt; text</code></dt><dd>JSON.stringify(valor, cambiar, espacios): &#39;cambiar&#39; es una acción que recibe la clave y el valor, o la lista de claves que se dejan.</dd>
+<dt><code>js_leer_json(texto: text, cambiar: any)</code></dt><dd>JSON.parse(texto, cambiar): cada valor pasa por la acción, de adentro hacia afuera.</dd>
+<dt><code>mapi(lista: [any], hacer: any) -&gt; [any]</code></dt>
 <dt><code>js_json(valor: any, espacios: any = …) -&gt; text</code></dt><dd>JSON.stringify(valor, null, espacios)</dd>
+<dt><code>js_global() -&gt; map</code></dt>
+<dt><code>js_etiqueta(valor: any) -&gt; text</code></dt><dd>Object.prototype.toString.call(valor)</dd>
+<dt><code>js_de_prototipo(nombre: text) -&gt; any</code></dt><dd>Object.prototype.metodo como un valor: solo sirve para mostrarlo o preguntar si existe.</dd>
+<dt><code>js_fuente(hacer: any) -&gt; text</code></dt>
+<dt><code>js_nombre(hacer: any) -&gt; text</code></dt><dd>funcion.name</dd>
+<dt><code>js_es_bytes(valor: any) -&gt; bool</code></dt>
 <dt><code>estructura JsMapa { size: int, _pares: map }
     .get(clave: any)
     .has(clave: any) -&gt; bool
@@ -829,17 +896,19 @@ dice en &#39;vacio&#39;.</p>
     .elementos() -&gt; [any]</code></dt>
 <dt><code>js_conjunto(varios: any = …) -&gt; JsConjunto</code></dt>
 <dt><code>js_error_con_datos(motivo: text, datos: map) -&gt; text</code></dt>
+<dt><code>js_lanzado(valor: any) -&gt; text</code></dt><dd>&#39;throw valor&#39;: un objeto deja sus campos para e.campo.</dd>
+<dt><code>js_error_con_metodos(motivo: text, metodos: any) -&gt; text</code></dt><dd>Un error de una clase con métodos: &#39;metodos&#39; recibe el error y da sus acciones.</dd>
 <dt><code>js_dato_de_error(motivo: text, nombre: text)</code></dt>
 <dt><code>js_mensaje(motivo: text) -&gt; text</code></dt><dd>e.message. Un error de Umbrix es un texto: &quot;TypeError: el mensaje&quot;.</dd>
 <dt><code>js_clase_de_error(motivo: text) -&gt; text</code></dt><dd>e.name. Los errores del propio Umbrix no traen una.</dd>
 <dt><code>js_error_escrito(motivo: any) -&gt; text</code></dt><dd>String(error)</dd>
 <dt><code>js_es_error(motivo: any, clase: text, propias: map = …) -&gt; bool</code></dt><dd>&#39;motivo instanceof clase&#39;. &#39;propias&#39; dice de quién hereda cada clase del programa.</dd>
-<dt><code>estructura JsRegular { patron: text, marcas: text, lastIndex: int }
+<dt><code>estructura JsRegular { patron: text, marcas: text, lastIndex: int, source: text, flags: text }
     .en_umbrix() -&gt; text
     .es_global() -&gt; bool
     .exec(texto: text)
     .test(texto: any) -&gt; bool</code></dt><dd>&#39;/patron/marcas&#39;</dd>
-<dt><code>js_regular(patron: text, marcas: any = …) -&gt; JsRegular</code></dt>
+<dt><code>js_regular(patron: any, marcas: any = …) -&gt; JsRegular</code></dt>
 <dt><code>estructura JsCoincidencia { index: int, input: text, groups: map, partes: [any] }
     .elementos() -&gt; [any]</code></dt><dd>Lo que da exec: &#39;partes[0]&#39; es todo y &#39;partes[1]&#39; el primer grupo.</dd>
 <dt><code>js_coincidir(texto: text, regular: JsRegular)</code></dt><dd>texto.match(regular) sin &#39;g&#39;, y con &#39;g&#39;, que da la lista de textos.</dd>
@@ -880,6 +949,9 @@ dice en &#39;vacio&#39;.</p>
 <dt><code>js_promesa(preparar: any)</code></dt><dd>&#39;await new Promise((resolver, rechazar) =&gt; ...)&#39;: hace lo pendiente hasta que alguien resuelve.</dd>
 <dt><code>js_encadenar(inicio: any, pasos: [[any]])</code></dt><dd>promesa.then(a).catch(b).finally(c): lo primero se hace ya, y cada paso enseguida. Ejemplo: js_encadenar(leer, [[&quot;then&quot;, \x =&gt; decir x], [&quot;catch&quot;, \e =&gt; decir e]])</dd>
 <dt><code>js_esperar(inicio: any, pasos: [[any]])</code></dt><dd>El valor de &#39;await promesa.then(a).catch(b)&#39;.</dd>
+<dt><code>js_todas_resueltas(tareas: [any]) -&gt; [map]</code></dt><dd>Promise.allSettled: cada tarea se hace aunque otra falle.</dd>
+<dt><code>js_carrera(tareas: [any])</code></dt><dd>Promise.race: la que tarda menos. Todas se hacen, una después de otra.</dd>
+<dt><code>js_alguna_resuelta(tareas: [any])</code></dt><dd>Promise.any: la primera que resulta.</dd>
 <dt><code>js_extension(ruta: text) -&gt; text</code></dt><dd>La extensión con su punto, como path.extname.</dd>
 <dt><code>estructura JsSimbolo { _numero: int, description: any }
     .a_texto() -&gt; text</code></dt>
@@ -901,10 +973,10 @@ decir py_formato(1234.5, &quot;,.2f&quot;)             # 1,234.50</code></pre>
 <dt><code>py_repr(valor: any, forma: text = …) -&gt; text</code></dt><dd>Lo que da repr(valor).</dd>
 <dt><code>py_formato(valor: any, formato: text) -&gt; text</code></dt><dd>format(valor, &quot;…&quot;) y f&quot;{valor:…}&quot;</dd>
 <dt><code>py_en_base(valor: int, base: int) -&gt; text</code></dt><dd>bin(n), oct(n) y hex(n)</dd>
-<dt><code>py_div(a: any, b: any)</code></dt><dd>a // b: redondea hacia abajo, también con negativos.</dd>
-<dt><code>py_resto(a: any, b: any)</code></dt><dd>a % b: el resto tiene el signo de b.</dd>
-<dt><code>py_potencia(a: any, b: any)</code></dt><dd>a ** b: entero si los dos lo son.</dd>
-<dt><code>py_redondear(valor: any, decimales: any = …)</code></dt><dd>round(x, n): a la cifra par si está justo en medio, así que round(2.5) es 2.</dd>
+<dt><code>py_div(a: any, b: any) -&gt; any</code></dt><dd>a // b: redondea hacia abajo, también con negativos.</dd>
+<dt><code>py_resto(a: any, b: any) -&gt; any</code></dt><dd>a % b: el resto tiene el signo de b.</dd>
+<dt><code>py_potencia(a: any, b: any) -&gt; any</code></dt><dd>a ** b: entero si los dos lo son.</dd>
+<dt><code>py_redondear(valor: any, decimales: any = …) -&gt; any</code></dt><dd>round(x, n): a la cifra par si está justo en medio, así que round(2.5) es 2.</dd>
 <dt><code>py_entero(texto: text, base: int) -&gt; int</code></dt><dd>int(&quot;ff&quot;, 16)</dd>
 <dt><code>py_mcd(a: int, b: int) -&gt; int</code></dt>
 <dt><code>py_factorial(n: int) -&gt; int</code></dt>
@@ -913,7 +985,8 @@ decir py_formato(1234.5, &quot;,.2f&quot;)             # 1,234.50</code></pre>
 <dt><code>py_contiene(donde: any, que: any) -&gt; bool</code></dt>
 <dt><code>py_largo(valor: any) -&gt; int</code></dt>
 <dt><code>py_lista(valor: any) -&gt; [any]</code></dt><dd>Los elementos de cualquier cosa que un &#39;for&#39; de Python recorre.</dd>
-<dt><code>py_en(lista: any, i: any)</code></dt><dd>lista[i], donde i puede contar desde el final.</dd>
+<dt><code>py_recorrer(valor: any) -&gt; [any]</code></dt><dd>Un objeto con &#39;__next__&#39;, o con un &#39;__iter__&#39; que da otra cosa.</dd>
+<dt><code>py_en(lista: any, i: any) -&gt; any</code></dt><dd>lista[i], donde i puede contar desde el final.</dd>
 <dt><code>py_poner(lista: any, i: any, valor: any)</code></dt>
 <dt><code>py_cortar(valor: any, desde: any = …, hasta: any = …, salto: any = …)</code></dt><dd>lista[desde:hasta:salto]</dd>
 <dt><code>py_extender(lista: [any], otros: any)</code></dt>
@@ -928,20 +1001,21 @@ decir py_formato(1234.5, &quot;,.2f&quot;)             # 1,234.50</code></pre>
 <dt><code>py_comparar(a: any, b: any) -&gt; int</code></dt><dd>Menor que 0, 0 o mayor que 0. Las listas se comparan elemento por elemento.</dd>
 <dt><code>py_ordenar(origen: any, clave: any = …, al_reves: bool = …) -&gt; [any]</code></dt><dd>sorted(lista, key=…, reverse=…). Los iguales quedan en el orden en que estaban.</dd>
 <dt><code>py_ordenar_aqui(lista: [any], clave: any = …, al_reves: bool = …)</code></dt><dd>lista.sort(): cambia la misma lista.</dd>
-<dt><code>py_minimo(lista: any, clave: any = …)</code></dt>
-<dt><code>py_maximo(lista: any, clave: any = …)</code></dt>
-<dt><code>py_sumar(lista: any, inicial: any = …)</code></dt>
-<dt><code>py_enumerar(lista: any, desde: int = …) -&gt; [[any]]</code></dt>
-<dt><code>py_juntar(listas: [any]) -&gt; [[any]]</code></dt><dd>zip(a, b, c…)</dd>
+<dt><code>py_minimo(lista: any, clave: any = …) -&gt; any</code></dt>
+<dt><code>py_maximo(lista: any, clave: any = …) -&gt; any</code></dt>
+<dt><code>py_sumar(lista: any, inicial: any = …) -&gt; any</code></dt>
+<dt><code>py_enumerar(lista: any, desde: int = …) -&gt; any</code></dt>
+<dt><code>py_juntar(listas: [any]) -&gt; [[any]]</code></dt><dd>zip(a, b, c…) Una lista de grupos. Si alguna de las partes da de a uno, termina con la más corta.</dd>
+<dt><code>py_juntar_de_a_uno(listas: [any]) -&gt; any</code></dt><dd>Lo mismo, pero de a uno: para cuando ninguna termina, o no se quiere gastar de más.</dd>
 <dt><code>py_alguno(lista: any) -&gt; bool</code></dt>
 <dt><code>py_todos(lista: any) -&gt; bool</code></dt>
 <dt><code>py_aplanar(listas: any) -&gt; [any]</code></dt>
-<dt><code>py_combinar(listas: [any]) -&gt; [[any]]</code></dt>
-<dt><code>py_acumular(lista: any, con: any = …) -&gt; [any]</code></dt>
 <dt><code>py_copia_completa(valor: any)</code></dt><dd>copy.deepcopy</dd>
 <dt><code>estructura PyDiccionario { _lugares: map, _pares: [any], _defecto: any, _nombre: text }
     .tiene(clave: any) -&gt; bool
     .obtener(clave: any)
+    .menos(otro: any) -&gt; PyDiccionario
+    .mas(otro: any) -&gt; PyDiccionario
     .buscar(clave: any, respaldo: any = …)
     .poner(clave: any, valor: any)
     .sacar(clave: any, respaldo: any = …, obligado: bool = …)
@@ -964,7 +1038,7 @@ decir py_formato(1234.5, &quot;,.2f&quot;)             # 1,234.50</code></pre>
 <dt><code>py_contador(elementos: any = …) -&gt; PyDiccionario</code></dt><dd>collections.Counter(elementos)</dd>
 <dt><code>py_pares(valor: any) -&gt; [any]</code></dt>
 <dt><code>py_obtener(mapa: any, clave: any, respaldo: any = …)</code></dt><dd>mapa.get(clave, respaldo)</dd>
-<dt><code>py_sacar_clave(mapa: any, clave: any, respaldo: any)</code></dt>
+<dt><code>py_sacar_clave(mapa: any, clave: any, respaldo: any = …)</code></dt>
 <dt><code>py_poner_si_falta(mapa: any, clave: any, valor: any)</code></dt>
 <dt><code>py_actualizar(mapa: any, otro: any)</code></dt>
 <dt><code>py_recortar(texto: text, letras: any = …, lados: text = …) -&gt; text</code></dt><dd>s.strip(&quot;xy&quot;). &#39;lados&#39; puede ser &quot;izquierda&quot;, &quot;derecha&quot; o &quot;ambos&quot;.</dd>
@@ -984,12 +1058,17 @@ decir py_formato(1234.5, &quot;,.2f&quot;)             # 1,234.50</code></pre>
 <dt><code>py_buscar_ultimo(texto: text, que: text) -&gt; int</code></dt>
 <dt><code>py_reemplazar(texto: text, viejo: text, nuevo: text, veces: int) -&gt; text</code></dt><dd>s.replace(viejo, nuevo, veces)</dd>
 <dt><code>py_error_con_datos(motivo: text, datos: map) -&gt; text</code></dt>
+<dt><code>py_error_de_clase(clase: text, motivo: text, datos: map = …) -&gt; text</code></dt><dd>El mismo error, contado como de otra clase: la que hereda llama a la de arriba.</dd>
+<dt><code>py_con_causa(motivo: text, causa: any) -&gt; text</code></dt><dd>&#39;raise error from causa&#39;</dd>
+<dt><code>py_crea_error(clase: text)</code></dt><dd>Una clase de error guardada como un valor: la acción que crea su texto.</dd>
+<dt><code>py_lanzable(valor: any) -&gt; text</code></dt><dd>&#39;raise x&#39;, donde x puede ser un error o una clase de error.</dd>
+<dt><code>py_es_el_mismo(a: any, b: any) -&gt; bool</code></dt><dd>&#39;a is b&#39;: las listas, los mapas y los objetos son el mismo o no, aunque contengan lo mismo.</dd>
 <dt><code>py_dato_de_error(motivo: text, nombre: text)</code></dt>
 <dt><code>py_clase_de_error(motivo: text) -&gt; text</code></dt><dd>La clase de un error: la que se escribió con &#39;raise&#39;, o la que daría Python.</dd>
 <dt><code>py_es_error(motivo: text, clases: [text], propias: map = …) -&gt; bool</code></dt><dd>Si &#39;except clase&#39; atrapa este error. &#39;propias&#39; dice de quién hereda cada clase del programa.</dd>
 <dt><code>py_mensaje(motivo: text) -&gt; text</code></dt><dd>Lo que da str(e).</dd>
 <dt><code>estructura PyArchivo { ruta: text, _lineas: [text], _lugar: int }
-    .read() -&gt; text
+    .read(cuantas: any = …) -&gt; text
     .readline() -&gt; text
     .readlines() -&gt; [text]
     .siguiente() -&gt; text?
@@ -997,24 +1076,77 @@ decir py_formato(1234.5, &quot;,.2f&quot;)             # 1,234.50</code></pre>
     .writelines(textos: [text])
     .close()
     .flush()</code></dt><dd>Lo que da open(). Escribe en el disco de inmediato, así que no hace falta cerrarlo.</dd>
-<dt><code>py_abrir(ruta: text, modo: text = …) -&gt; PyArchivo</code></dt>
+<dt><code>py_abrir(donde: any, modo: text = …) -&gt; any</code></dt>
+<dt><code>estructura PyMemoria { _datos: any, _lugar: int, _ruta: text }
+    .read(cuantos: any = …) -&gt; any
+    .readline() -&gt; any
+    .readlines() -&gt; [any]
+    .siguiente()
+    .write(nuevo: any) -&gt; int
+    .writelines(varios: any)
+    .getvalue()
+    .tell() -&gt; int
+    .seek(donde: int, desde: int = …) -&gt; int
+    .truncate(largo: any = …) -&gt; int
+    .close()
+    .flush()</code></dt><dd>io.StringIO, io.BytesIO y los archivos abiertos como bytes.</dd>
+<dt><code>estructura PyRuta { _ruta: text, name: text, stem: text, suffix: text }
+    .a_texto() -&gt; text
+    .igual(otra: any) -&gt; bool
+    .comparar(otra: PyRuta) -&gt; int
+    .entre(otra: any) -&gt; PyRuta
+    .joinpath(varias: [any]) -&gt; PyRuta
+    .padre() -&gt; PyRuta
+    .padres() -&gt; [PyRuta]
+    .partes() -&gt; [text]
+    .exists() -&gt; bool
+    .is_file() -&gt; bool
+    .is_dir() -&gt; bool
+    .is_absolute() -&gt; bool
+    .as_posix() -&gt; text
+    .read_text(_codificacion: any = …) -&gt; text
+    .write_text(texto: text, _codificacion: any = …) -&gt; int
+    .read_bytes()
+    .write_bytes(datos: any) -&gt; int
+    .open(modo: text = …)
+    .mkdir(parents: bool = …, exist_ok: bool = …, _mode: any = …)
+    .touch()
+    .unlink(missing_ok: bool = …)
+    .rmdir()
+    .rename(nueva: any) -&gt; PyRuta
+    .iterdir() -&gt; [PyRuta]
+    .glob(patron: text) -&gt; [PyRuta]
+    .rglob(patron: text) -&gt; [PyRuta]
+    .with_suffix(final: text) -&gt; PyRuta
+    .with_stem(nombre: text) -&gt; PyRuta
+    .with_name(nombre: text) -&gt; PyRuta
+    .resolve() -&gt; PyRuta
+    .absolute() -&gt; PyRuta
+    .relative_to(base: any) -&gt; PyRuta</code></dt>
+<dt><code>py_ruta(varias: [any]) -&gt; PyRuta</code></dt><dd>Path(&quot;a&quot;, &quot;b&quot;) y Path(&quot;a&quot;) / &quot;b&quot;</dd>
+<dt><code>py_entre(x: any, y: any) -&gt; any</code></dt><dd>x / y, donde x puede ser una ruta o un número.</dd>
 <dt><code>py_json(valor: any, sangria: any = …, solo_ascii: bool = …, ordenadas: bool = …) -&gt; text</code></dt><dd>json.dumps(valor, indent=…, ensure_ascii=…, sort_keys=…)</dd>
-<dt><code>estructura PyCoincidencia { _grupos: [any], _inicio: int }
-    .group(i: int = …)
-    .groups() -&gt; [any]
+<dt><code>estructura PyCoincidencia { _grupos: [any], _inicio: int, _patron: text }
+    .group(i: any = …, otro: any = …)
+    .obtener(i: any)
+    .groups(falta: any = …) -&gt; [any]
+    .groupdict() -&gt; map
     .start() -&gt; int
     .end() -&gt; int
     .span() -&gt; [int]</code></dt><dd>Lo que dan re.match() y re.search().</dd>
-<dt><code>py_re_buscar(patron: text, texto: text, desde: int = …) -&gt; PyCoincidencia?</code></dt>
-<dt><code>py_re_empieza(patron: text, texto: text) -&gt; PyCoincidencia?</code></dt>
-<dt><code>py_re_completo(patron: text, texto: text) -&gt; PyCoincidencia?</code></dt>
+<dt><code>py_nombres_de_grupos(patron: text) -&gt; map</code></dt><dd>El número de cada grupo con nombre: &#39;(?P&lt;anio&gt;\d+)-(\d+)&#39; da \{ anio: 1 \}.</dd>
+<dt><code>py_re_buscar(patron: text, texto: text, desde: int = …) -&gt; any</code></dt><dd>Da &#39;any&#39; y no un &#39;PyCoincidencia?&#39;: Python deja llamar &#39;.group()&#39; sin mirar antes si encontró.</dd>
+<dt><code>py_re_empieza(patron: text, texto: text, desde: int = …) -&gt; any</code></dt>
+<dt><code>py_re_completo(patron: text, texto: text, desde: int = …) -&gt; any</code></dt>
+<dt><code>py_metodo_de_patron(patron: text, nombre: text)</code></dt><dd>patron.match como un valor: se llama con el texto y, si se quiere, desde dónde.</dd>
 <dt><code>py_re_todas(patron: text, texto: text) -&gt; [PyCoincidencia]</code></dt>
 <dt><code>py_re_textos(patron: text, texto: text) -&gt; [any]</code></dt><dd>re.findall: el texto, el grupo si hay uno, o la lista de grupos.</dd>
-<dt><code>py_re_cambiar(patron: text, por: any, texto: text) -&gt; text</code></dt><dd>re.sub. El reemplazo puede llevar \1 o ser una acción que recibe la coincidencia.</dd>
+<dt><code>py_re_cambiar(patron: text, por: any, texto: text, veces: int = …) -&gt; text</code></dt><dd>re.sub. El reemplazo puede llevar \1 o ser una acción que recibe la coincidencia.</dd>
 <dt><code>py_mezclar(lista: [any])</code></dt>
 <dt><code>py_muestra(lista: any, cuantos: int) -&gt; [any]</code></dt>
 <dt><code>estructura PyFecha { _ms: int, _con_hora: bool, _partes: map }
     .parte(nombre: text) -&gt; int
+    .cambiada(partes: map) -&gt; PyFecha
     .weekday() -&gt; int
     .isoweekday() -&gt; int
     .isoformat(separador: text = …) -&gt; text
@@ -1042,7 +1174,168 @@ decir py_formato(1234.5, &quot;,.2f&quot;)             # 1,234.50</code></pre>
 <dt><code>py_copiar(valor: any)</code></dt>
 <dt><code>py_combinaciones(lista: any, n: int) -&gt; [[any]]</code></dt><dd>itertools.combinations(lista, n), en el orden de Python.</dd>
 <dt><code>py_permutaciones(lista: any) -&gt; [[any]]</code></dt>
-<dt><code>py_media(lista: any)</code></dt><dd>statistics.mean: entero si la media lo es y todos los datos lo son.</dd>
+<dt><code>py_media(lista: any) -&gt; any</code></dt><dd>statistics.mean: entero si la media lo es y todos los datos lo son.</dd>
+<dt><code>py_permutar(lista: any, n: any) -&gt; [[any]]</code></dt><dd>itertools.permutations(lista, n)</dd>
+<dt><code>py_combinar_con_repetidos(lista: any, n: int) -&gt; [[any]]</code></dt>
+<dt><code>estructura PyIterador { lista: [any], lugar: int }
+    .proximo(_enviado: any = …) -&gt; [any]
+    .siguiente()
+    .cerrar()</code></dt><dd>Lo que da iter(lista): recuerda por dónde va.</dd>
+<dt><code>estructura PyCuenta { actual: any, paso: any }
+    .proximo(_enviado: any = …) -&gt; [any]
+    .siguiente()
+    .cerrar()</code></dt><dd>itertools.count(desde, paso) e itertools.repeat(valor), que nunca terminan.</dd>
+<dt><code>py_generador(cuerpo: any) -&gt; Generador</code></dt><dd>Una acción con &#39;yield&#39;: se detiene en cada uno hasta que le piden el siguiente valor.</dd>
+<dt><code>estructura PyDeAUno { _dar: any, _termino: bool }
+    .proximo(_enviado: any = …) -&gt; [any]
+    .siguiente()
+    .cerrar()</code></dt><dd>Un iterador hecho con una acción, que da [valor] cada vez que se la llama, y [] al terminar.</dd>
+<dt><code>py_de_a_uno(siguiente: any) -&gt; PyDeAUno</code></dt>
+<dt><code>py_paso(origen: any, hacer: any) -&gt; PyDeAUno</code></dt><dd>Lo que otro da de a uno, cambiado al pasar: &#39;hacer&#39; recibe cada valor y su lugar, y da [valor], o [] para saltarlo.</dd>
+<dt><code>es_de_a_uno(valor: any) -&gt; bool</code></dt>
+<dt><code>py_iterador(valor: any)</code></dt><dd>Lo que da iter(valor).</dd>
+<dt><code>py_siguiente(iterador: any, respaldo: [any]? = …)</code></dt><dd>next(iterador), o next(iterador, respaldo) con el respaldo en una lista.</dd>
+<dt><code>py_enviar(iterador: any, valor: any)</code></dt>
+<dt><code>py_agregar(x: any, y: any) -&gt; any</code></dt><dd>&#39;x += y&#39;: una lista crece ella misma, y lo demás se suma.</dd>
+<dt><code>py_juntar_todo(listas: [any], relleno: any = …) -&gt; [[any]]</code></dt>
+<dt><code>py_porcion(origen: any, desde: any, hasta: any, paso: any = …) -&gt; any</code></dt><dd>itertools.islice(origen, desde, hasta, paso)</dd>
+<dt><code>py_mientras_cumpla(cumple: any, origen: any) -&gt; any</code></dt>
+<dt><code>py_desde_que_no_cumpla(cumple: any, origen: any) -&gt; any</code></dt>
+<dt><code>py_acumular(origen: any, con: any = …, inicial: [any] = …) -&gt; any</code></dt><dd>itertools.accumulate. &#39;inicial&#39; va en una lista, porque también puede ser None.</dd>
+<dt><code>py_agrupar(origen: any, clave: any = …) -&gt; any</code></dt><dd>itertools.groupby(lista, clave): [clave, [elementos seguidos con esa clave]]</dd>
+<dt><code>py_de_a_dos(origen: any) -&gt; any</code></dt>
+<dt><code>py_por_lotes(origen: any, cuantos: int) -&gt; any</code></dt>
+<dt><code>py_cadena(partes: any) -&gt; any</code></dt><dd>itertools.chain cuando alguna de sus partes da de a uno.</dd>
+<dt><code>py_ciclo(origen: any) -&gt; any</code></dt><dd>itertools.cycle</dd>
+<dt><code>py_duplicar(origen: any, cuantos: int = …) -&gt; [any]</code></dt><dd>itertools.tee: varios que dan lo mismo, cada uno a su ritmo.</dd>
+<dt><code>py_elegidos(origen: any, marcas: any) -&gt; any</code></dt><dd>itertools.compress</dd>
+<dt><code>py_hasta(accion_dada: any, final: any) -&gt; any</code></dt><dd>iter(accion, final): la llama hasta que dé &#39;final&#39;.</dd>
+<dt><code>py_combinar(listas: [any], veces: int = …) -&gt; [[any]]</code></dt><dd>itertools.product</dd>
+<dt><code>py_monton_meter(monton: [any], x: any)</code></dt><dd>Un montón: el menor siempre está primero.</dd>
+<dt><code>py_monton_sacar(monton: [any])</code></dt>
+<dt><code>py_monton_hacer(lista: [any])</code></dt>
+<dt><code>py_monton_cambiar(monton: [any], x: any)</code></dt><dd>heapq.heapreplace: saca el menor y mete otro en su lugar.</dd>
+<dt><code>py_monton_meter_y_sacar(monton: [any], x: any)</code></dt>
+<dt><code>py_biseccion(lista: [any], x: any, despues: bool = …, desde: int = …, hasta: int? = …, clave: any = …) -&gt; int</code></dt><dd>bisect.bisect_left y bisect_right: dónde iría &#39;x&#39; en una lista ordenada.</dd>
+<dt><code>py_insertar_en_orden(lista: [any], x: any, despues: bool = …)</code></dt>
+<dt><code>py_repr_bytes(datos: any, nombre: text = …) -&gt; text</code></dt>
+<dt><code>py_bytes(valor: any = …) -&gt; bytes</code></dt><dd>bytes(valor): de una cantidad, de una lista de números o de otros bytes.</dd>
+<dt><code>py_partir_bytes(datos: bytes, separador: bytes) -&gt; [bytes]</code></dt>
+<dt><code>py_unir_bytes(separador: bytes, partes: [any]) -&gt; bytes</code></dt>
+<dt><code>py_como_latin(datos: bytes) -&gt; text</code></dt><dd>Los métodos de los textos sirven igual para unos bytes si cada uno pasa por la letra con su número.</dd>
+<dt><code>py_de_latin(texto: text) -&gt; bytes</code></dt>
+<dt><code>py_a_bytes(n: int, cuantos: int, orden: text = …) -&gt; bytes</code></dt><dd>n.to_bytes(cuantos, orden) e int.from_bytes(datos, orden), de cualquier tamaño que quepa.</dd>
+<dt><code>py_de_bytes(datos: any, orden: text = …, con_signo: bool = …) -&gt; int</code></dt>
+<dt><code>py_struct_tamano(formato: text) -&gt; int</code></dt>
+<dt><code>py_struct_armar(formato: text, valores: [any]) -&gt; bytes</code></dt>
+<dt><code>py_struct_leer(formato: text, datos: any, desde: int = …) -&gt; [any]</code></dt>
+<dt><code>py_campos(objeto: any) -&gt; map</code></dt><dd>Los campos de un objeto, como los da vars(objeto).</dd>
+<dt><code>py_dar_campos(objeto: any, datos: any)</code></dt><dd>objeto.__dict__.update(datos)</dd>
+<dt><code>py_llamar(accion_dada: any, varios: [any], con_nombre: map = …)</code></dt><dd>Una clase con &#39;__call__&#39;, o una acción, que recibe lo que &#39;*args&#39; y &#39;**kwargs&#39; tengan adentro.</dd>
+<dt><code>py_nombre(valor: any) -&gt; text</code></dt><dd>f.__name__</dd>
+<dt><code>py_dato(objeto: any, nombre: text)</code></dt><dd>objeto.nombre, con el mensaje de Python si no lo tiene.</dd>
+<dt><code>py_rotar(lista: [any], veces: int = …)</code></dt><dd>lista.rotate(n)</dd>
+<dt><code>estructura PyCola { datos: [any], maximo: int }
+    .append(valor: any)
+    .appendleft(valor: any)
+    .extend(varios: any)
+    .extendleft(varios: any)
+    .pop()
+    .popleft()
+    .rotate(veces: int = …)
+    .clear()
+    .count(valor: any) -&gt; int
+    .index(valor: any) -&gt; int
+    .remove(valor: any)
+    .copy() -&gt; PyCola
+    .obtener(i: int)
+    .poner(i: int, valor: any)
+    .tiene(valor: any) -&gt; bool
+    .largo() -&gt; int
+    .elementos() -&gt; [any]
+    .a_texto() -&gt; text</code></dt><dd>collections.deque con un largo máximo: al llegar a él, lo que entra por un lado saca lo del otro.</dd>
+<dt><code>py_cola(varios: any, maximo: int) -&gt; PyCola</code></dt>
+<dt><code>py_como_diccionario(valor: any)</code></dt><dd>dataclasses.asdict(objeto), también con los objetos que tenga adentro.</dd>
+<dt><code>py_huella(valor: any) -&gt; int</code></dt><dd>hash(valor): el mismo número para valores iguales.</dd>
+<dt><code>py_escapar_patron(texto: text) -&gt; text</code></dt><dd>re.escape(texto)</dd>
+<dt><code>py_sin_sangria(texto: text) -&gt; text</code></dt><dd>textwrap.dedent(texto): quita la sangría que tienen todas las líneas.</dd>
+<dt><code>py_con_sangria(texto: text, sangria: text) -&gt; text</code></dt>
+<dt><code>py_tabla(de: any, a: any = …, sobran: text = …)</code></dt><dd>str.maketrans(...) y texto.translate(tabla)</dd>
+<dt><code>py_traducir(texto: text, tabla: any) -&gt; text</code></dt>
+<dt><code>py_dividir_del_final(texto: text, separador: text, veces: int) -&gt; [text]</code></dt>
+<dt><code>py_partir_del_final(texto: text, separador: text) -&gt; [text]</code></dt>
+<dt><code>py_indice_ultimo(texto: text, busca: text) -&gt; int</code></dt>
+<dt><code>py_sin_tabulaciones(texto: text, ancho: int = …) -&gt; text</code></dt>
+<dt><code>py_dar_formato(formato: text, datos: [any], con_nombre: map = …) -&gt; text</code></dt><dd>formato.format(...), cuando el formato solo se conoce al ejecutar.</dd>
+<dt><code>py_con_porcentaje(formato: text, datos: any) -&gt; text</code></dt><dd>&#39;formato % datos&#39;, cuando el formato solo se conoce al ejecutar.</dd>
+<dt><code>estructura PyObjeto { _numero: int }</code></dt><dd>object(): solo es igual a sí mismo.</dd>
+<dt><code>py_objeto() -&gt; PyObjeto</code></dt>
+<dt><code>py_potencia_modulo(base: int, exponente: int, modulo: int) -&gt; int</code></dt><dd>pow(base, exponente, modulo)</dd>
+<dt><code>py_borrar(donde: any, i: any)</code></dt><dd>del x[i]</dd>
+<dt><code>py_izquierda(a: int, b: int) -&gt; int</code></dt><dd>a &lt;&lt; b: un resultado de más de 64 bits es un error, no otro número.</dd>
+<dt><code>py_poner_corte(lista: [any], nuevos: any, desde: any = …, hasta: any = …, salto: any = …)</code></dt><dd>lista[desde:hasta:salto] = nuevos, y &#39;del lista[desde:hasta]&#39; con nuevos vacío.</dd>
+<dt><code>py_parcial(accion_dada: any, primeros: [any], fijados: map = …)</code></dt><dd>functools.partial de una función que puede recibir cualquier cantidad de datos.</dd>
+<dt><code>py_funcion_max(py_varios: [any] = …, _py_nombrados: map = …) -&gt; any</code></dt><dd>max, min y print dados a otra función.</dd>
+<dt><code>py_funcion_min(py_varios: [any] = …, _py_nombrados: map = …) -&gt; any</code></dt>
+<dt><code>py_funcion_print(py_varios: [any] = …, _py_nombrados: map = …)</code></dt>
+<dt><code>py_absoluto(x: any) -&gt; any</code></dt>
+<dt><code>py_es_entero(x: any) -&gt; bool</code></dt>
+<dt><code>py_repr_fraccion(x: any) -&gt; text</code></dt>
+<dt><code>py_es_de(valor: any, clase: any) -&gt; bool</code></dt><dd>isinstance(valor, clase) con las clases de collections.abc y numbers, o con una que se guardó en una variable.</dd>
+<dt><code>estructura PyCorte { start: any, stop_: any, step: any }
+    .indices(largo: int) -&gt; [int]
+    .a_texto() -&gt; text</code></dt><dd>slice(desde, hasta, paso)</dd>
+<dt><code>py_corte(varios: [any]) -&gt; PyCorte</code></dt>
+<dt><code>py_clase_int(x: any = …) -&gt; any</code></dt><dd>Los tipos de Python como un valor: crean uno, y py_nombre y py_es_de saben cuál es.</dd>
+<dt><code>py_clase_float(x: any = …) -&gt; any</code></dt>
+<dt><code>py_clase_bool(x: any = …) -&gt; any</code></dt>
+<dt><code>py_clase_str(x: any = …) -&gt; any</code></dt>
+<dt><code>py_clase_list(x: any = …) -&gt; any</code></dt>
+<dt><code>py_clase_tuple(x: any = …) -&gt; any</code></dt>
+<dt><code>py_clase_dict(x: any = …) -&gt; any</code></dt>
+<dt><code>py_clase_set(x: any = …) -&gt; any</code></dt>
+<dt><code>py_clase_frozenset(x: any = …) -&gt; any</code></dt>
+<dt><code>py_clase_bytes(x: any = …) -&gt; any</code></dt>
+<dt><code>py_patron(patron: text, marcas: text = …) -&gt; text</code></dt><dd>re.compile(patron, opciones). Las opciones van escritas al principio: (?i).</dd>
+<dt><code>py_sacar_uno(conjunto_dado: any)</code></dt><dd>conjunto.pop(): uno cualquiera.</dd>
+<dt><code>py_dejar(conjunto_dado: any, otro: any, comunes: bool)</code></dt><dd>Deja en el conjunto solo los que están en el otro, o solo los que no.</dd>
+<dt><code>py_re_partir(patron: text, texto: text, veces: int = …) -&gt; [any]</code></dt>
+<dt><code>py_metodo(valor: any, nombre: text, varios: [any]) -&gt; any</code></dt><dd>Un método de algo que solo al ejecutar se sabe qué es.</dd>
+<dt><code>py_es_error_de(motivo: text, clases: any, propias: map = …) -&gt; bool</code></dt><dd>&#39;except clases&#39;, donde las clases están en una variable: una, o varias en una tupla.</dd>
+<dt><code>py_elegir(n: int, k: int) -&gt; int</code></dt><dd>math.comb(n, k): cuántas formas hay de elegir k entre n.</dd>
+<dt><code>py_dict_de(datos: [any], mas: any = …) -&gt; PyDiccionario</code></dt><dd>dict(*datos, **mas)</dd>
+<dt><code>py_filtrar(accion_dada: any, lista: [any]) -&gt; [any]</code></dt><dd>filter(accion, lista), donde la acción puede ser None.</dd>
+<dt><code>py_codificar(texto: text, codificacion: text = …, errores: text = …)</code></dt><dd>texto.encode(codificacion, errores)</dd>
+<dt><code>py_decodificar(datos: any, codificacion: text = …, errores: text = …) -&gt; text</code></dt><dd>datos.decode(codificacion, errores)</dd>
+<dt><code>py_sin_extension(ruta: text) -&gt; [text]</code></dt><dd>os.path.splitext(ruta)</dd>
+<dt><code>py_salir(motivo: any = …)</code></dt><dd>sys.exit(motivo)</dd>
+</dl>
+</section>
+<section id="complejo">
+<h2>complejo</h2>
+<pre class="usar"><code>usar "std/complejo"</code></pre>
+<p>Números complejos: complejo(3, 4) es 3 + 4i.</p>
+<p>usar &quot;std/complejo&quot;
+fijo z = complejo(3, 4)
+decir z * complejo(0, 1)
+decir z.modulo()</p>
+<dl>
+<dt><code>estructura Complejo { real: float, imag: float }
+    .mas(otro: any) -&gt; Complejo
+    .menos(otro: any) -&gt; Complejo
+    .por(otro: any) -&gt; Complejo
+    .entre(otro: any) -&gt; Complejo
+    .negar() -&gt; Complejo
+    .conjugado() -&gt; Complejo
+    .modulo() -&gt; float
+    .fase() -&gt; float
+    .potencia(exponente: any) -&gt; Complejo
+    .igual(otro: any) -&gt; bool
+    .a_texto() -&gt; text</code></dt>
+<dt><code>complejo(real: any, imag: any = …) -&gt; Complejo</code></dt><dd>complejo(3, 4), complejo(2.5), o el mismo si ya es uno.</dd>
+<dt><code>desde_polar(modulo: any, fase: any) -&gt; Complejo</code></dt><dd>El número que está a esa distancia de 0 y en ese ángulo.</dd>
+<dt><code>complejo_exp(z: any) -&gt; Complejo</code></dt><dd>e elevado a z.</dd>
+<dt><code>complejo_raiz(z: any) -&gt; Complejo</code></dt><dd>La raíz cuadrada: complejo_raiz(-1) es i.</dd>
 </dl>
 </section>
 <section id="components">
@@ -1640,6 +1933,34 @@ decir fraccion(&quot;0.125&quot;)           # 1/8</code></pre>
     .a_texto() -&gt; text
     .a_mixta() -&gt; text</code></dt>
 <dt><code>fraccion(arriba: any, abajo: any = …) -&gt; Fraccion</code></dt><dd>fraccion(3, 4), fraccion(&quot;3/4&quot;), fraccion(&quot;0.75&quot;) o fraccion(3).</dd>
+</dl>
+</section>
+<section id="generador">
+<h2>generador</h2>
+<pre class="usar"><code>usar "std/generador"</code></pre>
+<p>Generadores: acciones que entregan sus valores de a uno, y descansan hasta que alguien pide el
+siguiente. Sirven para lo que no termina nunca, o para no juntar todo en una lista.</p>
+<p>usar &quot;std/generador&quot;
+accion pares() =&gt; generador(\ceder {</p>
+<pre class="ejemplo"><code>dato n = 0
+bucle mientras verdadero {
+    ceder(n)
+    n += 2
+}</code></pre>
+<p>})
+bucle x en pares() {</p>
+<pre class="ejemplo"><code>si x &gt; 10 =&gt; parar
+decir x</code></pre>
+<p>}</p>
+<p>Cada generador corre en su propia tarea, con una copia de las variables de afuera: lo que cambie
+no se ve desde quien lo usa.</p>
+<dl>
+<dt><code>estructura Generador { _ida: any, _vuelta: any, _termino: bool, final: any }
+    .proximo(enviado: any = …) -&gt; [any]
+    .siguiente()
+    .lista(tope: any = …) -&gt; [any]
+    .cerrar()</code></dt>
+<dt><code>generador(cuerpo: any) -&gt; Generador</code></dt>
 </dl>
 </section>
 <section id="geometria">

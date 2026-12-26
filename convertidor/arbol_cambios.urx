@@ -1,0 +1,80 @@
+###
+  Recorre el árbol de un programa y cambia sus expresiones, de adentro hacia afuera.
+###
+
+usar "arbol"
+
+# Las mismas órdenes, con cada expresión pasada por 'hacer'. 'entra' dice si se mira adentro de una
+# función.
+accion cambiar_ordenes_de(varias: [Orden], hacer: accion(Ex) -> Ex, entra: accion(Funcion) -> bool = \_f => verdadero) -> [Orden] =>
+    map(varias, \o => Orden { clase: _en_orden(o.clase, hacer, entra), linea: o.linea, antes: o.antes, al_lado: o.al_lado })
+
+accion cambiar_en_funcion(f: Funcion, hacer: accion(Ex) -> Ex, entra: accion(Funcion) -> bool) -> Funcion => Funcion {
+    nombre: f.nombre, resultado: f.resultado, es_asincrona: f.es_asincrona, marcas: f.marcas,
+    parametros: map(f.parametros, \p => Parametro {
+        nombre: p.nombre, tipo: p.tipo, defecto: si p.defecto == nulo { nulo } sino { cambiar_en_expr(p.defecto, hacer, entra) }, clase: p.clase, solo_con_nombre: p.solo_con_nombre
+    }),
+    cuerpo: cambiar_ordenes_de(f.cuerpo, hacer, entra), valor: si f.valor == nulo { nulo } sino { cambiar_en_expr(f.valor, hacer, entra) },
+    decoradores: map(f.decoradores, \d => cambiar_en_expr(d, hacer, entra))
+}
+
+accion _en_orden(clase: Or, hacer: accion(Ex) -> Ex, entra: accion(Funcion) -> bool) -> Or {
+    fijo e = \x => cambiar_en_expr(x, hacer, entra)
+    fijo q = \x => si x == nulo { nulo } sino { cambiar_en_expr(x, hacer, entra) }
+    fijo b = \x => cambiar_ordenes_de(x, hacer, entra)
+    dar segun clase {
+        Or.Asigna(destinos, op, valor, tipo, cual) => Or.Asigna(map(destinos, e), op, q(valor), tipo, cual)
+        Or.Evalua(valor) => Or.Evalua(e(valor))
+        Or.Si(c, x, y) => Or.Si(e(c), b(x), b(y))
+        Or.Mientras(c, x, y) => Or.Mientras(e(c), b(x), b(y))
+        Or.HazMientras(x, c) => Or.HazMientras(b(x), e(c))
+        Or.Recorre(destino, origen, x, y, que) => Or.Recorre(e(destino), e(origen), b(x), b(y), que)
+        Or.Cuenta(inicio, c, avance, x) => Or.Cuenta(b(inicio), q(c), map(avance, e), b(x))
+        Or.Define(f) => si entra(f) { Or.Define(cambiar_en_funcion(f, hacer, entra)) } sino { clase }
+        Or.DefineClase(definida) => Or.DefineClase(Clase {
+            nombre: definida.nombre, padres: map(definida.padres, e), cuerpo: b(definida.cuerpo), decoradores: map(definida.decoradores, e)
+        })
+        Or.Devuelve(valor) => Or.Devuelve(q(valor))
+        Or.Lanza(valor) => Or.Lanza(q(valor))
+        Or.Intenta(x, atrapados, y, z) => Or.Intenta(b(x), map(atrapados, \a => Atrapa { clases: map(a.clases, e), nombre: a.nombre, cuerpo: b(a.cuerpo) }), b(y), b(z))
+        Or.Con(abiertos, x) => Or.Con(_pares(abiertos, hacer, entra), b(x))
+        Or.Elige(sujeto, casos) => Or.Elige(e(sujeto), map(casos, \k => Caso { patron: e(k.patron), condicion: q(k.condicion), cuerpo: b(k.cuerpo), linea: k.linea }))
+        Or.Afirma(c, mensaje) => Or.Afirma(e(c), q(mensaje))
+        Or.Borra(varios) => Or.Borra(map(varios, e))
+        Or.Bloque(x) => Or.Bloque(b(x))
+        _ => clase
+    }
+}
+
+accion _pares(varios: [Par], hacer: accion(Ex) -> Ex, entra: accion(Funcion) -> bool) -> [Par] =>
+    map(varios, \p => Par { clave: si p.clave == nulo { nulo } sino { cambiar_en_expr(p.clave, hacer, entra) }, valor: cambiar_en_expr(p.valor, hacer, entra) })
+
+accion cambiar_en_expr(expr: Ex, hacer: accion(Ex) -> Ex, entra: accion(Funcion) -> bool = \_f => verdadero) -> Ex {
+    fijo e = \x => cambiar_en_expr(x, hacer, entra)
+    fijo q = \x => si x == nulo { nulo } sino { cambiar_en_expr(x, hacer, entra) }
+    fijo partes = \varias => map(varias, \p => segun p { Parte.Valor(x, c, f) => Parte.Valor(e(x), c, f), _ => p })
+    dar hacer(segun expr {
+        Ex.Plantilla(p) => Ex.Plantilla(partes(p))
+        Ex.Lista(v) => Ex.Lista(map(v, e))
+        Ex.Tupla(v) => Ex.Tupla(map(v, e))
+        Ex.Conjunto(v) => Ex.Conjunto(map(v, e))
+        Ex.Mapa(v) => Ex.Mapa(_pares(v, hacer, entra))
+        Ex.Esparcido(v, m) => Ex.Esparcido(e(v), m)
+        Ex.Campo(o, n, s) => Ex.Campo(e(o), n, s)
+        Ex.Indice(o, i, s) => Ex.Indice(e(o), e(i), s)
+        Ex.Llamada(f, d, c, s) => Ex.Llamada(e(f), map(d, e), _pares(c, hacer, entra), s)
+        Ex.Nueva(c, d) => Ex.Nueva(e(c), map(d, e))
+        Ex.Unaria(op, v) => Ex.Unaria(op, e(v))
+        Ex.Binaria(a, op, b) => Ex.Binaria(e(a), op, e(b))
+        Ex.Logica(a, op, b) => Ex.Logica(e(a), op, e(b))
+        Ex.Compara(a, resto) => Ex.Compara(e(a), map(resto, \r => Comparado { op: r.op, valor: e(r.valor) }))
+        Ex.Eleccion(a, b, c) => Ex.Eleccion(e(a), e(b), e(c))
+        Ex.Anonima(f) => si entra(f) { Ex.Anonima(cambiar_en_funcion(f, hacer, entra)) } sino { expr }
+        Ex.AsignaValor(a, op, b) => Ex.AsignaValor(e(a), op, e(b))
+        Ex.Cambia(a, op, antes) => Ex.Cambia(e(a), op, antes)
+        Ex.Espera(v) => Ex.Espera(e(v))
+        Ex.Produce(v, de) => Ex.Produce(q(v), de)
+        Ex.ConDefecto(a, b) => Ex.ConDefecto(e(a), e(b))
+        _ => expr
+    })
+}

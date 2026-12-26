@@ -58,7 +58,8 @@ fn needs(name: &str) -> Option<&'static [Need]> {
         "math.pi" | "math.e" | "math.sqrt" | "math.pow" | "math.abs" | "math.floor"
         | "math.ceil" | "math.trunc" | "math.round" | "math.sin" | "math.cos" | "math.tan"
         | "math.log" | "math.log10" | "math.exp" | "math.min" | "math.max" | "math.random"
-        | "math.random_int" => NOTHING,
+        | "math.random_int" | "math.asin" | "math.acos" | "math.atan" | "math.atan2"
+        | "math.sinh" | "math.cosh" | "math.tanh" => NOTHING,
         // Only the text of the path.
         "path.join" | "path.name" | "path.ext" | "path.parent" => NOTHING,
         "json.stringify" | "json.parse" | "csv.parse" => NOTHING,
@@ -77,7 +78,7 @@ fn needs(name: &str) -> Option<&'static [Need]> {
             NOTHING
         }
         // The files inside Umbrix itself.
-        "umbrix.recurso" | "umbrix.recursos" | "umbrix.nativas" | "umbrix.firma" => NOTHING,
+        "umbrix.recurso" | "umbrix.recursos" | "umbrix.nativas" | "umbrix.firma" | "umbrix.llamar" | "umbrix.identidad" => NOTHING,
         "bits.y" | "bits.o" | "bits.xor" | "bits.no" | "bits.izquierda" | "bits.derecha" => {
             NOTHING
         }

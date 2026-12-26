@@ -1,0 +1,27 @@
+fin
+{'codigo': 404, 'mensaje': 'no está'}
+fin
+{'codigo': 404, 'mensaje': 'b', 'id': 3}
+fin
+valor: [422] mal
+fin
+fin
+fin
+KeyError: 'k' IndexError: list index out of range KeyError: 'z'
+fin
+fin
+otro ZeroDivisionError ('division by zero',) valor: invalid literal for int() with base 10: 'x'
+404 404 m 'm'
+422 422 [422] m 'm'
+b causa: a
+limpia
+a
+abre
+dentro
+cierra None None
+abre
+cierra ValueError tragado
+abre
+cierra KeyError 'sale'
+afuera 'sale'
+assert no son

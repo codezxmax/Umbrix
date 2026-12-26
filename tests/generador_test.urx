@@ -1,0 +1,26 @@
+# std/generador. Usa tareas y canales, que el navegador no tiene.
+usar "std/test"
+usar "std/generador"
+
+accion pares() => generador(\ceder {
+    dato n = 0
+    bucle mientras verdadero {
+        ceder(n)
+        n += 2
+    }
+})
+test_igual("los primeros de algo que no termina", pares().lista(4), [0, 2, 4, 6])
+fijo juntos: [any] = []
+bucle x en pares() {
+    si x > 4 { parar }
+    push(juntos, x)
+}
+test_igual("en un bucle", juntos, [0, 2, 4])
+fijo eco = generador(\ceder {
+    fijo dicho = ceder("listo")
+    dar "adiós {dicho}"
+})
+test_igual("recibe lo que le mandan", [eco.proximo(), eco.proximo("Ana"), eco.final], [["listo"], [], "adiós Ana"])
+test_igual("un error adentro sale afuera", intentar(\=> generador(\_ceder { fallar("ay") }).lista()).error, "ay")
+
+test_resumen()
