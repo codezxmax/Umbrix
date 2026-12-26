@@ -330,6 +330,20 @@ decir est.media([1, 2, 3, 4])            # => 2.5
 
 `math`, `fs`, `path`, `json`, `time`, `crypto`, `regex`, `http`, `web`, `os`, `sqlite`, `canal` y `bits` están siempre, sin `usar`.
 
+Las bibliotecas de otros lenguajes también se usan como módulos, si están instalados:
+
+```umbrix revisar
+usar python "statistics" como est
+usar node "path" como ruta
+externo "libm" { accion raiz(x: float) -> float = "sqrt" }
+
+decir est.mean([1, 2, 3, 6])
+decir ruta.basename("/a/b.txt")
+decir raiz(2.0)
+```
+
+`umbrix add python:numpy` agrega una al proyecto. `umbrix convertir programa.py` pasa a Umbrix un programa de Python, JavaScript o TypeScript; lo que no sabe convertir queda con `# REVISAR`.
+
 ## Archivos, datos y fechas
 
 ```umbrix
@@ -407,6 +421,20 @@ si r.ok { decir json.parse(r.body) } sino { decir "Respondió {r.status}" }
 ```
 
 `http.get(url)` y `http.post(url, datos)` dan solo el texto. Fallan si no hay conexión, pero no por un 404.
+
+Para una API que habla JSON es mejor `std/api`: arma y lee los datos, insiste si está ocupada y no muestra la clave.
+
+```umbrix revisar
+usar "std/api"
+
+fijo notas = api("https://api.ejemplo.com/v1", { clave_de: "NOTAS_CLAVE" })    # nombre de la variable de entorno
+decir notas.get("/notas", { pagina: 1 })
+notas.post("/notas", { titulo: "Hola" })
+decir notas.get(api_ruta("/personas/\{id\}", { id: "a/b" }))                   # el valor va escapado
+bucle nota en notas.todas("/notas", maximo: 200) { decir nota.titulo }          # junta las páginas
+```
+
+`umbrix api openapi.json -o cliente.urx` escribe el cliente completo de una API. También hay `std/github` y `std/mensajes` (Telegram, Discord, Slack).
 
 ## Base de datos
 

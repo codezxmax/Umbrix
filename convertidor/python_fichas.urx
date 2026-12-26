@@ -191,7 +191,9 @@ estructura _Lector {
             }
         }
         si contains(["j", "J"], self.letra()) { self.pos += 1 }
-        self.agregar("numero", replace(self.trozo(desde, self.pos), "_", ""), desde)
+        fijo escrito = replace(self.trozo(desde, self.pos), "_", "")
+        si regex.is_match("^0[xXoObB]$", escrito) { error_de_origen("falta el número después de '{escrito}'", self.linea) }
+        self.agregar("numero", escrito, desde)
     }
 
     # Un texto queda como se escribió, con sus escapes: los de una plantilla se leen después.

@@ -191,6 +191,7 @@ estructura _LectorJs {
         fijo escrito = replace(self.trozo(desde, self.pos), "_", "")
         # Un entero grande, '10n', es un entero.
         si self.letra() == "n" { self.pos += 1 }
+        si regex.is_match("^0[xXoObB]$", escrito) { error_de_origen("falta el número después de '{escrito}'", self.linea) }
         self.agregar("numero", escrito)
     }
 

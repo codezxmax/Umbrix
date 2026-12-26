@@ -79,6 +79,22 @@ pub fn look_into(target: &Path) -> Result<(String, String), String> {
     Ok((report.show(), report.to_json()))
 }
 
+/// The code and the reason of the comment that accepts something in a line, or above it.
+fn accepted_at(at: &Place) -> Option<(String, String)> {
+    let text = fs::read_to_string(&at.file).unwrap_or_default();
+    let line = |n: usize| n.checked_sub(1).and_then(|i| text.lines().nth(i)).unwrap_or("");
+    let above = line(at.line.saturating_sub(1)).trim();
+    let (_, note) = [line(at.line), if above.starts_with('#') { above } else { "" }]
+        .into_iter()
+        .find_map(|l| l.split_once(ACCEPT))?;
+    let (code, reason) = note.trim().split_once(' ').unwrap_or((note.trim(), ""));
+    Some((code.to_string(), reason.to_string()))
+}
+
+fn is_reason(reason: &str) -> bool {
+    reason.trim_start_matches("porque").trim().len() >= 8
+}
+
 #[derive(Default)]
 struct Report {
     findings: Vec<Finding>,
@@ -124,15 +140,14 @@ impl Report {
             self.files.insert(shown);
         }
         let mut raw = BTreeMap::new();
-        for (path, project) in &projects {
-            // The program that uses a module already tells everything about it, and more.
-            if !imported.contains(path) {
-                look_at(project, &wanted, &mut raw);
-            }
-        }
-        // Two modules that import each other, and nobody else.
-        for (path, project) in &projects {
-            if imported.contains(path) && !raw.keys().any(|(p, _): &(Place, &str)| p.file == shown_path(&path.to_string_lossy())) {
+        // What was looked at with a program that uses it.
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        // The program that uses a module already tells everything about it, and more. At the
+        // end, two modules that import each other, and nobody else.
+        let (alone, used): (Vec<_>, Vec<_>) = projects.iter().partition(|(path, _)| !imported.contains(path));
+        for (path, project) in alone.into_iter().chain(used) {
+            if seen.insert(path.clone()) {
+                seen.extend(project.modules.iter().filter_map(|m| m.path.canonicalize().ok()));
                 look_at(project, &wanted, &mut raw);
             }
         }
@@ -146,26 +161,18 @@ impl Report {
 
     /// Unless the person accepted it, with a reason.
     fn keep(&mut self, mut finding: Finding) {
-        let lines: Vec<String> = fs::read_to_string(&finding.at.file)
-            .unwrap_or_default()
-            .lines()
-            .map(String::from)
-            .collect();
-        let line = |n: usize| n.checked_sub(1).and_then(|i| lines.get(i)).map_or("", String::as_str);
-        let here = line(finding.at.line);
-        let above = line(finding.at.line.saturating_sub(1)).trim();
-        let note = [here, if above.starts_with('#') { above } else { "" }]
-            .into_iter()
-            .find_map(|l| l.split_once(ACCEPT))
-            .map(|(_, rest)| rest.trim());
-        if let Some((code, reason)) = note.map(|n| n.split_once(' ').unwrap_or((n, ""))) {
+        // Also where the data passes through: it can end inside of a library.
+        let is_accepted = |at: &Place| {
+            accepted_at(at).is_some_and(|(code, reason)| code == finding.rule.code && is_reason(&reason))
+        };
+        if is_accepted(&finding.at) || finding.way.iter().any(|(at, _)| is_accepted(at)) {
+            self.accepted += 1;
+            return;
+        }
+        if let Some((code, _)) = accepted_at(&finding.at) {
             if code == finding.rule.code {
-                if reason.trim_start_matches("porque").trim().len() >= 8 {
-                    self.accepted += 1;
-                    return;
-                }
                 finding.detail = format!("{} Se quiso aceptar, pero falta decir por qué.", finding.detail).trim().into();
-            } else if !rules::codes().contains(&code) {
+            } else if !rules::codes().contains(&code.as_str()) {
                 finding.detail = format!("{} El comentario acepta '{}', que no es un código.", finding.detail, code).trim().into();
             }
         }

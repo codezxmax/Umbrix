@@ -88,3 +88,12 @@ def en_todos(crear, valores):
 n = Nodo(1, Nodo(2))
 n.marca = "nueva"
 print(datos.loads("[1, 2]"), n.cuantos(), n.marca, en_todos(Nodo, [3, 4]), type(n) == Nodo)
+xs = [1, 2]
+[print(x) for x in xs]
+r = print("a") or 5
+f = lambda x: print("l", x)
+f(3)
+print(r, [print("dentro")], print("b"))
+xs and print("sí")
+not xs or print("también")
+print("no") if not xs else print("otro")

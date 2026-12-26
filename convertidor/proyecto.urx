@@ -104,7 +104,11 @@ estructura _Proyecto {
     orden: [text] = []
 
     accion abrir(self, ruta: text, pedido: bool) {
-        si !contains(self.archivos, ruta) { self.archivos[ruta] = _Archivo { ruta: ruta, codigo: fs.read(ruta), pedido: pedido } }
+        si contains(self.archivos, ruta) { dar }
+        fijo leido = intentar(\() => fs.read(ruta))
+        # Algunos editores de Windows ponen esta letra invisible al empezar.
+        fijo codigo = si leido.ok { regex.replace("^{caracter(0xfeff)}", "", leido.valor) } sino { "" }
+        self.archivos[ruta] = _Archivo { ruta: ruta, codigo: codigo, pedido: pedido, error: si leido.ok { "" } sino { "No se pudo leer: ¿es un texto en UTF-8?" } }
     }
 
     # ---------- Dónde está cada cosa ----------
@@ -201,6 +205,10 @@ estructura _Proyecto {
     accion leer(self, archivo: _Archivo) {
         si contains(self.abiertos, archivo.ruta) { dar }
         push(self.abiertos, archivo.ruta)
+        si archivo.error != "" {
+            push(self.orden, archivo.ruta)
+            dar
+        }
         intentar {
             si self.es_python {
                 archivo.ordenes = con_importas_directas(analizar_python(archivo.codigo))

@@ -48,6 +48,8 @@ Un programa es texto UTF-8, normalmente en un archivo `.urx`. Los saltos de lín
 | `map` | Pares de clave (texto) y valor, en el orden en que se agregaron. `map<text, int>` dice además de qué tipo son los valores. |
 | `accion(A, B) -> R` | Acción que recibe `A` y `B`, y da `R`. `accion` a secas admite cualquiera. |
 | `T?` | Un `T` o `nulo`. |
+| `bytes` | Datos binarios: una lista de números de 0 a 255 que ocupa un byte por cada uno. |
+| `tensor` | Muchos números en una o más dimensiones. No cambia: cada operación crea otro. |
 | `void` | Ningún valor: `nulo`. |
 | `any` | Cualquier valor, sin revisión. |
 | `Nombre` | Una estructura, unas opciones o un contrato declarados. |
@@ -243,6 +245,19 @@ decir [r.ok, r.error]
 - Las variables de un módulo se pueden leer desde otro archivo, pero solo el módulo puede cambiarlas.
 - Los nombres que empiezan con `_` son privados de su archivo.
 - Usar un nombre que está en dos módulos importados es un error. Se resuelve con `como`.
+
+### Bibliotecas de otros lenguajes
+
+`usar python "modulo"` y `usar node "modulo"` importan una biblioteca, o un archivo con `"./ruta"`. Siempre quedan detrás de un nombre: el que diga `como`, o el del módulo. Lo que dan es `any`. Los números, textos, listas y mapas cruzan como copias; cualquier otro valor sigue en su lenguaje, y sus campos, llamadas, índices y operadores se piden allá.
+
+`externo "biblioteca" { ... }` declara funciones de C. Cada una es una `accion` con el tipo de todos sus parámetros y sin cuerpo; `= "nombre"` dice cómo se llama en la biblioteca, si es distinto. Los tipos son `int`, `float`, `bool`, `text`, `puntero`, los enteros de tamaño fijo (`int8` a `uint64`), `float32`, y listas de números. `T?` admite un puntero nulo.
+
+```umbrix
+externo "libm" {
+    accion raiz(x: float) -> float = "sqrt"
+}
+decir raiz(9.0)
+```
 
 ## 9. Tareas y canales
 

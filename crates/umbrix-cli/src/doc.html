@@ -23,10 +23,12 @@ main { padding: 2rem clamp(1.2rem, 4vw, 4rem) 6rem; max-width: 62rem; }
 section { padding: 1.6rem 0 2rem; border-bottom: 1px solid var(--linea); }
 h2 { font-size: 1.7rem; font-weight: 750; letter-spacing: -.015em; margin: 0 0 .6rem; }
 p { max-width: 70ch; margin: 0 0 .8rem; }
+p, dd, li, dt code { overflow-wrap: anywhere; }
 code, pre { font-family: "Chivo Mono", ui-monospace, monospace; font-size: .93rem; font-variant-ligatures: none; }
 .usar { color: var(--gris); margin: 0 0 1rem; }
 dl { margin: 0; }
 dt { margin-top: .8rem; }
+pre.ejemplo { background: var(--cielo); border-radius: 6px; padding: .8rem 1rem; overflow-x: auto; line-height: 1.5; }
 dt code { white-space: pre-wrap; display: block; background: var(--cielo); border-radius: 6px; padding: .5rem .8rem; }
 dd { margin: .3rem 0 0 .8rem; color: var(--gris); max-width: 70ch; }
 [hidden] { display: none; }

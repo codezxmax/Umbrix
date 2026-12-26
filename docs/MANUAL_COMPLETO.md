@@ -15,7 +15,7 @@ Guía oficial y definitiva para aprender, dominar y construir aplicaciones reale
 7. [Control de Flujo y Bucles](#7-control-de-flujo-y-bucles)
 8. [Estructuras (`estructura`), Métodos con `self` y Desestructuración](#8-estructuras-estructura-métodos-con-self-y-desestructuración)
 9. [Manejo Seguro de Errores y Rigor Estilo Rust](#9-manejo-seguro-de-errores-y-rigor-estilo-rust)
-10. [Concurrencia, Módulos y Librería Estándar (60 módulos)](#10-concurrencia-módulos-y-librería-estándar-60-módulos)
+10. [Concurrencia, Módulos y Librería Estándar (89 módulos)](#10-concurrencia-módulos-y-librería-estándar-89-módulos)
     - [10.1 Web y APIs](#101-web-y-apis)
     - [10.2 Aplicaciones de Escritorio](#102-aplicaciones-de-escritorio)
     - [10.3 Bases de Datos y Documentos](#103-bases-de-datos-y-documentos)
@@ -57,7 +57,7 @@ Guía oficial y definitiva para aprender, dominar y construir aplicaciones reale
 1. Descarga **`Umbrix-Setup-v1.5.0.exe`** desde [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.5.0).
 2. Ejecútalo. El instalador copia automáticamente:
    - El binario `umbrix.exe` (con icono oficial azul moderno).
-   - Los 60 módulos de la librería estándar en `%USERPROFILE%\.umbrix\std\`.
+   - Los 89 módulos de la librería estándar en `%USERPROFILE%\.umbrix\std\`.
    - Añade Umbrix al `PATH` del usuario.
    - Instala la extensión oficial de VS Code si detecta `code`.
 3. Abre una nueva terminal y verifica:
@@ -757,7 +757,7 @@ test_resumen()
 
 ---
 
-## 10. Concurrencia, Módulos y Librería Estándar (60 módulos)
+## 10. Concurrencia, Módulos y Librería Estándar (89 módulos)
 
 ### Concurrencia con `paralelo` / `spawn`
 
@@ -958,6 +958,41 @@ fijo r = http.request("PUT", "https://api.ejemplo.com/notas/1", {
 si r.ok { decir json.parse(r.body) } sino { decir "Respondió {r.status}" }
 ```
 
+**Usar una API** es más cómodo con `std/api`, que arma y lee el JSON, junta las páginas de una lista e insiste cuando el servicio está ocupado:
+
+```umbrix
+usar "std/api"
+
+fijo notas = api("https://api.ejemplo.com/v1", { clave_de: "NOTAS_CLAVE" })
+decir notas.get("/notas", { pagina: 1 })
+notas.post("/notas", { titulo: "Hola" })
+bucle nota en notas.todas("/notas", maximo: 200) { decir nota.titulo }
+
+fijo quien = "Ana/../otra"
+decir notas.get(api_ruta("/personas/\{nombre\}", { nombre: quien }))
+```
+
+La clave se lee de la variable de entorno `NOTAS_CLAVE`: no está en el programa, solo viaja por HTTPS y a esa dirección, y no aparece en los errores. `api_ruta` pone los valores de forma que `../` no cambie de lugar.
+
+Si el servicio publica un documento OpenAPI o Swagger, Umbrix escribe el cliente completo, con una acción para cada operación:
+
+```bash
+umbrix api https://petstore3.swagger.io/api/v3/openapi.json -o tienda.urx
+```
+
+`std/github` trae lo más usado de GitHub, y `std/mensajes` escribe en Telegram, Discord y Slack:
+
+```umbrix
+usar "std/github"
+usar "std/mensajes"
+
+fijo gh = github()                                 # usa GITHUB_TOKEN, si existe
+fijo abiertos = gh.issues("mi/proyecto")
+telegram_enviar("123456", "Hay {len(abiertos)} issues abiertos")
+```
+
+**Recibir avisos** de otro servicio (webhooks): compruébalos con `firma_valida(secreto, req.body, firma)` de `std/crypto` antes de hacerles caso.
+
 Hay una aplicación completa, con cuentas, base de datos y exportación, en [`examples/inventario`](../examples/inventario).
 
 **Formularios:** `std/formulario` revisa lo que envió la persona y entrega los datos ya convertidos. Los campos que nadie pidió se descartan.
@@ -1130,11 +1165,81 @@ decir fecha_diferencia("2026-01-01", "2026-12-25")
 decir fecha_normal("25/12/2026")
 ```
 
-Indexado documental con `std/docs`, y ofimática completa:
-- `std/csv`: `csv_parse(texto, separador)`, `csv_stringify`, `csv_tabla_html`. Entiende las celdas entre comillas; Excel en español suele separar con `";"`.
-- `std/office`: `doc_crear`, `doc_agregar_seccion`, `doc_a_markdown`, `doc_a_html`, `hoja_crear`, `hoja_exportar_csv` (con `proteger: verdadero` si otras personas escribieron los datos).
-- `std/excel`: `excel_exportar` (usa `openpyxl` si está instalado, con fallback automático a CSV). Un texto que empieza con `=` queda como texto; para escribir fórmulas pasa `formulas: verdadero`.
-- `std/pdf`: `pdf_info`, `pdf_extraer_texto`, `pdf_unir` (vía `pypdf`).
+**Excel** con `std/excel`, sin tener Excel ni instalar nada. Lo más corto es una hoja con los datos de una lista:
+
+```umbrix
+usar "std/excel"
+
+fijo ventas = [{ producto: "Pan", precio: 1990 }, { producto: "Leche", precio: 1290 }]
+excel_exportar(["producto", "precio"], ventas, "precios.xlsx")
+bucle f en excel_leer("precios.xlsx") { decir "{f.producto}: {f.precio}" }
+
+fijo libro = excel_libro()
+fijo h = libro.hoja("Ventas")
+h.cabeceras(["Producto", "Precio", "Fecha"])       # en negrita y siempre a la vista
+h.formato("B", "dinero")
+h.fila(["Pan", 1990, excel_fecha("2026-03-01")])
+h.fila(["Total", excel_formula("SUM(B2:B2)")])
+libro.guardar("ventas.xlsx")
+```
+
+Un texto que empieza con `=` queda como texto: así nadie mete una fórmula en tu planilla.
+
+**PDF** con `std/pdf`. Todo se acomoda de arriba hacia abajo y sigue en la página siguiente cuando no cabe:
+
+```umbrix
+usar "std/pdf"
+
+fijo p = pdf_nuevo("Informe de marzo")
+p.titulo("Informe de marzo")
+p.parrafo("Las ventas subieron un 12 % con respecto a febrero.")
+p.tabla(["Producto", "Cantidad"], [["Pan", 120], ["Leche", 80]])
+p.pie(\n, total => "Página {n} de {total}")
+p.guardar("informe.pdf")
+decir pdf_extraer_texto("informe.pdf")
+```
+
+También une y separa los que ya existen. El ejemplo [`factura.urx`](../examples/factura.urx) hace una factura completa.
+
+**Imágenes, códigos QR y sonido:**
+
+```umbrix
+usar "std/imagen"
+usar "std/qr"
+
+fijo i = imagen_nueva(400, 200, "#FFFFFF")
+i.circulo(100, 100, 40, relleno: "rojo")
+i.texto(160, 70, "¡Hola!", tamano: 32, negrita: verdadero)
+i.guardar("tarjeta.png")
+qr_crear("https://ejemplo.com").guardar("web.png")
+```
+
+`imagen_abrir` lee PNG, JPEG y BMP; `redimensionar`, `recortar` y `gris` los cambian. `std/audio` crea y edita archivos WAV.
+
+**Pasar datos de un formato a otro** con `std/datos`, o desde la terminal con `umbrix convertir-datos ventas.csv ventas.xlsx`:
+
+```umbrix
+usar "std/datos"
+
+datos_convertir("ventas.csv", "ventas.xlsx")
+bucle fila en datos_leer("ventas.csv") { decir fila }
+```
+
+**Otros formatos.** Cada módulo empieza con ejemplos, que también se ven con `umbrix explicar std/yaml`:
+
+| Para | Módulo |
+|---|---|
+| Archivos `.zip` y `.gz` | `std/zip`, `std/bytes` |
+| Tablas separadas por comas. Excel en español suele separar con `";"` | `std/csv` |
+| YAML, XML y Markdown | `std/yaml`, `std/xml`, `std/markdown` |
+| Buscar en una página web como en CSS | `std/html_lectura` |
+| Calendarios y contactos | `std/ics`, `std/vcard` |
+| Documentos e informes, e índice de una carpeta | `std/office`, `std/docs` |
+| Préstamos, intereses e impuestos | `std/finanzas` |
+| RUT, CUIT, DNI, CURP, NIT, tarjetas, IBAN... | `std/validar` |
+| Matrices, figuras, rutas más cortas y medidas | `std/matrices`, `std/geometria`, `std/grafos`, `std/unidades` |
+
+Todos leen con cuidado lo que mandó otra persona: tienen límites de tamaño y un archivo dañado es un error, no un cuelgue.
 
 #### 10.4 IA y Machine Learning
 
@@ -1299,6 +1404,62 @@ Encuentra los errores más comunes, no todos: que no diga nada no garantiza que 
 
 ## 11. Interoperabilidad Multi-Lenguaje
 
+### Bibliotecas de Python y de Node
+
+Se usan como un módulo más. Python o Node tienen que estar instalados:
+
+```umbrix
+usar python "statistics" como est
+usar python "datetime" como fechas
+
+decir est.mean([1, 2, 3, 6])
+fijo dia = fechas.date(2026, 12, 25)
+decir dia.isoformat()
+```
+
+Los números, textos, listas y mapas pasan de un lado a otro como datos de Umbrix. Lo demás, como una tabla de pandas, sigue allá y lo manejas desde aquí: sus campos, sus métodos, `[ ]` y los operadores funcionan. `externo.valor(x)` lo trae a Umbrix.
+
+Las que no vienen con el lenguaje se agregan al proyecto, sin tocar las del equipo:
+
+```bash
+umbrix add python:numpy
+umbrix add node:lodash@4.17.21
+```
+
+Quedan en `umbrix.toml`, y `umbrix install` las instala en otro equipo. Un archivo tuyo se usa con su ruta: `usar python "./calculos.py" como calculos`. Con `--aislado` no funcionan, porque otro lenguaje podría hacer cualquier cosa.
+
+### Bibliotecas de C
+
+`externo` declara las funciones que necesitas de una biblioteca del sistema o tuya (`.so`, `.dll`, `.dylib`):
+
+```umbrix
+externo "libm" {
+    accion raiz(x: float) -> float = "sqrt"
+    accion cos(x: float) -> float
+}
+decir raiz(2.0)
+```
+
+Los tipos son `int`, `float`, `bool`, `text`, `puntero`, los de tamaño fijo (`int32`, `uint8`...) y listas de números. Umbrix no puede comprobar que la declaración sea la verdadera: si no lo es, el programa puede terminar de golpe.
+
+### Convertir programas de Python, JavaScript y TypeScript
+
+```bash
+umbrix convertir reporte.py
+umbrix convertir mi_proyecto -o nuevo
+```
+
+El primero crea `reporte.urx` al lado. El segundo convierte la carpeta entera y conecta sus archivos entre sí con `usar`. `--mostrar` solo lo escribe en la pantalla, y `--reemplazar` permite escribir encima.
+
+El resultado es Umbrix normal, con tus nombres y tus comentarios. Lo que no tiene equivalente queda con una nota `# REVISAR` y un `fallar` en ese lugar: el programa se detiene ahí en vez de hacer algo distinto. Las bibliotecas que Umbrix no tiene se siguen usando desde Python o Node.
+
+Revisa el resultado con tus pruebas. Estas cosas cambian:
+
+- Un entero de más de 64 bits es un error, y en JavaScript los números muy grandes se redondean.
+- `null` y `undefined` son los dos `nulo`.
+- Los generadores (`yield`) juntan todo en una lista, y `async` se ejecuta de inmediato.
+- No se convierten metaclases, `eval`, expresiones regulares que miran alrededor (`(?=...)`) ni funciones con campos propios.
+
 ### Ejecución desde Umbrix (`puente` / `bridge` y `std/interop`)
 
 ```umbrix
@@ -1320,8 +1481,9 @@ Para pasar datos a un script de Python usa `py_valor`, nunca los pegues entre co
 
 | Categoría | Módulos |
 |---|---|
-| **100% Nativos (0 deps externas)** | `sql`, `notify`, `web.serve`, `desktop`, `ui`, `forms`, `charts`, `ssr`, `session`, `cache`, `upload`, `db`, `docs`, `office`, `csv`, `crypto` (SHA-256, Base64, UUID v4), `datetime`, `regex`, `tensor`, `embeddings`, `installer`, `math`, `collections`, `text`, `result`, `test`, `validate`, `log` |
-| **Con puente externo opcional** | `pdf` (`pypdf`), `ocr` (`rapidocr_onnxruntime`), `pytorch` (`torch`), `image` (`PIL`), `excel` (`openpyxl`, fallback CSV), `email` (`smtplib`), `zip`, `interop` (`py_run`, `js_run`, `ts_run`, `php_run`) |
+| **Todo en Umbrix, sin instalar nada** | Todos los demás: web, bases de datos, Excel, PDF, ZIP, imágenes, QR, APIs, IA, entrenamiento de modelos, escritorio... |
+| **Necesitan Python** | `ocr` (`rapidocr_onnxruntime`), `pytorch` (`torch`), `image` (`PIL`; para lo común usa `imagen`), `email` (`smtplib`) |
+| **El lenguaje que pidas** | `interop` (`py_run`, `js_run`, `ts_run`, `php_run`), `usar python` y `usar node` |
 
 ### Llamar a Umbrix desde C, Python, C#, Go y Node.js (`umbrix_ffi.dll`)
 
@@ -1359,6 +1521,10 @@ Umbrix exporta una librería C-ABI (`umbrix_ffi.dll` + `crates/umbrix-ffi/includ
 | `umbrix bundle <app.urx> [-o out.exe]` | Empaqueta app o setup en un `.exe` único independiente |
 | `umbrix update [--check]` | Comprueba o instala la última versión desde GitHub Releases |
 | `umbrix add github:usuario/repo[@v1.0]` | Descarga un paquete en `.umbrix_modules/` y lo agrega a `umbrix.toml` |
+| `umbrix add python:numpy` / `node:lodash` | Agrega al proyecto una biblioteca de Python o de Node |
+| `umbrix convertir <archivo o carpeta> [-o salida]` | Pasa a Umbrix programas de Python, JavaScript o TypeScript |
+| `umbrix api <openapi.json> [-o cliente.urx]` | Escribe el cliente de una API desde su documento OpenAPI |
+| `umbrix convertir-datos <de> <a>` | Pasa datos entre CSV, Excel, JSON, YAML, XML, SQLite y otros |
 | `umbrix install` | Descarga los paquetes del proyecto, en la versión exacta de `umbrix.lock` |
 | `umbrix actualizar [paquete]` | Trae la última versión de los paquetes |
 | `umbrix new <proyecto> [--plantilla p]` | Crea un proyecto con sus pruebas: `consola`, `web`, `api` o `juego` |
@@ -1377,7 +1543,7 @@ Umbrix exporta una librería C-ABI (`umbrix_ffi.dll` + `crates/umbrix-ffi/includ
 ### ¿Cuándo usar `run`, `build` o `bundle`?
 
 - **`run`**: Mientras desarrollas, pruebas APIs, apps de escritorio o scripts que usan FFI/HTTP/puentes.
-- **`build`**: Para programas de cálculo. Con los tipos anotados (`fib_nativo.urx`) se traduce a código nativo mediante `rustc`; si usa algo que no se puede traducir, crea un paquete igual que `bundle`.
+- **`build`**: Para que un programa vaya más rápido. Lo traduce entero a código nativo, con los módulos que usa, y crea un ejecutable. Necesita [Rust](https://rustup.rs): la primera vez tarda uno o dos minutos, porque prepara el motor, y después unos segundos. Si algo no se puede traducir, como una biblioteca de Python, crea un paquete igual que `bundle`.
 - **`build --web`**: Para una página HTML+JS que cualquiera abre en un navegador sin instalar Umbrix.
 - **`bundle`**: Para distribuir tu app de escritorio o tu instalador Setup como un **único archivo `.exe`** con todos tus módulos `.urx`, `std/*.urx` y assets empaquetados dentro.
 
@@ -1445,12 +1611,12 @@ decir fs.read(path.join(carpeta, "datos.json")) ?? "sin datos"
 
 ## 13. Uso en VS Code
 
-La extensión oficial **`umbrix-lang-1.2.0.vsix`** está incluida en `editors/` y en [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.5.0).
+La extensión oficial **`umbrix-lang-1.5.0.vsix`** está incluida en `editors/` y en [GitHub Releases](https://github.com/codezxmax/Umbrix/releases/tag/v1.5.0).
 
 Para instalarla manualmente:
 
 ```powershell
-code --install-extension editors/umbrix-lang-1.2.0.vsix
+code --install-extension editors/umbrix-lang-1.5.0.vsix
 ```
 
 Qué incluye:
@@ -1503,7 +1669,7 @@ Cada error termina con un código, como `[U0301]`. `umbrix explicar U0301` cuent
 | `'x' está en "a" y también en "b"` | Dos módulos importados comparten ese nombre | Importa uno con alias: `usar "b" como b` |
 | `No se puede modificar 'x' porque fue definida con 'fijo'` | Intentaste modificar un `fijo`/`def` | Declárala con `dato`/`var` si necesita mutar |
 | No encuentra `std/...` al ejecutar desde otra carpeta | Versión antigua sin stdlib global | Ejecuta `umbrix update` o instala con `Umbrix-Setup-v1.5.0.exe` |
-| Un módulo puente (`pdf`, `ocr`, `pytorch`) devuelve error | Falta el runtime/paquete externo opcional | Instala Python y el paquete correspondiente (`pypdf`, `rapidocr_onnxruntime`, `torch`) |
+| `ocr`, `pytorch`, `image` o `email` devuelven error | Falta Python o su biblioteca | Instala Python y la biblioteca que dice el error (`rapidocr_onnxruntime`, `torch`, `pillow`) |
 
 ---
 
@@ -1511,7 +1677,7 @@ Cada error termina con un código, como `[U0301]`. `umbrix explicar U0301` cuent
 
 - [Guía rápida de aprendizaje](APRENDER_UMBRIX.md)
 - [Especificación formal del lenguaje](UMBRIX_SPEC.md)
-- [Referencia HTML generada de los 60 módulos](api.html)
+- [Referencia HTML generada de los 89 módulos](api.html)
 - [Ejemplos ejecutables (`examples/`)](../examples)
 - [Licencia MIT](../LICENSE)
 

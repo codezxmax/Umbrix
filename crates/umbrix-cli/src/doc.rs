@@ -54,11 +54,66 @@ pub fn generate(dir: &Path, output: &Path) -> Result<usize, String> {
     Ok(files.len())
 }
 
+/// What each part of an explanation is: a paragraph, a list, or an example, which has more
+/// margin than the rest.
+#[derive(PartialEq, Clone, Copy)]
+enum Part {
+    Text,
+    List,
+    Example,
+}
+
 fn paragraphs(text: &str) -> String {
-    text.split("\n\n")
-        .filter(|p| !p.trim().is_empty())
-        .map(|p| format!("<p>{}</p>\n", inline_code(p.trim())))
-        .collect()
+    let mut parts: Vec<(Part, Vec<&str>)> = Vec::new();
+    // Whether the last line was empty, and the kind of the part that is open.
+    let (mut apart, mut open) = (true, None);
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            apart = true;
+            continue;
+        }
+        let kind = match open {
+            // The second line of an item has margin too.
+            Some(Part::List) if !apart && line.starts_with("  ") => Part::List,
+            _ if line.starts_with("- ") => Part::List,
+            _ if line.starts_with("  ") => Part::Example,
+            _ => Part::Text,
+        };
+        match parts.last_mut() {
+            Some((last, lines)) if *last == kind && (!apart || kind == Part::Example) => {
+                if apart {
+                    lines.push("");
+                }
+                lines.push(line);
+            }
+            _ => parts.push((kind, vec![line])),
+        }
+        (apart, open) = (false, Some(kind));
+    }
+    parts.iter().map(|(kind, lines)| part(*kind, lines)).collect()
+}
+
+fn part(kind: Part, lines: &[&str]) -> String {
+    match kind {
+        Part::Text => format!("<p>{}</p>\n", inline_code(&lines.join("\n"))),
+        Part::List => {
+            let text = lines.join("\n");
+            let items = text.strip_prefix("- ").unwrap_or(&text).split("\n- ");
+            let items: String = items.map(|i| format!("<li>{}</li>\n", inline_code(i))).collect();
+            format!("<ul>\n{}</ul>\n", items)
+        }
+        Part::Example => {
+            format!("<pre class=\"ejemplo\"><code>{}</code></pre>\n", escape_html(&without_margin(lines)))
+        }
+    }
+}
+
+/// The lines without the margin that all of them have.
+fn without_margin(lines: &[&str]) -> String {
+    let margin = |l: &&str| l.len() - l.trim_start_matches(' ').len();
+    let common = lines.iter().filter(|l| !l.trim().is_empty()).map(margin).min().unwrap_or(0);
+    let shown: Vec<&str> = lines.iter().map(|l| l.get(common..).unwrap_or("").trim_end()).collect();
+    shown.join("\n")
 }
 
 /// `nombre` between backquotes is shown as code.
@@ -75,14 +130,14 @@ fn inline_code(text: &str) -> String {
         .collect()
 }
 
-/// The `###` comment at the top of the file, without the line that repeats its name.
+/// The `###` comment at the top of the file, without the line that repeats its name. The
+/// examples keep their margin.
 pub fn header(source: &str) -> String {
     let Some(rest) = source.trim_start().strip_prefix("###") else {
         return String::new();
     };
     let text = rest.split("###").next().unwrap_or_default();
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let joined = lines.join("\n");
+    let joined = without_margin(&text.lines().skip_while(|l| l.trim().is_empty()).collect::<Vec<_>>());
     let joined = joined.trim();
     match joined.split_once('—') {
         Some((name, about)) if name.contains(".urx") && !name.contains('\n') => {
@@ -240,6 +295,14 @@ pub fn signature(stmt: &Stmt) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_explanation_has_paragraphs_lists_and_examples() {
+        let text = "Uno\ndos.\n\n  fijo a = \"<b>\"\n\n    decir a\n\nTres:\n- `x`\n  sigue\n- y";
+        let html = "<p>Uno\ndos.</p>\n<pre class=\"ejemplo\"><code>fijo a = &quot;&lt;b&gt;&quot;\n\n  decir a</code></pre>\n\
+                    <p>Tres:</p>\n<ul>\n<li><code>x</code>\n  sigue</li>\n<li>y</li>\n</ul>\n";
+        assert_eq!(paragraphs(text), html);
+    }
 
     #[test]
     fn describes_what_a_module_offers() {

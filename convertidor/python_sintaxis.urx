@@ -35,7 +35,8 @@ estructura _Analizador {
     # Hasta qué línea se repartieron los comentarios.
     comentada: int = 0,
     # Dentro de 'for x in', donde 'in' no es una comparación.
-    sin_en: bool = falso
+    sin_en: bool = falso,
+    hondo: int = 0
 
     accion actual(self) -> Ficha => self.fichas[self.pos]
 
@@ -491,6 +492,14 @@ estructura _Analizador {
     }
 
     accion expresion(self) -> Ex {
+        self.hondo += 1
+        si self.hondo > 200 { error_de_origen("hay demasiadas expresiones una dentro de otra", self.linea()) }
+        fijo expr = self.una_expresion()
+        self.hondo -= 1
+        dar expr
+    }
+
+    accion una_expresion(self) -> Ex {
         si self.es("lambda") { dar self.anonima() }
         si self.toma("yield") {
             fijo de_otro = self.toma("from")

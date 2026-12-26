@@ -2,7 +2,7 @@
   "name": "umbrix-lang",
   "displayName": "Umbrix (.urx)",
   "description": "Soporte oficial para Umbrix (.urx): errores mientras escribes, autocompletado, ir a la definición, renombrar, depurar y botón Ejecutar",
-  "version": "1.2.0",
+  "version": "1.5.0",
   "publisher": "codezxmax",
   "author": {
     "name": "codezxmax",

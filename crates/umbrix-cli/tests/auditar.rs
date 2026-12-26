@@ -254,3 +254,17 @@ fn umbrix_itself_is_clean() {
         assert!(text.contains("0 grave(s), 0 aviso(s)"), "{text}");
     }
 }
+
+#[test]
+fn a_note_counts_where_the_data_enters_a_module() {
+    let sb = Sandbox::new();
+    sb.write("lector.urx", "accion leer(ruta: text) => fs.read(ruta)\n");
+    let app = |note: &str| format!("usar \"lector\"\nweb.serve(80, \\req {{\n    {note}\n    dar leer(req.query.x)\n}})\n");
+    sb.write("app.urx", &app(""));
+    let out = sb.umbrix(&["auditar", "."]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("lector.urx:1"));
+    sb.write("app.urx", &app("# auditar: acepto SEG-RUTA porque es para mi propio equipo"));
+    let out = ok(sb.umbrix(&["auditar", "."]));
+    assert!(out.contains("0 grave(s), 0 aviso(s), 1 aceptado(s)"), "{out}");
+}

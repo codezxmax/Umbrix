@@ -97,6 +97,7 @@ estructura Conversor {
     ambitos: [Ambito] = [],
     # Las variables de cada acción se reparten una vez: no cambian de una pasada a otra.
     planes: map = {},
+    es_orden: bool = falso,
     # Cuál de los archivos se está escribiendo.
     numero: int = 0,
     # Nombre en el programa -> "math" o "math.sqrt"
@@ -432,7 +433,12 @@ estructura Conversor {
             Ex.Produce(dado, de_otro) => self.produce(dado, de_otro)
             Ex.Espera(Ex.Produce(dado, de_otro)) => self.produce(dado, de_otro)
             Ex.Comprension(_, _, _, _) => self.poner("fijo _hecho = {self.expr(valor).t}")
+            # 'x and print(x)' y 'print(1) if x else print(2)'
+            Ex.Logica(izq, "&&", der) => self.decide(izq, [Orden { clase: Or.Evalua(der), linea: self.linea }], [], lugar_de(self.aqui))
+            Ex.Logica(izq, "||", der) => self.decide(Ex.Unaria("!", izq), [Orden { clase: Or.Evalua(der), linea: self.linea }], [], lugar_de(self.aqui))
+            Ex.Eleccion(condicion, si_es, si_no) => self.decide(condicion, [Orden { clase: Or.Evalua(si_es), linea: self.linea }], [Orden { clase: Or.Evalua(si_no), linea: self.linea }], lugar_de(self.aqui))
             _ => {
+                self.como_orden()
                 fijo codigo = self.idioma.orden_sola(self, valor)
                 si codigo.tipo.n != "vacio" { self.poner(codigo.t) }
             }
@@ -1147,7 +1153,18 @@ estructura Conversor {
     }
 
     # ---------- Expresiones ----------
-    accion expr(self, expr: Ex, esperado: Tipo = simple("-")) -> Codigo => segun expr {
+    accion expr(self, expr: Ex, esperado: Tipo = simple("-")) -> Codigo {
+        fijo es_orden = self.es_orden
+        self.es_orden = falso
+        fijo codigo = self.una_expr(expr, esperado)
+        # 'decir' es una orden: dentro de otra expresión va en una acción que se llama ahí mismo.
+        dar si !es_orden && starts_with(codigo.t, "decir ") { cod("(\\() \{ {codigo.t} \})()", codigo.tipo) } sino { codigo }
+    }
+
+    # La próxima expresión ocupa el lugar de una orden, o es todo lo que hace una lambda.
+    accion como_orden(self) { self.es_orden = verdadero }
+
+    accion una_expr(self, expr: Ex, esperado: Tipo) -> Codigo => segun expr {
         Ex.Entero(cifras) => self.idioma.entero(self, cifras)
         Ex.Decimal(cifras) => cod(decimal_escrito(cifras), DECIMAL)
         Ex.Texto(texto) => texto_escrito(texto)
@@ -1272,6 +1289,7 @@ estructura Conversor {
             si p.defecto != nulo || p.clase != "" { self.nota("una acción anónima de Umbrix no tiene valores por defecto ni parámetros variables") }
         }
         push(self.ambito().tapados, nombres)
+        self.como_orden()
         fijo valor = self.expr(funcion.valor ?? Ex.Nada)
         pop(self.ambito().tapados)
         dar cod("{_cabeza_anonima(escritos)} => {si valor.t == "" { "nulo" } sino { valor.t }}", Tipo { n: "accion anonima", d: [valor.tipo], nombre: text(len(escritos)) }, 0)
