@@ -31,6 +31,7 @@ const KEYWORDS = [
   ["opciones", "enum", "Declara un conjunto de opciones"],
   ["usar", "use", "Importa un módulo"],
   ["como", "as", "Da nombre a un módulo importado"],
+  ["externo", "extern", "Declara funciones de una biblioteca de C"],
   ["paralelo", "spawn", "Ejecuta en segundo plano"],
   ["puente", "bridge", "Ejecuta código de otro lenguaje"],
   ["verdadero", "true", "Valor lógico"],
@@ -473,7 +474,7 @@ function parseErrors(document, output) {
     const error = /^(Error [^:]+):\s*(.+)$/.exec(line);
     if (!error) return;
     let message = `${error[1]}: ${error[2]}`;
-    const at = /-->\s*(.*):(\d+):(\d+)\s*$/.exec(lines[i + 1] || "");
+    const at = /-->\s*(.*):(\d+):(\d+)(?:\s+\[U\d+\])?\s*$/.exec(lines[i + 1] || "");
     let position = new vscode.Position(0, 0);
     if (at) {
       const file = path.resolve(path.dirname(document.uri.fsPath), at[1]);
@@ -594,6 +595,42 @@ function runInTerminal(command, document) {
   return vscode.tasks.executeTask(task);
 }
 
+// ---------- Depurar ----------
+
+/** El programa abierto, cuando se depura sin un `launch.json`. */
+const debugConfigurations = {
+  resolveDebugConfiguration(_folder, config) {
+    if (config.type || config.request || config.name) return config;
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.document.languageId !== "umbrix") return undefined;
+    return debugConfiguration(editor.document);
+  },
+};
+
+function debugConfiguration(document) {
+  const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+  return {
+    type: "umbrix",
+    request: "launch",
+    name: `Depurar ${path.basename(document.uri.fsPath)}`,
+    program: document.uri.fsPath,
+    cwd: folder ? folder.uri.fsPath : path.dirname(document.uri.fsPath),
+  };
+}
+
+const debugAdapters = {
+  async createDebugAdapterDescriptor() {
+    const version = await new Promise((resolve) => {
+      execFile(program(), ["--version"], (_error, stdout) => resolve(stdout || ""));
+    });
+    const [major, minor] = (/(\d+)\.(\d+)/.exec(version) || [0, 0, 0]).slice(1).map(Number);
+    if (major < 1 || (major === 1 && minor < 5)) {
+      throw new Error("Para depurar hace falta Umbrix 1.5 o posterior. Actualízalo con 'umbrix update'.");
+    }
+    return new vscode.DebugAdapterExecutable(program(), ["dap"]);
+  },
+};
+
 let client = null;
 let basics = [];
 
@@ -639,6 +676,14 @@ async function activate(context) {
   context.subscriptions.push(
     collection,
     vscode.commands.registerCommand("umbrix.runFile", inTerminal("run")),
+    vscode.commands.registerCommand("umbrix.debugFile", onActiveFile((document) =>
+      vscode.debug.startDebugging(
+        vscode.workspace.getWorkspaceFolder(document.uri),
+        debugConfiguration(document)
+      )
+    )),
+    vscode.debug.registerDebugConfigurationProvider("umbrix", debugConfigurations),
+    vscode.debug.registerDebugAdapterDescriptorFactory("umbrix", debugAdapters),
     vscode.commands.registerCommand("umbrix.testFile", inTerminal("test")),
     vscode.commands.registerCommand("umbrix.buildFile", inTerminal("build")),
     vscode.commands.registerCommand("umbrix.formatFile", onActiveFile(format)),

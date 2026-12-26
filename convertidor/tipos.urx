@@ -1,0 +1,129 @@
+###
+  Tipos: lo que se sabe del valor de cada variable. Con eso el convertidor elige la forma más
+  natural de escribir algo, y si no lo sabe usa una acción que mira el valor al ejecutar.
+###
+
+# 'n' es: "?" si puede ser cualquiera, "-" si todavía no se sabe nada, "int", "float", "num"
+# (uno de los dos), "bool", "text", "nulo", "lista" [elemento], "tupla" [cada uno], "mapa"
+# [clave, valor], "conjunto" [elemento], "clase" (con su nombre), "accion" (con su nombre),
+# "error", "archivo" y otros de cada lenguaje.
+estructura Tipo {
+    n: text,
+    d: [Tipo] = [],
+    nombre: text = "",
+    # Además puede ser nulo.
+    nulo: bool = falso,
+    # De un mapa escrito en el programa: sus claves, con el tipo de cada valor.
+    campos: map = {},
+    # En JavaScript, qué clase de nada es: "null", "undefined" o "null undefined".
+    vacio: text = ""
+
+    accion es(self, varios: [text]) -> bool => !self.nulo && contains(varios, self.n)
+
+    accion dentro(self, i: int = 0) -> Tipo => self.d[i] ?? _DESCONOCIDO
+}
+
+accion simple(n: text) -> Tipo => Tipo { n: n }
+
+fijo _DESCONOCIDO = simple("?")
+fijo _NADA_AUN = simple("-")
+
+accion lista_de(elemento: Tipo) -> Tipo => Tipo { n: "lista", d: [elemento] }
+accion tupla_de(elementos: [Tipo]) -> Tipo => Tipo { n: "tupla", d: elementos }
+accion mapa_de(clave: Tipo, valor: Tipo) -> Tipo => Tipo { n: "mapa", d: [clave, valor] }
+
+accion es_numero(tipo: Tipo) -> bool => tipo.es(["int", "float", "num"])
+
+# El tipo de una variable que a veces es uno y a veces otro.
+accion unir_tipos(a: Tipo, b: Tipo) -> Tipo => _unir(a, b, 0)
+
+accion _unir(a: Tipo, b: Tipo, hondo: int) -> Tipo {
+    # "-" con "num" es algo que se anotó como número, sin saber si es entero.
+    si a.n == "-" { dar si b.n == "-" && b.nombre == "" { a } sino { b } }
+    si b.n == "-" { dar a }
+    si a.n == "?" || b.n == "?" || hondo > 5 { dar Tipo { n: "?", vacio: _juntar_vacios(a.vacio, b.vacio) } }
+    fijo vacio = _juntar_vacios(a.vacio, b.vacio)
+    si a.n == "nulo" { dar _con_nulo(b, vacio) }
+    si b.n == "nulo" { dar _con_nulo(a, vacio) }
+    fijo quizas = a.nulo || b.nulo
+    si es_numero(_sin_nulo(a)) && es_numero(_sin_nulo(b)) {
+        dar Tipo { n: si a.n == b.n { a.n } sino { "num" }, nulo: quizas, vacio: vacio }
+    }
+    si a.n == "tupla" && b.n == "tupla" && len(a.d) != len(b.d) {
+        fijo todos = reducir([...a.d, ...b.d], _NADA_AUN, \x, y => _unir(x, y, hondo + 1))
+        dar Tipo { n: "tuplas", d: [todos], nulo: quizas, vacio: vacio }
+    }
+    si a.n == "tuplas" && b.n == "tupla" { dar _unir(b, a, hondo) }
+    si a.n == "tupla" && b.n == "tuplas" {
+        fijo todos = reducir([...a.d, ...b.d], _NADA_AUN, \x, y => _unir(x, y, hondo + 1))
+        dar Tipo { n: "tuplas", d: [todos], nulo: quizas, vacio: vacio }
+    }
+    # Dos acciones con otra cantidad de parámetros.
+    si a.n == "accion anonima" && b.n == a.n && a.nombre != b.nombre { dar _unir(Tipo { n: a.n, d: a.d, nulo: a.nulo }, Tipo { n: b.n, d: b.d, nulo: b.nulo }, hondo) }
+    si a.n != b.n || a.nombre != b.nombre { dar _DESCONOCIDO }
+    fijo juntos: [Tipo] = []
+    bucle i en 0..math.max(len(a.d), len(b.d)) {
+        push(juntos, _unir(a.d[i] ?? _NADA_AUN, b.d[i] ?? _NADA_AUN, hondo + 1))
+    }
+    dar Tipo { n: a.n, d: juntos, nombre: a.nombre, nulo: quizas, vacio: vacio, campos: _juntar_campos(a, b, hondo) }
+}
+
+accion _juntar_vacios(a: text, b: text) -> text => si a == b || b == "" { a } sino si a == "" { b } sino { "null undefined" }
+
+# Una clave que falta en uno de los dos puede no estar.
+accion _juntar_campos(a: Tipo, b: Tipo, hondo: int) -> map {
+    si len(a.campos) == 0 || len(b.campos) == 0 { dar {} }
+    fijo todos = {}
+    bucle nombre, tipo en a.campos {
+        fijo otro = b.campos[nombre] ?? nulo
+        todos[nombre] = si otro == nulo { _con_nulo(tipo, "undefined") } sino { _unir(tipo, otro, hondo + 1) }
+    }
+    bucle nombre, tipo en b.campos { si !contains(todos, nombre) { todos[nombre] = _con_nulo(tipo, "undefined") } }
+    dar todos
+}
+
+accion _con_nulo(tipo: Tipo, vacio: text) -> Tipo => si tipo.n == "nulo" || tipo.n == "?" {
+    Tipo { n: tipo.n, vacio: vacio }
+} sino {
+    Tipo { n: tipo.n, d: tipo.d, nombre: tipo.nombre, nulo: verdadero, campos: tipo.campos, vacio: vacio }
+}
+
+accion _sin_nulo(tipo: Tipo) -> Tipo => si !tipo.nulo { tipo } sino {
+    Tipo { n: tipo.n, d: tipo.d, nombre: tipo.nombre, campos: tipo.campos }
+}
+
+accion sin_nulo(tipo: Tipo) -> Tipo => _sin_nulo(tipo)
+
+# Una firma para saber si algo cambió de una pasada a otra.
+accion firma(tipo: Tipo) -> text =>
+    "{tipo.n}{tipo.nombre}{si tipo.nulo { "?" } sino { "" }}{tipo.vacio}<{join(map(tipo.d, firma), ",")}>{_firma_de_campos(tipo)}"
+
+accion _firma_de_campos(tipo: Tipo) -> text => si len(tipo.campos) == 0 { "" } sino {
+    "(" + join(map(claves(tipo.campos), \n => n + firma(tipo.campos[n])), ";") + ")"
+}
+
+# Si algo de ese tipo puede llevar adentro una tupla o un conjunto, que Umbrix muestra de otra
+# forma.
+accion lleva_tuplas(tipo: Tipo) -> bool =>
+    contains(["tupla", "tuplas"], tipo.n) || len(filter(tipo.d, lleva_tuplas)) > 0
+
+# Cómo se escribe en Umbrix, o "any" si no hay una forma exacta.
+accion tipo_de_umbrix(tipo: Tipo) -> text {
+    si tipo.nulo { dar "any" }
+    dar segun tipo.n {
+        "int" | "float" | "bool" | "text" => tipo.n
+        "lista" => "[{tipo_de_umbrix(tipo.dentro())}]"
+        "clase" => tipo.nombre
+        _ => "any"
+    }
+}
+
+# Los que más se usan.
+fijo ENTERO = simple("int")
+fijo DECIMAL = simple("float")
+fijo NUMERO = simple("num")
+fijo LOGICO = simple("bool")
+fijo TEXTO = simple("text")
+fijo NULO = simple("nulo")
+fijo NADA_AUN = simple("-")
+fijo CUALQUIERA = simple("?")

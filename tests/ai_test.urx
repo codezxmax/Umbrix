@@ -1,0 +1,267 @@
+###
+  Pruebas de std/ai con un servicio de mentira: ninguna sale a internet.
+###
+
+usar "std/test"
+usar "std/ai"
+
+# Da las respuestas de la lista en orden y anota lo que se le pidió.
+accion de_mentira(respuestas: [any], pedidos: [any]) => \url, cabeceras, cuerpo, espera, al_recibir {
+    push(pedidos, { url, cabeceras, cuerpo, espera })
+    fijo r = quitar(respuestas, 0)
+    si type_of(r) == "text" { fallar(r) }
+    si al_recibir != nulo && contains(r, "lineas") {
+        bucle linea en r.lineas { si al_recibir(linea) == falso { parar } }
+        dar { status: 200, headers: {}, body: "" }
+    }
+    dar { status: r["status"] ?? 200, headers: r["headers"] ?? {}, body: json.stringify(r["body"] ?? {}) }
+}
+
+accion conectar(servicio: text, respuestas: [any], pedidos: [any], mas: map = {}) => ia_conectar(servicio, "modelo-de-prueba", {
+    clave_de: "", transporte: de_mentira(respuestas, pedidos), dormir: \_ms => nulo, ...mas
+})
+
+accion dice_chat(texto: text, fin: text = "stop") => {
+    body: {
+        choices: [{ message: { role: "assistant", content: texto }, finish_reason: fin }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 }
+    }
+}
+accion dice_anthropic(texto: text, fin: text = "end_turn") => {
+    body: { content: [{ type: "text", text: texto }], stop_reason: fin, usage: { input_tokens: 10, output_tokens: 5 } }
+}
+accion dice_gemini(texto: text, fin: text = "STOP") => {
+    body: {
+        candidates: [{ content: { role: "model", parts: [{ text: texto }] }, finishReason: fin }],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 3, thoughtsTokenCount: 2 }
+    }
+}
+fijo DICE = { openai: dice_chat, compatible: dice_chat, ollama: dice_chat, anthropic: dice_anthropic, gemini: dice_gemini }
+
+# ---------- Conectarse ----------
+test_falla("un servicio desconocido", \() => ia_conectar("otro", "m"), "openai, anthropic")
+test_falla("hay que elegir el modelo", \() => ia_conectar("openai", " "), "Di qué modelo usar")
+test_falla("un modelo con espacios", \() => ia_conectar("gemini", "a b?key=1"), "no sirve como nombre")
+test_falla("una opción mal escrita", \() => ia_conectar("openai", "m", { limte_tokens: 3 }), "no tiene la opción 'limte_tokens'")
+test_falla("compatible necesita dirección", \() => ia_conectar("compatible", "m"), "hay que decir su dirección")
+test_falla("el costo necesita precios", \() => ia_conectar("openai", "m", { limite_costo: 1 }), "di los precios")
+test_falla("sin clave", \() => ia_preguntar(ia_conectar("openai", "m", { clave_de: "NO_DEFINIDA_X" }), "hola"), "variable de entorno NO_DEFINIDA_X")
+test_igual("una conexión no muestra detalles", text(ia_conectar("openai", "m")), "openai: m")
+
+# ---------- La misma pregunta en todos los servicios ----------
+bucle servicio, dice en DICE {
+    fijo pedidos: [any] = []
+    fijo ia = conectar(servicio, [dice("Hola"), dice("Bien 🚀")], pedidos, { url: "http://127.0.0.1:9/v1" })
+    fijo charla = ia_conversar(ia, "Sé breve")
+    test_igual("{servicio}: responde", charla.preguntar("Buenas"), "Hola")
+    test_igual("{servicio}: recuerda", charla.preguntar("¿Qué tal?"), "Bien 🚀")
+    test_igual("{servicio}: mensajes guardados", len(charla.mensajes), 4)
+    test_igual("{servicio}: suma lo gastado", [ia.uso.pedidos, ia.uso.entrada, ia.uso.salida], [2, 20, 10])
+    # Una conversación se guarda como texto y sigue después.
+    fijo guardada = json.parse(json.stringify(charla.mensajes))
+    test_igual("{servicio}: se puede guardar", guardada, charla.mensajes)
+}
+
+fijo vistos: map = {}
+bucle servicio, dice en DICE {
+    fijo pedidos: [any] = []
+    fijo ia = conectar(servicio, [dice("a"), dice("b")], pedidos, { url: "https://x.cl/v1", max_respuesta: 50, extra: { propio: 1 } })
+    fijo charla = ia_conversar(ia, "S")
+    charla.preguntar("uno")
+    charla.preguntar("dos", [{ tipo: "image/png", datos: "QUJD" }])
+    vistos[servicio] = pedidos[1]
+}
+test_igual("openai: dirección", vistos.openai.url, "https://x.cl/v1/chat/completions")
+test_igual("openai: cuerpo", vistos.openai.cuerpo, {
+    model: "modelo-de-prueba",
+    messages: [
+        { role: "system", content: "S" }, { role: "user", content: "uno" }, { role: "assistant", content: "a" },
+        { role: "user", content: [{ type: "text", text: "dos" }, { type: "image_url", image_url: { url: "data:image/png;base64,QUJD" } }] }
+    ],
+    max_completion_tokens: 50, propio: 1
+})
+test_igual("compatible usa max_tokens", vistos.compatible.cuerpo.max_tokens, 50)
+test_igual("anthropic: dirección", vistos.anthropic.url, "https://x.cl/v1/v1/messages")
+test_igual("anthropic: versión", vistos.anthropic.cabeceras["anthropic-version"], "2026-10-21")
+test_igual("anthropic: cuerpo", vistos.anthropic.cuerpo, {
+    model: "modelo-de-prueba", max_tokens: 50,
+    messages: [
+        { role: "user", content: "uno" }, { role: "assistant", content: [{ type: "text", text: "a" }] },
+        {
+            role: "user",
+            content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "QUJD" } }, { type: "text", text: "dos" }]
+        }
+    ],
+    system: "S", propio: 1
+})
+test_igual("gemini: dirección", vistos.gemini.url, "https://x.cl/v1/models/modelo-de-prueba:generateContent")
+test_igual("gemini: cuerpo", vistos.gemini.cuerpo, {
+    contents: [
+        { role: "user", parts: [{ text: "uno" }] }, { role: "model", parts: [{ text: "a" }] },
+        { role: "user", parts: [{ inlineData: { mimeType: "image/png", data: "QUJD" } }, { text: "dos" }] }
+    ],
+    systemInstruction: { parts: [{ text: "S" }] }, generationConfig: { maxOutputTokens: 50 }, propio: 1
+})
+
+# ---------- Lo que puede salir mal ----------
+fijo esperas: [int] = []
+fijo anota = { dormir: \ms { push(esperas, ms) } }
+fijo insiste = conectar("openai", [
+    { status: 503, body: {} }, "curl: (7) no hay conexión", { status: 429, headers: { "retry-after": "7" }, body: {} },
+    dice_chat("al fin")
+], [], anota)
+test_igual("insiste cuando está ocupado", ia_preguntar(insiste, "x"), "al fin")
+test_igual("espera cada vez más", [esperas[0] >= 500 && esperas[0] <= 1000, esperas[1] >= 1000 && esperas[1] <= 2000, esperas[2]], [verdadero, verdadero, 7000])
+test_falla("se cansa de insistir", \() => ia_preguntar(conectar("openai", ["caído", "caído"], [], { reintentos: 1 }), "x"), "No se pudo hablar con openai. caído")
+fijo una_vez: [any] = []
+test_falla("no insiste con lo que no tiene arreglo", \() => ia_preguntar(conectar("anthropic", [
+    { status: 404, body: { type: "error", error: { type: "not_found_error", message: "model: x" } } }
+], una_vez), "x"), "no conoce el modelo 'modelo-de-prueba'")
+test_igual("fue un solo pedido", len(una_vez), 1)
+test_falla("un rechazo", \() => ia_preguntar(conectar("anthropic", [dice_anthropic("", "refusal")], []), "x"), "no quiso responder")
+test_falla("una respuesta cortada", \() => ia_preguntar(conectar("gemini", [dice_gemini("a medi", "MAX_TOKENS")], []), "x"), "se cortó")
+fijo sin_recuerdo = ia_conversar(conectar("openai", [dice_chat("x", "length"), dice_chat("bien")], []))
+test_igual("lo que falla no queda en la conversación", [sin_recuerdo.preguntar("a") ?? "falló", sin_recuerdo.preguntar("b"), len(sin_recuerdo.mensajes)], ["falló", "bien", 2])
+test_falla("no es JSON", \() => ia_preguntar(ia_conectar("ollama", "m", {
+    transporte: \_u, _c, _b, _e, _r => { status: 200, headers: {}, body: "<html>" }, reintentos: 0
+}), "x"), "no contestó con un JSON")
+
+fs.write("clave_de_prueba.txt", "  secreta-123\n")
+fijo con_clave: [any] = []
+fijo opciones_clave = { archivo_clave: "clave_de_prueba.txt" }
+ia_preguntar(conectar("gemini", [dice_gemini("ok")], con_clave, opciones_clave), "x")
+test_igual("la clave va en la cabecera, no en la dirección", [con_clave[0].cabeceras["x-goog-api-key"], contains(con_clave[0].url, "secreta")], ["secreta-123", falso])
+fijo mala = conectar("openai", [{ status: 401, body: { error: { message: "clave secreta-123 mala" } } }], [], opciones_clave)
+fijo queja = intentar(\() => ia_preguntar(mala, "x")).error
+test_igual("la clave no sale en los errores", [contains(queja, "secreta-123"), contains(queja, "***")], [falso, verdadero])
+test_falla("la clave no viaja sin cifrar", \() => ia_preguntar(conectar("compatible", [], [], { url: "http://otro.cl/v1", ...opciones_clave }), "x"), "solo se envía por https")
+test_falla("ni a un nombre que parece local", \() => ia_preguntar(conectar("compatible", [], [], { url: "http://localhost.otro.cl/v1", ...opciones_clave }), "x"), "solo se envía por https")
+fs.remove("clave_de_prueba.txt")
+
+# ---------- Límites ----------
+fijo limitada = conectar("openai", [dice_chat("a"), dice_chat("b")], [], { limite_tokens: 15 })
+ia_preguntar(limitada, "x")
+test_falla("límite de tokens", \() => ia_preguntar(limitada, "x"), "límite de 15 tokens")
+fijo cara = conectar("openai", [dice_chat("a")], [], { precios: { entrada: 100000, salida: 200000 }, limite_costo: 2 })
+ia_preguntar(cara, "x")
+test_igual("costo", cara.costo(), 2.0)
+test_falla("límite de gasto", \() => ia_preguntar(cara, "x"), "gasto máximo")
+
+# ---------- De a poco ----------
+accion sse(datos: [any]) => { lineas: map(datos, \d => "data: {si type_of(d) == "text" { d } sino { json.stringify(d) }}") }
+accion en_vivo(servicio: text, datos: [any], cortar_en: text = "") {
+    fijo trozos: [text] = []
+    fijo pedidos: [any] = []
+    fijo ia = conectar(servicio, [sse(datos)], pedidos, { reintentos: 0 })
+    fijo r = ia.enviar([ia_mensaje("persona", "x")], {
+        al_recibir: \t {
+            push(trozos, t)
+            dar t != cortar_en
+        }
+    })
+    dar { r, trozos, pedido: pedidos[0], ia }
+}
+fijo vivo_chat = [
+    { choices: [{ delta: { role: "assistant", content: "Ho" } }] }, { choices: [{ delta: { content: "la" } }] },
+    { choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "clima", arguments: "" } }] } }] },
+    { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: "\{\"a\":" } }] } }] },
+    { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: " 1\}" } }] } }] },
+    { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+    { choices: [], usage: { prompt_tokens: 7, completion_tokens: 3 } }, "[DONE]"
+]
+fijo chat = en_vivo("openai", vivo_chat)
+test_igual("openai: trozos", chat.trozos, ["Ho", "la"])
+test_igual("openai: lo mismo que de una vez", [chat.r.texto, chat.r.motivo, chat.r.llamadas, chat.r.entrada, chat.r.salida],
+    ["Hola", "herramientas", [{ id: "c1", nombre: "clima", datos: { a: 1 } }], 7, 3])
+test_igual("openai: lo pide así", [chat.pedido.cuerpo.stream, chat.pedido.cuerpo.stream_options], [verdadero, { include_usage: verdadero }])
+
+fijo vivo_anthropic = [
+    { type: "message_start", message: { usage: { input_tokens: 9, output_tokens: 1 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "mmm" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "f1rma" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Miro" } },
+    { type: "ping" },
+    { type: "content_block_start", index: 2, content_block: { type: "tool_use", id: "t1", name: "clima", input: {} } },
+    { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: "\{\"ciudad\": \"Ta" } },
+    { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: "lca\"\}" } },
+    { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 20 } }, { type: "message_stop" }
+]
+fijo ant = en_vivo("anthropic", vivo_anthropic)
+test_igual("anthropic: solo se muestra el texto", ant.trozos, ["Miro"])
+test_igual("anthropic: herramienta", ant.r.llamadas, [{ id: "t1", nombre: "clima", datos: { ciudad: "Talca" } }])
+test_igual("anthropic: los bloques vuelven intactos", ant.r.crudo[0], { type: "thinking", thinking: "mmm", signature: "f1rma" })
+test_igual("anthropic: uso", [ant.r.entrada, ant.r.salida], [9, 20])
+
+fijo gem = en_vivo("gemini", [
+    { candidates: [{ content: { parts: [{ text: "pienso", thought: verdadero }] } }] },
+    { candidates: [{ content: { parts: [{ text: "Ho" }] } }] }, { candidates: [{ content: { parts: [{ text: "la" }] } }] },
+    { candidates: [{ content: { parts: [{ text: "", thoughtSignature: "s" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2 } }
+])
+test_igual("gemini: trozos", [gem.trozos, gem.r.texto], [["Ho", "la"], "Hola"])
+test_igual("gemini: dirección", ends_with(gem.pedido.url, ":streamGenerateContent?alt=sse"), verdadero)
+test_igual("gemini: partes juntas y firma", cortar(gem.r.crudo, 1), [{ text: "Hola" }, { text: "", thoughtSignature: "s" }])
+
+fijo parada = en_vivo("openai", vivo_chat, "Ho")
+test_igual("se puede cortar", [parada.trozos, parada.r.motivo, parada.r.texto], [["Ho"], "cortado", "Ho"])
+test_falla("una respuesta que se corta sola", \() => en_vivo("openai", [{ choices: [{ delta: { content: "Ho" } }] }]), "se cortó antes de terminar")
+test_falla("un error a medio camino", \() => en_vivo("anthropic", [{ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }]), "anthropic: Overloaded")
+
+# ---------- Datos con forma ----------
+fijo PERSONA = { nombre: "text", edad: "int?: en años", animo: "uno de: bien, mal", notas: ["float"], casa: { calle: "text" } }
+test_igual("esquema", ia_esquema(PERSONA), {
+    type: "object",
+    properties: {
+        nombre: { type: "string" }, edad: { type: ["integer", "null"], description: "en años" },
+        animo: { type: "string", enum: ["bien", "mal"] }, notas: { type: "array", items: { type: "number" } },
+        casa: { type: "object", properties: { calle: { type: "string" } }, required: ["calle"], additionalProperties: falso }
+    },
+    required: ["nombre", "edad", "animo", "notas", "casa"], additionalProperties: falso
+})
+test_falla("un tipo que no existe", \() => ia_esquema({ a: "string" }), "usa text, int")
+fijo buena = { nombre: "Ana", edad: nulo, animo: "bien", notas: [5, 6.5], casa: { calle: "Sol" } }
+test_igual("datos correctos", ia_errores(buena, PERSONA), [])
+test_igual("datos incorrectos", ia_errores({ nombre: 3, edad: "x", animo: "regular", notas: [verdadero], otro: 1 }, PERSONA), [
+    "nombre debe ser string, no int", "edad debe ser integer, no text", "animo debe ser uno de: bien, mal",
+    "notas[0] debe ser number, no bool", "falta casa", "sobra 'otro' en la respuesta"
+])
+test_igual("no es un objeto", ia_errores([1], PERSONA), ["la respuesta debe ser un objeto"])
+
+fijo corrige: [any] = []
+fijo ia_datos = conectar("openai", [
+    dice_chat("Claro: ```json\n\{\"edad\": \"treinta\"\}\n```"), dice_chat("no sé"), dice_chat("\{\"edad\": 30\}")
+], corrige)
+test_igual("vuelve a preguntar hasta que calza", ia_estructurada(ia_datos, "Ana, treinta años", { edad: "int" }), { edad: 30 })
+test_igual("y dice qué estaba mal", contains(corrige[1].cuerpo.messages[3].content, "edad debe ser integer, no text"), verdadero)
+test_igual("pide la forma al servicio", corrige[0].cuerpo.response_format.json_schema.schema.required, ["edad"])
+test_falla("hasta cierto punto", \() => ia_estructurada(conectar("openai", [dice_chat("x"), dice_chat("x")], []), "x", { a: "int" }, intentos: 2), "después de 2 intentos: no es un JSON")
+
+estructura Persona { edad: int }
+accion a_persona(d: map) -> Persona {
+    si d.edad < 0 { fallar("la edad no puede ser negativa") }
+    dar Persona { edad: d.edad }
+}
+fijo dos_veces = conectar("anthropic", [dice_anthropic("", "schema_enforcement_failed"), dice_anthropic("\{\"edad\": -1\}"), dice_anthropic("\{\"edad\": 8\}")], [])
+test_igual("con tu propia estructura", ia_estructurada(dos_veces, "x", { edad: "int" }, a_persona), Persona { edad: 8 })
+fijo gem_datos: [any] = []
+ia_estructurada(conectar("gemini", [dice_gemini("\{\"edad\": null\}")], gem_datos), "x", { edad: "int?" })
+test_igual("gemini usa su propio esquema", gem_datos[0].cuerpo.generationConfig, {
+    responseMimeType: "application/json",
+    responseSchema: { type: "object", properties: { edad: { type: "integer", nullable: verdadero } }, required: ["edad"] }
+})
+
+# ---------- Imágenes y vectores ----------
+test_igual("png", ia_imagen_de([137, 80, 78, 71, 13, 10, 26, 10]), { tipo: "image/png", datos: "iVBORw0KGgo=" })
+test_falla("otro tipo de archivo", \() => ia_imagen_de([1, 2, 3]), "Solo se admiten imágenes")
+fijo vectores = conectar("openai", [{ body: { data: [{ index: 1, embedding: [0, 1] }, { index: 0, embedding: [1, 0.5] }], usage: { prompt_tokens: 4 } } }], [])
+test_igual("vectores en su orden", ia_vectores(vectores, ["a", "b"]), [[1.0, 0.5], [0.0, 1.0]])
+test_igual("vectores de gemini", ia_vectores(conectar("gemini", [{ body: { embeddings: [{ values: [1, 2] }] } }], []), ["a"]), [[1.0, 2.0]])
+test_falla("faltan vectores", \() => ia_vectores(conectar("openai", [{ body: { data: [] } }], []), ["a"]), "0 vectores para 1 textos")
+test_falla("un servicio sin vectores", \() => ia_vectores(conectar("anthropic", [], []), ["a"]), "no ofrece vectores")
+
+test_igual("la respuesta no es HTML", RespuestaIa { texto: "<b>hola</b>\nchao" }.html(), "&lt;b&gt;hola&lt;/b&gt;<br>\nchao")
+test_igual("lo de antes sigue igual", ai_respuesta(json.stringify(dice_chat("hola").body)), "hola")
+
+test_resumen()

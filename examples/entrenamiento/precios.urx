@@ -1,0 +1,56 @@
+###
+  precios.urx — Predecir el precio de una casa a partir de una planilla
+
+    umbrix run examples/entrenamiento/precios.urx
+
+  casas.csv trae casas inventadas para practicar, con el precio en millones y algunas celdas
+  vacías, como en la vida real. Compara varios modelos y se queda con el mejor.
+###
+
+usar "std/aprender"
+usar "std/charts"
+
+# Funciona desde la carpeta del ejemplo o desde la raíz de Umbrix.
+fijo ARCHIVO = si fs.exists("casas.csv") { "casas.csv" } sino { path.join("examples", path.join("entrenamiento", "casas.csv")) }
+
+fijo filas = datos_csv(ARCHIVO)
+decir "{len(filas)} casas. La primera: {filas[0]}"
+
+fijo { x, y } = datos_separar(filas, "precio")
+# El modelo no ve la parte de prueba hasta el final.
+fijo d = datos_dividir(x, y, prueba: 0.25, semilla: 1)
+
+fijo candidatos = {
+    "Lineal": \() => modelo_tuberia([datos_preparador(), modelo_ridge(1.0)]),
+    "Vecinos": \() => modelo_tuberia([datos_preparador(), modelo_vecinos(5, "numeros")]),
+    "Bosque": \() => modelo_tuberia([datos_preparador(), modelo_bosque({ tarea: "numeros", arboles: 60, semilla: 1 })]),
+    "Refuerzo": \() => modelo_tuberia([datos_preparador(), modelo_refuerzo({ tarea: "numeros", arboles: 150 })])
+}
+decir "\nR² con cinco repartos distintos (1 es perfecto):"
+dato mejor = ""
+dato puntaje = -1e9
+bucle nombre, crear en candidatos {
+    fijo r = modelo_validar(crear, d.x, d.y)
+    decir "  {nombre:<10} {r.media:.3} ± {r.desviacion:.3}"
+    si r.media > puntaje {
+        mejor = nombre
+        puntaje = r.media
+    }
+}
+
+fijo modelo = candidatos[mejor]().entrenar(d.x, d.y)
+fijo predichos = modelo.predecir(d.x_prueba)
+decir "\nGana '{mejor}'. Con las {len(d.y_prueba)} casas que nunca vio:"
+decir medir_reporte_numeros(d.y_prueba, predichos)
+
+fijo carpeta = path.join(os.cwd(), "resultado_precios")
+fs.mkdir(carpeta)
+modelo_guardar(modelo, path.join(carpeta, "precios.safetensors"))
+fs.write(path.join(carpeta, "informe.html"), chart_pagina("Precio de casas", [
+    chart_dispersion("Precio real y precio calculado", d.y_prueba, predichos, { eje_x: "Precio real (millones)", eje_y: "Precio calculado" })
+]))
+
+fijo nueva = { metros: 95, dormitorios: 3, baños: 2, comuna: "Talca", antiguedad: 10, patio: nulo, estacionamiento: "sí" }
+fijo guardado = modelo_cargar(path.join(carpeta, "precios.safetensors"))
+decir "\nUna casa de 95 m² en Talca valdría unos {guardado.predecir([nueva])[0]:.0} millones."
+decir "El modelo y un informe quedaron en {carpeta}"

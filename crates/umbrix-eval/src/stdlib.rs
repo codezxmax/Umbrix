@@ -1,10 +1,13 @@
 use crate::collections;
 use crate::datetime;
 use crate::http;
+use crate::limits;
 use crate::native_crypto;
 use crate::native_regex;
+use crate::permissions;
 use crate::sqlite;
 use crate::native::Native;
+use crate::text::{write_int, Text, Writer};
 use crate::value::{Value, MAX_VALUE_DEPTH};
 use crate::value_map::ValueMap;
 use std::cell::{Cell, RefCell};
@@ -13,11 +16,11 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use umbrix_ast::natives::{self, NATIVES};
-use umbrix_ast::{Diagnostic, DiagnosticKind, Span};
+use umbrix_ast::{codes, Diagnostic, DiagnosticKind, Span};
 
 /// Everything in the native catalogue: global functions with their aliases, and one map per
 /// module.
@@ -53,11 +56,11 @@ fn list_value(items: Vec<Value>) -> Value {
     Value::List(Rc::new(RefCell::new(items)))
 }
 
-static PROGRAM_ARGS: OnceLock<Vec<String>> = OnceLock::new();
+static PROGRAM_ARGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Arguments that follow the program on the command line, returned by `os.args()`.
 pub fn set_program_args(args: Vec<String>) {
-    let _ = PROGRAM_ARGS.set(args);
+    *PROGRAM_ARGS.lock().unwrap() = args;
 }
 
 thread_local! {
@@ -318,6 +321,11 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
         })()),
         "fs.write_bytes" => Some((|| {
             let path = text_arg(args, 0, "fs.write_bytes", span)?;
+            if let Some(Value::Bytes(data)) = args.get(1) {
+                return fs::write(&path, &*data.borrow()).map(|_| Value::Void).map_err(|e| {
+                    runtime_error(format!("fs.write_bytes('{}') falló: {}", path, e), span)
+                });
+            }
             let Some(Value::List(list)) = args.get(1) else {
                 return Err(Diagnostic::new(
                     DiagnosticKind::RuntimeError,
@@ -484,7 +492,7 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
             } else {
                 sqlite::query(&db, &sql, &params).map(list_value)
             }
-            .map_err(|e| runtime_error(e, span))
+            .map_err(|e| runtime_error(e, span).with_code(codes::SQLITE))
         })()),
 
         "crypto.sha256" => Some((|| {
@@ -603,16 +611,6 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
         "web.form" => Some(
             text_arg(args, 0, name, span).map(|body| map_value(crate::web::parse_form(&body))),
         ),
-        "web.escape" => Some((|| {
-            let val = args.first().ok_or_else(|| {
-                Diagnostic::new(
-                    DiagnosticKind::RuntimeError,
-                    "web.escape() espera 1 argumento",
-                    span,
-                )
-            })?;
-            Ok(Value::text(escape_html(&val.to_string())))
-        })()),
         "web.html" => Some((|| {
             let body = text_arg(args, 0, "web.html", span)?;
             Ok(make_web_response(200, "text/html; charset=utf-8", body))
@@ -710,9 +708,9 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
         })()),
         "os.args" => Some(Ok(list_value(
             PROGRAM_ARGS
-                .get()
-                .into_iter()
-                .flatten()
+                .lock()
+                .unwrap()
+                .iter()
                 .cloned()
                 .map(Value::text)
                 .collect(),
@@ -726,6 +724,7 @@ pub fn call_stdlib(name: &str, args: &[Value], span: Span) -> Option<Result<Valu
         "os.run" => Some((|| {
             let program = text_arg(args, 0, name, span)?;
             let mut cmd = Command::new(&program);
+            permissions::clean_env(&mut cmd);
             match args.get(1) {
                 None | Some(Value::Void) => {}
                 Some(Value::List(l)) => {
@@ -874,6 +873,8 @@ fn notify(title: &str, message: &str) -> Result<(), String> {
             .env("UMBRIX_NOTIFY_TITLE", title)
             .env("UMBRIX_NOTIFY_TEXT", message);
     } else if cfg!(target_os = "macos") {
+        // Where a text that starts with '-' would be an option, and there are some that run code.
+        let plain = |t: &str| if t.starts_with('-') { format!("\u{200b}{t}") } else { t.into() };
         cmd = Command::new("osascript");
         cmd.args([
             "-e",
@@ -882,9 +883,8 @@ fn notify(title: &str, message: &str) -> Result<(), String> {
             "display notification (item 2 of argv) with title (item 1 of argv)",
             "-e",
             "end run",
-            title,
-            message,
-        ]);
+        ])
+        .args([plain(title), plain(message)]);
     } else {
         cmd = Command::new("notify-send");
         cmd.args(["--app-name=Umbrix", "--", title, message]);
@@ -930,6 +930,7 @@ pub(crate) fn run_with_input(cmd: &mut Command, input: &str) -> std::io::Result<
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    let _noted = limits::Child::note(child.id());
     let stdin = child.stdin.take();
     // Written from another thread: a child that prints before reading everything
     // would otherwise deadlock with us.
@@ -966,6 +967,24 @@ pub fn to_json(val: &Value, span: Span) -> Result<String, Diagnostic> {
     Ok(out)
 }
 
+fn write_json_fields<'v>(
+    entries: impl Iterator<Item = (&'v Text, &'v Value)>,
+    out: &mut String,
+    parents: &mut Vec<*const ()>,
+) -> Result<(), String> {
+    out.push('{');
+    for (i, (k, v)) in entries.enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        quote_json(k, out);
+        out.push(':');
+        write_json(v, out, parents)?;
+    }
+    out.push('}');
+    Ok(())
+}
+
 fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Result<(), String> {
     if let Some(ptr) = val.address() {
         if parents.contains(&ptr) {
@@ -976,22 +995,8 @@ fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Re
         }
         parents.push(ptr);
     }
-    let fields = |map: &ValueMap, out: &mut String, parents: &mut Vec<*const ()>| {
-        let entries = map.iter();
-        out.push('{');
-        for (i, (k, v)) in entries.enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            quote_json(k, out);
-            out.push(':');
-            write_json(v, out, parents)?;
-        }
-        out.push('}');
-        Ok::<(), String>(())
-    };
     match val {
-        Value::Int(v) => out.push_str(&v.to_string()),
+        Value::Int(v) => write_int(out, *v),
         // JSON has no way to write NaN or infinity.
         Value::Float(v) if !v.is_finite() => out.push_str("null"),
         Value::Float(v) => out.push_str(&v.to_string()),
@@ -1002,7 +1007,14 @@ fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Re
         | Value::Constructor(_)
         | Value::Task(_)
         | Value::Channel(_) => out.push_str("null"),
+        // Saying nothing would lose data that looks saved.
+        Value::Remote(r) => return Err(r.not_data()),
         Value::Text(s) => quote_json(s, out),
+        Value::Bytes(b) => {
+            let items: Vec<String> = b.borrow().iter().map(u8::to_string).collect();
+            out.push_str(&format!("[{}]", items.join(",")));
+        }
+        Value::Tensor(t) => write_json(&crate::tensor::to_list(t), out, parents)?,
         Value::Variant(v) if v.values.is_empty() => quote_json(&v.info.name, out),
         // `Circulo(radio: 2)` is {"tipo":"Circulo","radio":2}.
         Value::Variant(v) => {
@@ -1026,8 +1038,8 @@ fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Re
             }
             out.push(']');
         }
-        Value::Map(map) => fields(&map.borrow(), out, parents)?,
-        Value::Shape(s) => fields(&s.fields.borrow(), out, parents)?,
+        Value::Map(map) => write_json_fields(map.borrow().iter(), out, parents)?,
+        Value::Shape(s) => write_json_fields(s.view().iter(), out, parents)?,
     }
     if val.address().is_some() {
         parents.pop();
@@ -1035,25 +1047,32 @@ fn write_json(val: &Value, out: &mut String, parents: &mut Vec<*const ()>) -> Re
     Ok(())
 }
 
-fn quote_json(s: &str, out: &mut String) {
+pub(crate) fn quote_json(s: &str, out: &mut String) {
     out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            other => out.push(other),
+    // Most texts have nothing special, and go in one piece.
+    let mut done = 0;
+    for (i, byte) in s.bytes().enumerate() {
+        if byte >= 0x20 && byte != b'"' && byte != b'\\' {
+            continue;
+        }
+        out.push_str(&s[done..i]);
+        done = i + 1;
+        match byte {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            _ => out.push_str(&format!("\\u{:04x}", byte)),
         }
     }
+    out.push_str(&s[done..]);
     out.push('"');
 }
 
 pub fn parse_json(src: &str, span: Span) -> Result<Value, Diagnostic> {
     let mut p = JsonParser {
-        chars: src.chars().collect(),
+        src,
         pos: 0,
         depth: 0,
         span,
@@ -1061,20 +1080,21 @@ pub fn parse_json(src: &str, span: Span) -> Result<Value, Diagnostic> {
     p.skip_ws();
     let val = p.parse_value()?;
     p.skip_ws();
-    if p.pos < p.chars.len() {
+    if p.pos < src.len() {
         return Err(p.error("caracteres extra al final"));
     }
     Ok(val)
 }
 
-struct JsonParser {
-    chars: Vec<char>,
+struct JsonParser<'s> {
+    src: &'s str,
+    /// In bytes, and always at the start of a character.
     pos: usize,
     depth: usize,
     span: Span,
 }
 
-impl JsonParser {
+impl JsonParser<'_> {
     fn error(&self, detail: &str) -> Diagnostic {
         Diagnostic::new(
             DiagnosticKind::RuntimeError,
@@ -1084,12 +1104,12 @@ impl JsonParser {
     }
 
     fn hex4(&mut self) -> Option<u32> {
-        let digits: String = self.chars.get(self.pos..self.pos + 4)?.iter().collect();
-        if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        let digits = self.src.get(self.pos..self.pos + 4)?;
+        if !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
             return None;
         }
         self.pos += 4;
-        u32::from_str_radix(&digits, 16).ok()
+        u32::from_str_radix(digits, 16).ok()
     }
 
     /// Reads what follows `\\u`, joining the two halves of characters such as emoji.
@@ -1101,7 +1121,7 @@ impl JsonParser {
             return Ok(char::from_u32(first).unwrap_or(char::REPLACEMENT_CHARACTER));
         }
         let resume = self.pos;
-        if self.chars.get(self.pos..self.pos + 2) == Some(&['\\', 'u']) {
+        if self.src[self.pos..].starts_with("\\u") {
             self.pos += 2;
             if let Some(second) = self.hex4().filter(|s| (0xDC00..0xE000).contains(s)) {
                 let code = 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00);
@@ -1112,26 +1132,33 @@ impl JsonParser {
         Ok(char::REPLACEMENT_CHARACTER)
     }
 
-    fn peek(&self) -> Option<char> {
-        self.chars.get(self.pos).copied()
+    /// The first byte of the next character. Those of JSON itself have only one.
+    fn peek(&self) -> Option<u8> {
+        self.src.as_bytes().get(self.pos).copied()
     }
 
     fn skip_ws(&mut self) {
-        while self.peek().is_some_and(|c| c.is_whitespace()) {
-            self.pos += 1;
+        while let Some(byte) = self.peek() {
+            if byte > b' ' && byte.is_ascii() {
+                return;
+            }
+            let Some(c) = self.src[self.pos..].chars().next().filter(|c| c.is_whitespace()) else {
+                return;
+            };
+            self.pos += c.len_utf8();
         }
     }
 
     fn parse_value(&mut self) -> Result<Value, Diagnostic> {
         self.skip_ws();
         match self.peek() {
-            Some('"') => self.parse_string().map(Value::text),
-            Some(open @ ('[' | '{')) => {
+            Some(b'"') => self.parse_string().map(Value::Text),
+            Some(open @ (b'[' | b'{')) => {
                 if self.depth >= MAX_VALUE_DEPTH {
                     return Err(self.error("demasiados niveles anidados"));
                 }
                 self.depth += 1;
-                let val = if open == '[' {
+                let val = if open == b'[' {
                     self.parse_array()
                 } else {
                     self.parse_object()
@@ -1139,19 +1166,19 @@ impl JsonParser {
                 self.depth -= 1;
                 val
             }
-            Some('t') => {
+            Some(b't') => {
                 self.expect_str("true")?;
                 Ok(Value::Bool(true))
             }
-            Some('f') => {
+            Some(b'f') => {
                 self.expect_str("false")?;
                 Ok(Value::Bool(false))
             }
-            Some('n') => {
+            Some(b'n') => {
                 self.expect_str("null")?;
                 Ok(Value::Void)
             }
-            Some(c) if c == '-' || c.is_ascii_digit() => self.parse_number(),
+            Some(c) if c == b'-' || c.is_ascii_digit() => self.parse_number(),
             _ => Err(Diagnostic::new(
                 DiagnosticKind::RuntimeError,
                 "JSON inválido",
@@ -1161,44 +1188,48 @@ impl JsonParser {
     }
 
     fn expect_str(&mut self, expected: &str) -> Result<(), Diagnostic> {
-        for ch in expected.chars() {
-            if self.peek() == Some(ch) {
-                self.pos += 1;
-            } else {
-                return Err(Diagnostic::new(
-                    DiagnosticKind::RuntimeError,
-                    format!("JSON inválido: se esperaba '{}'", expected),
-                    self.span,
-                ));
-            }
+        if !self.src[self.pos..].starts_with(expected) {
+            return Err(Diagnostic::new(
+                DiagnosticKind::RuntimeError,
+                format!("JSON inválido: se esperaba '{}'", expected),
+                self.span,
+            ));
         }
+        self.pos += expected.len();
         Ok(())
     }
 
-    fn parse_string(&mut self) -> Result<String, Diagnostic> {
+    fn parse_string(&mut self) -> Result<Text, Diagnostic> {
         self.pos += 1; // skip "
-        let mut out = String::new();
-        while let Some(c) = self.peek() {
-            self.pos += 1;
-            if c == '"' {
-                return Ok(out);
-            }
-            if c == '\\' {
-                let Some(esc) = self.peek() else { break };
+        let mut out = Writer::new();
+        let mut start = self.pos;
+        while let Some(byte) = self.peek() {
+            if byte != b'"' && byte != b'\\' {
                 self.pos += 1;
-                out.push(match esc {
-                    '"' | '\\' | '/' => esc,
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    'b' => '\u{8}',
-                    'f' => '\u{c}',
-                    'u' => self.unicode_escape()?,
-                    other => return Err(self.error(&format!("escape desconocido '\\{}'", other))),
-                });
-            } else {
-                out.push(c);
+                continue;
             }
+            let plain = &self.src[start..self.pos];
+            out.push_str(plain);
+            self.pos += 1;
+            if byte == b'"' {
+                return Ok(out.finish());
+            }
+            let Some(escape) = self.src[self.pos..].chars().next() else {
+                break;
+            };
+            self.pos += escape.len_utf8();
+            let c = match escape {
+                '"' | '\\' | '/' => escape,
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                'u' => self.unicode_escape()?,
+                other => return Err(self.error(&format!("escape desconocido '\\{}'", other))),
+            };
+            out.push_str(c.encode_utf8(&mut [0; 4]));
+            start = self.pos;
         }
         Err(Diagnostic::new(
             DiagnosticKind::RuntimeError,
@@ -1209,21 +1240,21 @@ impl JsonParser {
 
     fn parse_number(&mut self) -> Result<Value, Diagnostic> {
         let start = self.pos;
-        if self.peek() == Some('-') {
+        if self.peek() == Some(b'-') {
             self.pos += 1;
         }
         let mut is_float = false;
         while let Some(c) = self.peek() {
             match c {
-                '0'..='9' => {}
-                '.' | 'e' | 'E' => is_float = true,
+                b'0'..=b'9' => {}
+                b'.' | b'e' | b'E' => is_float = true,
                 // A sign is only part of the number right after the exponent mark.
-                '+' | '-' if matches!(self.chars[self.pos - 1], 'e' | 'E') => {}
+                b'+' | b'-' if matches!(self.src.as_bytes()[self.pos - 1], b'e' | b'E') => {}
                 _ => break,
             }
             self.pos += 1;
         }
-        let s: String = self.chars[start..self.pos].iter().collect();
+        let s = &self.src[start..self.pos];
         if !is_float {
             if let Ok(v) = s.parse::<i64>() {
                 return Ok(Value::Int(v));
@@ -1239,7 +1270,7 @@ impl JsonParser {
         self.pos += 1; // [
         let mut items = Vec::new();
         self.skip_ws();
-        if self.peek() == Some(']') {
+        if self.peek() == Some(b']') {
             self.pos += 1;
             return Ok(Value::List(Rc::new(RefCell::new(items))));
         }
@@ -1247,10 +1278,10 @@ impl JsonParser {
             items.push(self.parse_value()?);
             self.skip_ws();
             match self.peek() {
-                Some(',') => {
+                Some(b',') => {
                     self.pos += 1;
                 }
-                Some(']') => {
+                Some(b']') => {
                     self.pos += 1;
                     break;
                 }
@@ -1270,13 +1301,13 @@ impl JsonParser {
         self.pos += 1; // {
         let mut map = ValueMap::new();
         self.skip_ws();
-        if self.peek() == Some('}') {
+        if self.peek() == Some(b'}') {
             self.pos += 1;
             return Ok(Value::Map(Rc::new(RefCell::new(map))));
         }
         loop {
             self.skip_ws();
-            if self.peek() != Some('"') {
+            if self.peek() != Some(b'"') {
                 return Err(Diagnostic::new(
                     DiagnosticKind::RuntimeError,
                     "JSON inválido: se esperaba clave de texto",
@@ -1285,7 +1316,7 @@ impl JsonParser {
             }
             let key = self.parse_string()?;
             self.skip_ws();
-            if self.peek() != Some(':') {
+            if self.peek() != Some(b':') {
                 return Err(Diagnostic::new(
                     DiagnosticKind::RuntimeError,
                     "JSON inválido: se esperaba ':'",
@@ -1297,10 +1328,10 @@ impl JsonParser {
             map.insert(key, val);
             self.skip_ws();
             match self.peek() {
-                Some(',') => {
+                Some(b',') => {
                     self.pos += 1;
                 }
-                Some('}') => {
+                Some(b'}') => {
                     self.pos += 1;
                     break;
                 }
@@ -1320,6 +1351,14 @@ impl JsonParser {
 /// Writes a file aside and puts it in its place, so nobody ever finds half of it. It keeps
 /// who can read the old one.
 fn replace_file(path: &Path, content: &str) -> std::io::Result<()> {
+    replace_file_with(path, |file| file.write_all(content.as_bytes()))
+}
+
+/// The same for content that is written little by little.
+pub(crate) fn replace_file_with(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     // Of a link, the file it leads to is the one that changes.
     let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let old = fs::metadata(&real).ok();
@@ -1336,7 +1375,7 @@ fn replace_file(path: &Path, content: &str) -> std::io::Result<()> {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     }
     let result = options.open(&fresh).and_then(|mut file| {
-        file.write_all(content.as_bytes())?;
+        write(&mut file)?;
         if let Some(old) = &old {
             #[cfg(unix)]
             {
@@ -1366,6 +1405,10 @@ fn walk_dir(dir: &Path, out: &mut Vec<Value>, depth: usize) {
         let p = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
         if matches!(name.as_str(), ".git" | "target" | "node_modules") {
+            continue;
+        }
+        // A link may lead out of the folder that a confined program can read.
+        if entry.file_type().is_ok_and(|t| t.is_symlink()) && !permissions::may_read(&p) {
             continue;
         }
         if p.is_dir() {

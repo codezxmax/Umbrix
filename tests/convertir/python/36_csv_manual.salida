@@ -1,0 +1,9 @@
+Ana 60 TALCA
+Leo 50 CURICÓ
+Eva 82 LINARES
+{'nombre': 'Ana', 'edad': '30', 'ciudad': 'Talca'}
+32.0
+nombre,edad,ciudad
+Leo,25,Curicó
+Ana,30,Talca
+Eva,41,Linares

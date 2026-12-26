@@ -1,0 +1,169 @@
+###
+  std/finanzas.urx — Préstamos, intereses e impuestos, con decimales exactos
+
+    usar "std/finanzas"
+    decir cuota_prestamo(5000000, "1.2", 24)               # la cuota de cada mes
+    bucle c en tabla_prestamo(5000000, "1.2", 24) {
+        decir "{c.numero}: cuota {c.cuota:miles.0}, interés {c.interes:miles.0}, saldo {c.saldo:miles.0}"
+    }
+    fijo f = impuesto_sumar(10000, 19)                     # { neto: 10000, impuesto: 1900, total: 11900 }
+
+  Las tasas son porcentajes por período: "1.2" con cuotas mensuales es 1,2 % al mes. Si te dieron
+  una tasa anual, conviértela con tasa_mensual(). Escribe los decimales entre comillas ("1.2"),
+  como en std/decimal: así las cuentas cuadran hasta el último peso.
+
+  Los resultados se redondean a pesos enteros; con decimales: 2 quedan en centavos.
+###
+
+usar "std/decimal"
+
+accion _d(x: any) -> Decimal => decimal(si type_of(x) == "float" { text(x) } sino { x })
+# 1 más la tasa: 1.2 % es 1.012.
+accion _factor(tasa: any) -> Decimal => decimal(1) + _d(tasa) * decimal("0.01")
+
+# Guarda 40 cifras en cada paso: suficientes para cualquier monto y plazo.
+accion _potencia(base: Decimal, n: int) -> Decimal {
+    dato [r, b, k] = [decimal(1), base, n]
+    bucle mientras k > 0 {
+        si k % 2 == 1 { r = (r * b).redondear(40) }
+        b = (b * b).redondear(40)
+        k = k / 2
+    }
+    dar r
+}
+
+accion _revisar_plazo(n: int) { si n < 1 || n > 2400 => fallar("La cantidad de cuotas va de 1 a 2400, no {n}") }
+
+# ---------- Tasas ----------
+
+# La tasa mensual que corresponde a una anual, en porcentaje. Una tasa nominal se divide en 12;
+# una efectiva es la que, repetida 12 meses, da la anual.
+accion tasa_mensual(anual: any, efectiva: bool = falso) -> Decimal {
+    si !efectiva => dar _d(anual).dividir(12, 10)
+    dar decimal("{(math.pow(1.0 + float(text(_d(anual))) / 100.0, 1.0 / 12.0) - 1.0) * 100.0:.10}")
+}
+
+# La tasa anual efectiva de una mensual: 1 % al mes es 12,68 % al año.
+accion tasa_anual(mensual: any, decimales: int = 4) -> Decimal => ((_potencia(_factor(mensual), 12) - decimal(1)) * 100).redondear(decimales)
+
+# ---------- Préstamos ----------
+
+# La cuota fija que paga un préstamo con sus intereses.
+accion cuota_prestamo(monto: any, tasa: any, cuotas: int, decimales: int = 0) -> Decimal {
+    _revisar_plazo(cuotas)
+    fijo f = _factor(tasa)
+    si f <= decimal(0) => fallar("La tasa no puede ser menor que -100 %")
+    si f == decimal(1) => dar _d(monto).dividir(cuotas, decimales)
+    fijo p = _potencia(f, cuotas)
+    dar (_d(monto) * (f - decimal(1)) * p).dividir(p - decimal(1), decimales)
+}
+
+# Cada cuota con su interés, lo que paga del préstamo y lo que queda debiendo. La última se
+# ajusta para que el saldo termine justo en cero. sistema: "frances" (cuota fija, el habitual),
+# "aleman" (se paga siempre lo mismo del préstamo y la cuota baja) o "americano" (solo intereses, y
+# todo el préstamo al final).
+accion tabla_prestamo(monto: any, tasa: any, cuotas: int, sistema: text = "frances", decimales: int = 0) -> [map] {
+    _revisar_plazo(cuotas)
+    fijo clase = lower(sistema)
+    si !contains(["frances", "francés", "aleman", "alemán", "americano"], clase) => fallar("El sistema es \"frances\", \"aleman\" o \"americano\", no \"{sistema}\"")
+    fijo i = _factor(tasa) - decimal(1)
+    dato saldo = _d(monto).redondear(decimales)
+    fijo fija = si starts_with(clase, "franc") { cuota_prestamo(monto, tasa, cuotas, decimales) } sino { decimal(0) }
+    fijo parte = si starts_with(clase, "alem") { saldo.dividir(cuotas, decimales) } sino { decimal(0) }
+    dar map(1..=cuotas, \n {
+        fijo interes = (saldo * i).redondear(decimales)
+        fijo capital = si n == cuotas { saldo } sino si starts_with(clase, "franc") { fija - interes } sino { parte }
+        saldo = saldo - capital
+        dar { numero: n, cuota: interes + capital, interes: interes, capital: capital, saldo: saldo }
+    })
+}
+
+# Lo que se paga en total: { cuotas, intereses, total }.
+accion resumen_prestamo(tabla: [map]) -> map {
+    fijo suma = \campo => reducir(tabla, decimal(0), \s, c => s + c[campo])
+    dar { cuotas: len(tabla), intereses: suma("interes"), total: suma("cuota") }
+}
+
+# ---------- Ahorro e inversión ----------
+
+# El interés de un capital que no se reinvierte.
+accion interes_simple(capital: any, tasa: any, periodos: int, decimales: int = 0) -> Decimal =>
+    (_d(capital) * _d(tasa) * periodos * decimal("0.01")).redondear(decimales)
+
+# Lo que hay después de varios períodos, con el interés sumándose al capital, y agregando un
+# aporte al final de cada uno si lo hay.
+accion valor_futuro(capital: any, tasa: any, periodos: int, aporte: any = 0, decimales: int = 0) -> Decimal {
+    fijo f = _factor(tasa)
+    fijo p = _potencia(f, periodos)
+    fijo aportes = si f == decimal(1) { _d(aporte) * periodos } sino { (_d(aporte) * (p - decimal(1))).dividir(f - decimal(1), 30) }
+    dar (_d(capital) * p + aportes).redondear(decimales)
+}
+
+# Cuánto vale hoy una serie de pagos: el primero es ahora y los demás, uno por período. Los que
+# salen van con signo menos.
+accion valor_actual_neto(flujos: [any], tasa: any, decimales: int = 0) -> Decimal {
+    fijo f = _factor(tasa)
+    dato [suma, divisor] = [decimal(0), decimal(1)]
+    bucle x en flujos {
+        suma = suma + _d(x).dividir(divisor, 30)
+        divisor = (divisor * f).redondear(40)
+    }
+    dar suma.redondear(decimales)
+}
+
+# La tasa, en porcentaje, con la que una inversión ni gana ni pierde. Los flujos deben cambiar de
+# signo: se pone dinero y después se recibe.
+accion tasa_interna(flujos: [any]) -> float {
+    fijo pagos = map(flujos, \x => float(text(x)))
+    fijo valor = \t => reducir(reverse(pagos), 0.0, \s, x => s / (1.0 + t) + x)
+    dato [bajo, alto] = [-0.99, 0.1]
+    bucle mientras valor(bajo) * valor(alto) > 0.0 && alto < 1000000.0 { alto = alto * 2.0 + 0.1 }
+    si valor(bajo) * valor(alto) > 0.0 => fallar("Estos flujos no tienen una tasa interna: deben tener al menos una salida y una entrada")
+    bucle 200 {
+        fijo medio = (bajo + alto) / 2.0
+        si valor(bajo) * valor(medio) <= 0.0 { alto = medio } sino { bajo = medio }
+    }
+    dar math.round((bajo + alto) * 50.0, 8)
+}
+
+# ---------- Impuestos ----------
+
+# De un precio neto: { neto, impuesto, total }.
+accion impuesto_sumar(neto: any, tasa: any, decimales: int = 0) -> map {
+    fijo n = _d(neto).redondear(decimales)
+    fijo i = (n * _d(tasa) * decimal("0.01")).redondear(decimales)
+    dar { neto: n, impuesto: i, total: n + i }
+}
+
+# De un total que ya lo incluye. Neto e impuesto siempre suman el total.
+accion impuesto_separar(total: any, tasa: any, decimales: int = 0) -> map {
+    fijo t = _d(total).redondear(decimales)
+    fijo n = t.dividir(_factor(tasa), decimales)
+    dar { neto: n, impuesto: t - n, total: t }
+}
+
+# Un impuesto por tramos: [[hasta, tasa], ...], con nulo en el último. Cada parte paga la tasa de
+# su tramo:  impuesto_tramos(50000, [[10000, 0], [40000, 10], [nulo, 20]])  es 5000.
+accion impuesto_tramos(base: any, tramos: [any], decimales: int = 0) -> Decimal {
+    fijo b = _d(base)
+    dato [suma, desde] = [decimal(0), decimal(0)]
+    bucle t en tramos {
+        fijo hasta = si t[0] == nulo { b } sino { _d(t[0]) }
+        si t[0] != nulo && hasta <= desde => fallar("Los tramos van de menor a mayor")
+        fijo parte = (si b < hasta { b } sino { hasta }) - desde
+        si parte > decimal(0) { suma = suma + parte * _d(t[1]) * decimal("0.01") }
+        desde = hasta
+    }
+    dar suma.redondear(decimales)
+}
+
+# Lo que pierde de valor un bien cada año: [{ anio, pierde, vale }].
+accion depreciacion_lineal(valor: any, residual: any, anios: int, decimales: int = 0) -> [map] {
+    _revisar_plazo(anios)
+    fijo total = _d(valor) - _d(residual)
+    dar map(1..=anios, \n {
+        fijo antes = (total * (n - 1)).dividir(anios, decimales)
+        fijo ahora = (total * n).dividir(anios, decimales)
+        dar { anio: n, pierde: ahora - antes, vale: _d(valor) - ahora }
+    })
+}

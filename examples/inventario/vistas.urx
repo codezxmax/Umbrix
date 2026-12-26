@@ -1,18 +1,25 @@
 ###
   vistas.urx — Las páginas del inventario
-  Todo dato que viene de una persona pasa por e(), para que se vea como texto y nunca se
-  interprete como HTML.
+  Están escritas con html"...", que muestra todo dato como texto: nada de lo que escriba una
+  persona se interpreta como HTML. Cada página lleva además una política de contenido, para
+  que el navegador solo use el código de este programa.
+
+  'quien' es la sesión de la persona: { usuario, token }. Su token va en cada formulario, así
+  ninguna otra página puede enviarlos en su nombre.
 ###
 
+usar "std/html"
+usar "std/web"
+usar "std/session"
 usar "datos"
 
-accion e(valor) -> text => web.escape(valor)
+fijo NADIE = { usuario: "", token: "" }
 
 # 1234567.5 -> 1.234.567,5
 accion dinero(n: float) -> text {
     fijo centavos = math.round(n * 100.0)
     dato entero = text(centavos / 100)
-    dato grupos = []
+    fijo grupos = []
     bucle mientras len(entero) > 3 {
         push(grupos, cortar(entero, -3))
         entero = cortar(entero, 0, -3)
@@ -23,38 +30,40 @@ accion dinero(n: float) -> text {
     dar "$" + join(reverse(grupos), ".") + decimales
 }
 
-accion __pagina(titulo: text, contenido: text, usuario: text = "") -> text {
-    fijo barra = si usuario == "" { "" } sino {
-        """
+accion __pagina(titulo: text, contenido: Html, quien: map = NADIE) {
+    fijo nonce = csp_nonce()
+    fijo barra = si quien.usuario == "" { html"" } sino {
+        html"""
         <header>
           <a class="marca" href="/">Inventario</a>
-          <form method="post" action="/salir"><span>{e(usuario)}</span><button class="plano">Salir</button></form>
+          <form method="post" action="/salir">{csrf_html(quien.token)}<span>{quien.usuario}</span><button class="plano">Salir</button></form>
         </header>
         """
     }
-    dar """
+    fijo pagina = html"""
         <!DOCTYPE html>
         <html lang="es">
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>{e(titulo)}</title>
-        <style>{ESTILO}</style>
+        <title>{titulo}</title>
+        {html_estilo(ESTILO, nonce)}
         </head>
         <body>{barra}<main>{contenido}</main></body>
         </html>
         """
+    dar con_csp(web.html(pagina), nonce)
 }
 
-accion __aviso(error: text) -> text =>
-    si error == "" { "" } sino { "<p class=\"error\" role=\"alert\">" + e(error) + "</p>" }
+accion __aviso(error: text) -> Html =>
+    si error == "" { html"" } sino { html"<p class=\"error\" role=\"alert\">{error}</p>" }
 
-accion vista_entrada(existe_cuenta: bool, error: text = "") -> text {
+accion vista_entrada(existe_cuenta: bool, error: text = "") {
     fijo titulo = si existe_cuenta { "Entrar" } sino { "Crea tu cuenta" }
     fijo destino = si existe_cuenta { "/entrar" } sino { "/registro" }
-    fijo ayuda = si existe_cuenta { "" } sino { "<p>Será la única cuenta de este inventario.</p>" }
+    fijo ayuda = si existe_cuenta { html"" } sino { html"<p>Será la única cuenta de este inventario.</p>" }
     fijo completar = si existe_cuenta { "current-password" } sino { "new-password" }
-    dar __pagina(titulo, """
+    dar __pagina(titulo, html"""
         <section class="tarjeta entrada">
           <h1>{titulo}</h1>{ayuda}{__aviso(error)}
           <form method="post" action="{destino}">
@@ -66,31 +75,32 @@ accion vista_entrada(existe_cuenta: bool, error: text = "") -> text {
         """)
 }
 
-accion __dato(valor: text, nombre: text) -> text => "<div><dt>{nombre}</dt><dd>{valor}</dd></div>"
+accion __dato(valor: any, nombre: text) -> Html => html"<div><dt>{nombre}</dt><dd>{valor}</dd></div>"
 
-accion __fila(p) -> text {
-    fijo clase = si p.stock <= STOCK_BAJO { " class=\"bajo\"" } sino { "" }
-    dar """
-        <tr><td><a href="/productos/{p.id}">{e(p.nombre)}</a></td><td{clase}>{p.stock}</td><td>{dinero(p.precio)}</td></tr>
+accion __fila(p: any) -> Html {
+    fijo clase = si p.stock <= STOCK_BAJO { "bajo" } sino { "" }
+    dar html"""
+        <tr><td><a href="/productos/{p.id}">{p.nombre}</a></td><td class="{clase}">{p.stock}</td><td>{dinero(p.precio)}</td></tr>
         """
 }
 
-accion vista_productos(usuario: text, lista, r, busqueda: text = "", error: text = "") -> text {
-    fijo datos = __dato(text(r.productos), "Productos") + __dato(text(r.unidades), "Unidades")
-        + __dato(dinero(r.valor), "Valor total") + __dato(text(r.por_agotarse), "Por agotarse")
+accion vista_productos(quien: map, lista: [any], r: any, busqueda: text = "", error: text = "") {
     fijo tabla = si len(lista) > 0 {
-        "<table><thead><tr><th>Producto</th><th>Unidades</th><th>Precio</th></tr></thead><tbody>" + join(map(lista, __fila), "") + "</tbody></table>"
+        html"<table><thead><tr><th>Producto</th><th>Unidades</th><th>Precio</th></tr></thead><tbody>{map(lista, __fila)}</tbody></table>"
     } sino si busqueda == "" {
-        "<p class=\"vacio\">Todavía no hay productos. Agrega el primero.</p>"
+        html"<p class=\"vacio\">Todavía no hay productos. Agrega el primero.</p>"
     } sino {
-        "<p class=\"vacio\">Nada coincide con «{e(busqueda)}». <a href=\"/\">Ver todos</a></p>"
+        html"<p class=\"vacio\">Nada coincide con «{busqueda}». <a href=\"/\">Ver todos</a></p>"
     }
-    dar __pagina("Inventario", """
-        <dl class="resumen">{datos}</dl>
+    dar __pagina("Inventario", html"""
+        <dl class="resumen">
+          {__dato(r.productos, "Productos")}{__dato(r.unidades, "Unidades")}
+          {__dato(dinero(r.valor), "Valor total")}{__dato(r.por_agotarse, "Por agotarse")}
+        </dl>
         <section class="tarjeta">
           <div class="titulo">
             <h1>Productos</h1>
-            <form class="buscar"><input type="search" name="q" value="{e(busqueda)}" placeholder="Buscar" aria-label="Buscar producto"></form>
+            <form class="buscar"><input type="search" name="q" value="{busqueda}" placeholder="Buscar" aria-label="Buscar producto"></form>
             <a href="/inventario.csv">Descargar CSV</a>
           </div>
           {tabla}
@@ -98,46 +108,48 @@ accion vista_productos(usuario: text, lista, r, busqueda: text = "", error: text
         <section class="tarjeta">
           <h2>Agregar producto</h2>{__aviso(error)}
           <form class="linea" method="post" action="/productos">
+            {csrf_html(quien.token)}
             <label>Nombre <input name="nombre" required></label>
             <label>Unidades <input name="stock" type="number" min="0" value="0" required></label>
             <label>Precio <input name="precio" type="number" min="0" step="0.01" required></label>
             <button>Agregar</button>
           </form>
         </section>
-        """, usuario)
+        """, quien)
 }
 
-accion __movimiento(m) -> text {
+accion __movimiento(m: any) -> Html {
     fijo signo = si m.tipo == "Entrada" { "+" } sino { "−" }
     fijo fecha = time.format(m.fecha, "DD/MM/YYYY HH:mm")
-    dar "<tr><td>{fecha}</td><td>{e(m.usuario)}</td><td>{signo}{m.cantidad}</td></tr>"
+    dar html"<tr><td>{fecha}</td><td>{m.usuario}</td><td>{signo}{m.cantidad}</td></tr>"
 }
 
-accion vista_producto(usuario: text, p, historial, error: text = "") -> text {
+accion vista_producto(quien: map, p: any, historial: [any], error: text = "") {
     fijo tabla = si len(historial) == 0 {
-        "<p class=\"vacio\">Sin movimientos todavía.</p>"
+        html"<p class=\"vacio\">Sin movimientos todavía.</p>"
     } sino {
-        "<table><thead><tr><th>Fecha</th><th>Usuario</th><th>Unidades</th></tr></thead><tbody>" + join(map(historial, __movimiento), "") + "</tbody></table>"
+        html"<table><thead><tr><th>Fecha</th><th>Usuario</th><th>Unidades</th></tr></thead><tbody>{map(historial, __movimiento)}</tbody></table>"
     }
-    fijo botones = join(map(valores(Movimiento), \m => "<button name=\"tipo\" value=\"{m}\">Registrar {lower(text(m))}</button>"), " ")
-    dar __pagina(p.nombre, """
+    fijo botones = map(valores(Movimiento), \m => html"<button name=\"tipo\" value=\"{m}\">Registrar {lower(text(m))}</button> ")
+    dar __pagina(p.nombre, html"""
         <p><a href="/">← Productos</a></p>
         <section class="tarjeta">
-          <h1>{e(p.nombre)}</h1>
-          <dl class="resumen">{__dato(text(p.stock), "Unidades")}{__dato(dinero(p.precio), "Precio")}</dl>
+          <h1>{p.nombre}</h1>
+          <dl class="resumen">{__dato(p.stock, "Unidades")}{__dato(dinero(p.precio), "Precio")}</dl>
           {__aviso(error)}
           <form class="linea" method="post" action="/productos/{p.id}/mover">
+            {csrf_html(quien.token)}
             <label>Cantidad <input name="cantidad" type="number" min="1" value="1" required></label>
             {botones}
           </form>
         </section>
         <section class="tarjeta"><h2>Movimientos</h2>{tabla}</section>
-        <form method="post" action="/productos/{p.id}/borrar"><button class="plano peligro">Borrar producto y su historial</button></form>
-        """, usuario)
+        <form method="post" action="/productos/{p.id}/borrar">{csrf_html(quien.token)}<button class="plano peligro">Borrar producto y su historial</button></form>
+        """, quien)
 }
 
-accion vista_mensaje(usuario: text, mensaje: text) -> text =>
-    __pagina("Inventario", "<section class=\"tarjeta\"><p>{e(mensaje)}</p><p><a href=\"/\">Volver a los productos</a></p></section>", usuario)
+accion vista_mensaje(quien: map, mensaje: text) =>
+    __pagina("Inventario", html"<section class=\"tarjeta\"><p>{mensaje}</p><p><a href=\"/\">Volver a los productos</a></p></section>", quien)
 
 fijo ESTILO = '''
 :root { color-scheme: light dark; --fondo: #f4f6f8; --panel: #fff; --texto: #17212b; --suave: #5b6b7a; --linea: #dbe1e7; --marca: #1d5fd1; --mal: #b3261e; }

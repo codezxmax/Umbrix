@@ -153,10 +153,12 @@
           row.innerHTML = `
             <div class="row-left">
               <span>${it.is_dir ? "📁" : "📄"}</span>
-              <span>${it.name}</span>
+              <span></span>
             </div>
             <span class="size">${it.is_dir ? "Carpeta" : fmtSize(it.size)}</span>
           `;
+          // Un archivo puede llamarse "<img onerror=...>": su nombre se pone como texto.
+          row.querySelector(".row-left span:last-child").textContent = it.name;
           row.onclick = () => it.is_dir ? loadDir(it.path) : openFile(it.path);
           box.appendChild(row);
         });

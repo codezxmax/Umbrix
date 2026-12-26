@@ -3,6 +3,7 @@
 ###
 
 usar "std/collections"
+usar "ajenos"
 usar "arbol"
 usar "lexico"
 usar "patrones"
@@ -81,17 +82,21 @@ estructura _Analizador {
         bucle mientras verdadero {
             bucle mientras self.toma(";") {}
             si self.es(_FIN) { parar }
-            self.agregar_orden(ordenes)
+            self.agregar_orden(ordenes, verdadero)
         }
         dar ordenes
     }
 
     # Lee una orden. Si tiene un error lo anota y sigue con la próxima.
-    accion agregar_orden(self, ordenes: [Orden]) {
+    accion agregar_orden(self, ordenes: [Orden], arriba: bool = falso) {
         fijo desde = self.pos
         fijo hondura = self.hondura
         intentar {
-            push(ordenes, self.orden())
+            si arriba && self.empieza_biblioteca_de_c() {
+                bucle accion_de_c en self.biblioteca_de_c() { push(ordenes, accion_de_c) }
+            } sino {
+                push(ordenes, self.orden())
+            }
             self.exigir_separacion()
         } si_falla motivo {
             self.hondura = hondura
@@ -267,6 +272,9 @@ estructura _Analizador {
     # o de un bloque, así que un programa puede seguir usándolas para sus variables.
     accion otra_orden(self) -> ClaseOrden {
         fijo palabra = self.nombre_tras(0)
+        si self.empieza_biblioteca_de_c() {
+            error_de_sintaxis("Las funciones de C se declaran fuera de cualquier bloque", self.actual().lugar)
+        }
         si empieza_en_mayuscula(self.nombre_tras(1)) {
             si palabra == "opciones" || palabra == "enum" { dar self.orden_opciones() }
             si palabra == "contrato" || palabra == "contract" { dar self.orden_contrato() }
@@ -448,6 +456,7 @@ estructura _Analizador {
     accion orden_opciones(self) -> ClaseOrden {
         self.avanzar()
         fijo { nombre } = self.nombre("para el nombre de las opciones")
+        fijo genericos = self.genericos()
         self.exige("\{")
         fijo variantes: [Variante] = []
         bucle mientras !self.es("\}") && !self.es(_FIN) {
@@ -460,14 +469,138 @@ estructura _Analizador {
             self.toma(",")
         }
         self.exige("\}")
-        dar ClaseOrden.Opciones(nombre, variantes)
+        dar ClaseOrden.Opciones(nombre, genericos, variantes)
+    }
+
+    # 'externo "libm"'. La palabra no es especial en ningún otro lugar.
+    accion empieza_biblioteca_de_c(self) -> bool =>
+        contains(["externo", "extern"], self.nombre_tras(0)) && self.es_texto_tras(1) && self.sigue_en_la_linea()
+
+    accion es_texto_tras(self, lejos: int) -> bool => segun (self.fichas[self.pos + lejos] ?? nulo)?.clase {
+        ClaseFicha.Texto => verdadero
+        _ => falso
+    }
+
+    accion texto_entre_comillas(self, que: text) -> _Nombrado {
+        fijo lugar = self.actual().lugar
+        fijo escrito = segun self.actual().clase {
+            ClaseFicha.Texto(escrito) => escrito
+            _ => self.inesperado("Se esperaba {que} entre comillas, se encontró")
+        }
+        self.avanzar()
+        dar _Nombrado { nombre: escrito, lugar: lugar }
+    }
+
+    # Una acción por cada función de la biblioteca.
+    accion biblioteca_de_c(self) -> [Orden] {
+        self.avanzar()
+        fijo biblioteca = self.texto_entre_comillas("el nombre de la biblioteca").nombre
+        self.exige("\{")
+        fijo acciones: [Orden] = []
+        bucle mientras !self.es("\}") && !self.es(_FIN) {
+            push(acciones, self.funcion_de_c(biblioteca))
+            bucle mientras self.toma(";") || self.toma(",") {}
+        }
+        self.exige("\}")
+        dar acciones
+    }
+
+    # 'accion coseno(x: float) -> float = "cos"': el texto es su nombre en la biblioteca, si no
+    # es el mismo.
+    accion funcion_de_c(self, biblioteca: text) -> Orden {
+        fijo inicio = self.exige("accion", "'accion' con una función de la biblioteca")
+        fijo { nombre } = self.nombre("para el nombre de la acción")
+        self.exige("(")
+        fijo parametros: [Parametro] = []
+        fijo tipos: [text] = []
+        bucle mientras !self.es(")") && !self.es(_FIN) {
+            fijo parametro = self.variable("para el parámetro")
+            si alguno(parametros, \otro => otro.nombre == parametro.nombre) {
+                error_de_sintaxis("El parámetro '{parametro.nombre}' está repetido", parametro.lugar)
+            }
+            self.exige(":", "':' y el tipo de C del parámetro")
+            fijo [tipo_c, tipo] = self.tipo_de_c()
+            push(tipos, tipo_c)
+            push(parametros, Parametro { nombre: parametro.nombre, tipo: tipo, defecto: nulo, lugar: parametro.lugar })
+            si !self.toma(",") { parar }
+        }
+        self.exige(")")
+        dato da = "void"
+        dato resultado = Tipo.Simple("void")
+        si self.toma("->") {
+            fijo lugar = self.actual().lugar
+            fijo [tipo_c, tipo] = self.tipo_de_c()
+            si starts_with(tipo_c, "[") {
+                error_de_sintaxis(
+                    "Una función de C no puede dar una lista", lugar,
+                    "Declárala con '-> puntero', o pásale la lista que debe llenar"
+                )
+            }
+            da = tipo_c
+            resultado = tipo
+        }
+        fijo simbolo = si self.toma("=") {
+            self.texto_entre_comillas("el nombre de la función en la biblioteca").nombre
+        } sino {
+            nombre
+        }
+        fijo firma = "{join(tipos, ",")}->{da}"
+        dar accion_de_c(biblioteca, nombre, simbolo, parametros, firma, resultado, inicio + self.previa().lugar)
+    }
+
+    # El tipo de C, y el que tiene en Umbrix.
+    accion tipo_de_c(self) {
+        fijo en_lista = self.toma("[")
+        fijo { nombre, lugar } = self.nombre("para el tipo de C")
+        si !conoce_tipo_de_c(nombre, en_lista) {
+            fijo escrito = si en_lista { "[{nombre}]" } sino { nombre }
+            error_de_sintaxis("'{escrito}' no es un tipo de C que Umbrix conozca", lugar, ayuda_de_tipo_de_c(nombre))
+        }
+        fijo tipo = tipo_de_c(nombre)
+        si en_lista {
+            self.exige("]")
+            dar ["[{nombre}]", Tipo.Lista(tipo)]
+        }
+        si nombre == "text" && self.toma("?") { dar ["text?", Tipo.Opcional(tipo)] }
+        dar [nombre, tipo]
+    }
+
+    # 'usar python "numpy" como np' es 'fijo np = __externo("python", "numpy")'.
+    accion usar_de_otro_lenguaje(self, inicio: Lugar) -> ClaseOrden {
+        fijo lenguaje = self.nombre("para el lenguaje").nombre
+        fijo biblioteca = self.texto_entre_comillas("el nombre de la biblioteca")
+        dato nombre = biblioteca.nombre
+        si contains(["como", "as"], self.nombre_tras(0)) && self.en_la_misma_linea() {
+            self.avanzar()
+            nombre = self.variable("para la biblioteca").nombre
+        } sino si !es_nombre(nombre) {
+            error_de_sintaxis(
+                "Falta un nombre para la biblioteca \"{nombre}\"", biblioteca.lugar,
+                "Escribe: usar {lenguaje} \"{nombre}\" como otro_nombre"
+            )
+        }
+        fijo lugar = inicio + self.previa().lugar
+        fijo pedido = llamada_nativa("__externo", [
+            texto_escrito(lenguaje, lugar), texto_escrito(biblioteca.nombre, biblioteca.lugar)
+        ], lugar)
+        dar ClaseOrden.Variable(nombre, falso, nulo, pedido)
     }
 
     accion orden_usar(self) -> ClaseOrden {
-        self.avanzar()
+        fijo inicio = self.avanzar().lugar
+        si es_lenguaje(self.nombre_tras(0)) && self.es_texto_tras(1) {
+            dar self.usar_de_otro_lenguaje(inicio)
+        }
+        si !self.es_texto_tras(0) {
+            error_de_sintaxis(
+                "Se esperaba la ruta del módulo entre comillas tras 'usar', se encontró '{_mostrar_ficha(self.actual())}'",
+                self.actual().lugar,
+                "Un módulo: usar \"std/csv\". Una biblioteca de otro lenguaje: usar python \"numpy\" como np"
+            )
+        }
         fijo ruta = segun self.actual().clase {
             ClaseFicha.Texto(ruta) => ruta
-            _ => self.inesperado("Se esperaba la ruta del módulo entre comillas tras 'usar', se encontró")
+            _ => ""
         }
         self.avanzar()
         dato alias: text? = nulo
@@ -618,10 +751,27 @@ estructura _Analizador {
         self.avanzar()
         # 'csv.Tabla': un tipo de un módulo importado con 'como'.
         si self.toma(".") { nombre = "{nombre}.{self.nombre("para el tipo del módulo").nombre}" }
+        si nombre == "map" && self.toma("<") { dar Tipo.Generico("map", self.tipos_de_mapa()) }
         si !es_tipo_basico(nombre) && self.toma("<") {
             dar Tipo.Generico(nombre, self.tipos_hasta(">"))
         }
         dar Tipo.Simple(nombre)
+    }
+
+    # 'text, int>' después de 'map<'
+    accion tipos_de_mapa(self) -> [Tipo] {
+        fijo { lugar } = self.actual()
+        fijo clave = self.tipo()
+        si clave != Tipo.Simple("text") || !self.es(",") {
+            error_de_sintaxis(
+                "Las claves de un mapa siempre son 'text'", lugar,
+                "Escribe el tipo de sus valores así: map<text, int>"
+            )
+        }
+        self.avanzar()
+        fijo valor = self.tipo()
+        self.exige(">")
+        dar [clave, valor]
     }
 
     accion tipos_hasta(self, cierra: text) -> [Tipo] {
@@ -653,6 +803,8 @@ estructura _Analizador {
                     self.exige("]")
                     izquierda = self.expr(ClaseExpr.Indice(izquierda, indice), inicio)
                 }
+                # 'html"<p>\{nombre\}</p>"': el texto es para la acción que se acaba de nombrar.
+                _ si self.actual().etiquetado => izquierda = self.texto_etiquetado(izquierda, inicio)
                 # Nada más empieza con un punto, así que '.campo' también puede ir en otra línea.
                 "." | "?." => izquierda = self.campo(izquierda, inicio)
                 "??" | "si_falla" si minima <= 1 => {
@@ -665,7 +817,14 @@ estructura _Analizador {
                 }
                 "|>" si minima <= 2 => {
                     self.avanzar()
-                    izquierda = self.expr(_pasar_a(izquierda, self.expresion(3)), inicio)
+                    fijo destino = self.expresion(3)
+                    si _es_texto_etiquetado(destino) {
+                        error_de_sintaxis(
+                            "Un texto con etiqueta no recibe valores con '|>'", destino.lugar,
+                            "Pon el valor dentro del texto, entre llaves: html\"<p>\{valor\}</p>\""
+                        )
+                    }
+                    izquierda = self.expr(_pasar_a(izquierda, destino), inicio)
                 }
                 _ => {
                     si !contains(_FUERZAS, signo) || _FUERZAS[signo] < minima { parar }
@@ -698,7 +857,7 @@ estructura _Analizador {
             fijo lugar = self.avanzar().lugar
             fijo argumentos = [izquierda, derecha, self.expresion(fuerza)]
             si con_fin { push(argumentos, Expr { clase: ClaseExpr.Logico(verdadero), lugar: lugar }) }
-            dar _llamada_nativa("__rango", argumentos, inicio + self.previa().lugar)
+            dar llamada_nativa("__rango", argumentos, inicio + self.previa().lugar)
         }
         si con_fin && self.en_patron { dar self.expr(ClaseExpr.Binaria(izquierda, "..=", derecha), inicio) }
         dato fin = derecha
@@ -748,6 +907,34 @@ estructura _Analizador {
         }
         self.exige(")")
         dar ClaseExpr.Llamada(funcion, argumentos)
+    }
+
+    # 'etiqueta"a \{x\} b"' es 'etiqueta(["a ", " b"], [x])': las partes fijas, siempre una más
+    # que los valores, y los valores tal como están.
+    accion texto_etiquetado(self, etiqueta: Expr, inicio: Lugar) -> Expr {
+        fijo { clase, lugar } = self.avanzar()
+        fijo partes = segun clase {
+            ClaseFicha.Texto(valor) => [Parte.Literal(valor)]
+            ClaseFicha.Plantilla(piezas) => map(piezas, \pieza => _a_parte(pieza, lugar))
+            _ => []
+        }
+        fijo fijas = [""]
+        fijo valores: [Expr] = []
+        bucle parte en partes {
+            segun parte {
+                Parte.Literal(texto) => {
+                    pop(fijas)
+                    push(fijas, texto)
+                }
+                Parte.Valor(valor) => {
+                    push(valores, valor)
+                    push(fijas, "")
+                }
+            }
+        }
+        fijo textos = map(fijas, \fija => Expr { clase: ClaseExpr.Texto(fija), lugar: lugar })
+        fijo listas = map([textos, valores], \lista => Expr { clase: ClaseExpr.Lista(lista), lugar: lugar })
+        dar self.expr(ClaseExpr.Llamada(etiqueta, listas), inicio)
     }
 
     # 'nombre: valor' o un elemento
@@ -969,11 +1156,6 @@ accion _tiene_llamadas(expr: Expr) -> bool {
     dar hay
 }
 
-accion _llamada_nativa(nombre: text, argumentos: [Expr], lugar: Lugar) -> Expr {
-    fijo nativa = Expr { clase: ClaseExpr.Nombre(nombre), lugar: lugar }
-    dar Expr { clase: ClaseExpr.Llamada(nativa, argumentos), lugar: lugar }
-}
-
 # El valor de 'x |> f(_, _)', que se calcula una sola vez.
 fijo _PASADO = "__valor"
 
@@ -985,6 +1167,18 @@ accion _pasar_a(valor: Expr, destino: Expr) -> ClaseExpr => segun destino.clase 
     ClaseExpr.Llamada(funcion, argumentos) si alguno(argumentos, _es_hueco) => _pasar_varias_veces(valor, destino, funcion, argumentos)
     ClaseExpr.Llamada(funcion, argumentos) => ClaseExpr.Llamada(funcion, [valor, ...argumentos])
     _ => ClaseExpr.Llamada(destino, [valor])
+}
+
+# En una llamada escrita a mano, dos listas nunca están en el mismo lugar.
+accion _es_texto_etiquetado(expr: Expr) -> bool => segun expr.clase {
+    ClaseExpr.Llamada(_, [partes, valores]) =>
+        _es_lista(partes) && _es_lista(valores) && partes.lugar == valores.lugar
+    _ => falso
+}
+
+accion _es_lista(expr: Expr) -> bool => segun expr.clase {
+    ClaseExpr.Lista => verdadero
+    _ => falso
 }
 
 accion _pasar_varias_veces(valor: Expr, destino: Expr, funcion: Expr, argumentos: [Expr]) -> ClaseExpr {
@@ -1023,7 +1217,7 @@ accion _con_formato(valor: Expr, formato: text?) -> Expr {
         error_de_sintaxis("Formato desconocido '{formato}'", valor.lugar, _AYUDA_DE_FORMATO)
     }
     fijo como = Expr { clase: ClaseExpr.Texto(formato), lugar: valor.lugar }
-    dar _llamada_nativa("__formatear", [valor, como], valor.lugar)
+    dar llamada_nativa("__formatear", [valor, como], valor.lugar)
 }
 
 # La expresión de una interpolación. Si no se conoce su lugar, todo se señala en el texto.

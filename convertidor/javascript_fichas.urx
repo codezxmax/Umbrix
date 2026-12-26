@@ -1,0 +1,327 @@
+###
+  Fichas de JavaScript y TypeScript: separa el código en palabras, números, textos, plantillas,
+  expresiones regulares y signos. Los comentarios quedan aparte, por su línea.
+###
+
+usar "arbol"
+
+estructura FichaJs {
+    # "nombre", "numero", "texto", "plantilla", "regular", "signo", "privado" o "fin"
+    clase: text,
+    texto: text,
+    linea: int,
+    # Hay un salto de línea antes: ahí puede terminar una orden sin ';'.
+    tras_salto: bool = falso,
+    # De una plantilla: sus textos y, entre ellos, las fichas de cada ${...}.
+    partes: [any] = [],
+    # De una expresión regular: lo que va después de la última barra.
+    marcas: text = ""
+}
+
+estructura FichasJs {
+    fichas: [FichaJs],
+    solos: map,
+    al_lado: map
+}
+
+fijo _SIGNOS = [
+    ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "=>", "==", "!=", "<=", ">=", "&&",
+    "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**", "\{", "\}", "(", ")",
+    "[", "]", ";", ",", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "!", "~", "?", ":", "=", ".", "@"
+]
+
+# Después de estas palabras empieza una expresión: ahí '/' abre una expresión regular.
+fijo _ANTES_DE_EXPRESION = [
+    "return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do", "await", "yield", "instanceof"
+]
+
+accion leer_javascript(codigo: text) -> FichasJs {
+    fijo lector = _LectorJs { letras: split(replace(codigo, "\r\n", "\n"), "") }
+    si starts_with(codigo, "#!") { lector.hasta_salto() }
+    lector.fichas_hasta("")
+    lector.agregar("fin", "el final del archivo")
+    dar FichasJs { fichas: lector.fichas, solos: lector.solos, al_lado: lector.al_lado }
+}
+
+accion _es_letra(letra: text) -> bool => regex.is_match("^[\\w$]$", letra) || letra > "~"
+
+accion _es_cifra(letra: text) -> bool => letra != "" && contains("0123456789", letra)
+
+estructura _LectorJs {
+    letras: [text],
+    pos: int = 0,
+    linea: int = 1,
+    fichas: [FichaJs] = [],
+    tras_salto: bool = falso,
+    solos: map = {},
+    al_lado: map = {},
+    hondo: int = 0
+
+    accion letra(self, lejos: int = 0) -> text => self.letras[self.pos + lejos] ?? ""
+
+    accion trozo(self, desde: int, hasta: int) -> text => join(cortar(self.letras, desde, hasta), "")
+
+    accion agregar(self, clase: text, texto: text) {
+        push(self.fichas, FichaJs { clase: clase, texto: texto, linea: self.linea, tras_salto: self.tras_salto })
+        self.tras_salto = falso
+    }
+
+    accion hasta_salto(self) { bucle mientras self.pos < len(self.letras) && self.letra() != "\n" { self.pos += 1 } }
+
+    # Hasta el final, o hasta la llave que cierra un ${...}.
+    accion fichas_hasta(self, cierre: text) {
+        dato abiertas = 0
+        bucle mientras self.pos < len(self.letras) {
+            fijo letra = self.letra()
+            si cierre != "" && letra == "\}" && abiertas == 0 { dar }
+            si letra == "\{" { abiertas += 1 }
+            si letra == "\}" { abiertas -= 1 }
+            self.ficha(letra)
+        }
+        si cierre != "" { error_de_origen("falta cerrar un $\{ en una plantilla", self.linea) }
+    }
+
+    accion ficha(self, letra: text) {
+        fijo desde = self.pos
+        si letra == "\n" {
+            self.pos += 1
+            self.linea += 1
+            self.tras_salto = verdadero
+            dar
+        }
+        si contains(" \t\r", letra) || contains([caracter(12), caracter(160), caracter(65279)], letra) {
+            self.pos += 1
+            dar
+        }
+        si letra == "/" && self.letra(1) == "/" {
+            self.hasta_salto()
+            self.comentario([trim(self.trozo(desde + 2, self.pos))], self.linea)
+            dar
+        }
+        si letra == "/" && self.letra(1) == "*" {
+            self.comentario_largo()
+            dar
+        }
+        si letra == "/" && self.empieza_expresion() {
+            self.regular()
+            dar
+        }
+        si _es_cifra(letra) || (letra == "." && _es_cifra(self.letra(1))) {
+            self.numero()
+            dar
+        }
+        si letra == "\"" || letra == "'" {
+            self.texto(letra)
+            dar
+        }
+        si letra == "`" {
+            self.plantilla()
+            dar
+        }
+        si _es_letra(letra) || (letra == "#" && self.letra(1) != "" && _es_letra(self.letra(1))) {
+            self.pos += 1
+            bucle mientras self.letra() != "" && _es_letra(self.letra()) { self.pos += 1 }
+            # Un campo privado, '#saldo', se llama '_saldo'.
+            self.agregar("nombre", replace(self.trozo(desde, self.pos), "#", "_"))
+            dar
+        }
+        bucle signo en _SIGNOS {
+            si letra == cortar(signo, 0, 1) && self.trozo(desde, desde + len(signo)) == signo {
+                # 'a ? .5 : 1' no es '?.'.
+                si signo == "?." && _es_cifra(self.letra(2)) { seguir }
+                self.pos += len(signo)
+                self.agregar("signo", signo)
+                dar
+            }
+        }
+        error_de_origen("no se entiende '{letra}'", self.linea)
+    }
+
+    # Una '/' es una división después de un valor, y si no abre una expresión regular.
+    accion empieza_expresion(self) -> bool {
+        si len(self.fichas) == 0 { dar verdadero }
+        fijo ultima = self.fichas[len(self.fichas) - 1]
+        dar segun ultima.clase {
+            "nombre" => contains(_ANTES_DE_EXPRESION, ultima.texto)
+            "signo" => !contains([")", "]", "\}", "++", "--"], ultima.texto)
+            _ => falso
+        }
+    }
+
+    accion comentario(self, lineas: [text], linea: int) {
+        fijo solo = len(self.fichas) == 0 || self.tras_salto
+        # Lo que solo le habla a una herramienta de JavaScript no dice nada en Umbrix.
+        fijo utiles = filter(lineas, \l => !regex.is_match("^(eslint|@ts-|prettier-|istanbul|jshint|<reference)", l))
+        si len(utiles) == 0 { dar }
+        si solo { self.solos[text(linea)] = utiles } sino { self.al_lado[text(linea)] = join(utiles, " ") }
+    }
+
+    accion comentario_largo(self) {
+        fijo linea = self.linea
+        fijo desde = self.pos + 2
+        self.pos += 2
+        bucle mientras !(self.letra() == "*" && self.letra(1) == "/") {
+            si self.letra() == "" { error_de_origen("falta cerrar un comentario", linea) }
+            si self.letra() == "\n" { self.linea += 1 }
+            self.pos += 1
+        }
+        fijo lineas = map(split(self.trozo(desde, self.pos), "\n"), \l => trim(regex.replace("^\\s*\\*+ ?", "", l)))
+        self.pos += 2
+        dato desde_linea = 0
+        dato hasta_linea = len(lineas)
+        bucle mientras desde_linea < hasta_linea && lineas[desde_linea] == "" { desde_linea += 1 }
+        bucle mientras hasta_linea > desde_linea && lineas[hasta_linea - 1] == "" { hasta_linea -= 1 }
+        fijo hay_mas = self.linea != linea
+        self.comentario(cortar(lineas, desde_linea, hasta_linea), self.linea)
+        si hay_mas { self.tras_salto = verdadero }
+    }
+
+    accion numero(self) {
+        fijo desde = self.pos
+        si self.letra() == "0" && self.letra(1) != "" && contains("xXbBoO", self.letra(1)) {
+            self.pos += 2
+            bucle mientras regex.is_match("^[0-9a-fA-F_]$", self.letra()) { self.pos += 1 }
+        } sino {
+            bucle mientras regex.is_match("^[0-9_.]$", self.letra()) { self.pos += 1 }
+            si contains(["e", "E"], self.letra()) && regex.is_match("^[-+0-9]$", self.letra(1)) {
+                self.pos += 2
+                bucle mientras _es_cifra(self.letra()) { self.pos += 1 }
+            }
+        }
+        fijo escrito = replace(self.trozo(desde, self.pos), "_", "")
+        # Un entero grande, '10n', es un entero.
+        si self.letra() == "n" { self.pos += 1 }
+        si regex.is_match("^0[xXoObB]$", escrito) { error_de_origen("falta el número después de '{escrito}'", self.linea) }
+        self.agregar("numero", escrito)
+    }
+
+    accion texto(self, comilla: text) {
+        fijo linea = self.linea
+        self.pos += 1
+        fijo desde = self.pos
+        bucle mientras self.letra() != comilla {
+            si self.letra() == "" || self.letra() == "\n" { error_de_origen("falta cerrar un texto", linea) }
+            si self.letra() == "\\" {
+                self.pos += 1
+                si self.letra() == "\n" { self.linea += 1 }
+            }
+            self.pos += 1
+        }
+        fijo escrito = self.trozo(desde, self.pos)
+        self.pos += 1
+        self.agregar("texto", sin_escapes_js(escrito, linea))
+    }
+
+    accion plantilla(self) {
+        fijo linea = self.linea
+        fijo tras_salto = self.tras_salto
+        fijo partes: [any] = []
+        self.pos += 1
+        self.hondo += 1
+        si self.hondo > 40 { error_de_origen("hay demasiadas plantillas una dentro de otra", linea) }
+        dato desde = self.pos
+        bucle mientras self.letra() != "`" {
+            si self.letra() == "" { error_de_origen("falta cerrar una plantilla", linea) }
+            si self.letra() == "$" && self.letra(1) == "\{" {
+                push(partes, sin_escapes_js(self.trozo(desde, self.pos), linea))
+                self.pos += 2
+                fijo afuera = self.fichas
+                self.fichas = []
+                self.fichas_hasta("\}")
+                self.agregar("fin", "el final de $\{\}")
+                push(partes, self.fichas)
+                self.fichas = afuera
+                self.pos += 1
+                desde = self.pos
+                seguir
+            }
+            si self.letra() == "\n" { self.linea += 1 }
+            si self.letra() == "\\" {
+                self.pos += 1
+                si self.letra() == "\n" { self.linea += 1 }
+            }
+            self.pos += 1
+        }
+        push(partes, sin_escapes_js(self.trozo(desde, self.pos), linea))
+        self.pos += 1
+        self.hondo -= 1
+        push(self.fichas, FichaJs { clase: "plantilla", texto: "`", linea: linea, tras_salto: tras_salto, partes: partes })
+        self.tras_salto = falso
+    }
+
+    accion regular(self) {
+        self.pos += 1
+        fijo desde = self.pos
+        dato en_corchetes = falso
+        bucle mientras self.letra() != "/" || en_corchetes {
+            si self.letra() == "" || self.letra() == "\n" { error_de_origen("falta cerrar una expresión regular", self.linea) }
+            si self.letra() == "[" { en_corchetes = verdadero }
+            si self.letra() == "]" { en_corchetes = falso }
+            si self.letra() == "\\" { self.pos += 1 }
+            self.pos += 1
+        }
+        fijo patron = self.trozo(desde, self.pos)
+        self.pos += 1
+        fijo inicio = self.pos
+        bucle mientras regex.is_match("^[a-z]$", self.letra()) { self.pos += 1 }
+        push(self.fichas, FichaJs {
+            clase: "regular", texto: patron, linea: self.linea, tras_salto: self.tras_salto, marcas: self.trozo(inicio, self.pos)
+        })
+        self.tras_salto = falso
+    }
+}
+
+fijo _ESCAPES = {
+    "n": "\n", "t": "\t", "r": "\r", "b": caracter(8), "f": caracter(12), "v": caracter(11), "0": caracter(0), "\n": ""
+}
+
+# El texto que valen unas letras escritas entre comillas.
+accion sin_escapes_js(escrito: text, linea: int) -> text {
+    si !contains(escrito, "\\") { dar escrito }
+    fijo letras = split(escrito, "")
+    fijo salida: [text] = []
+    # La primera mitad de una letra que JavaScript escribe en dos partes, como los emojis.
+    dato mitad = 0
+    dato i = 0
+    bucle mientras i < len(letras) {
+        si letras[i] != "\\" {
+            push(salida, letras[i])
+            i += 1
+            seguir
+        }
+        fijo que = letras[i + 1] ?? ""
+        i += 2
+        si contains(_ESCAPES, que) {
+            push(salida, _ESCAPES[que])
+            seguir
+        }
+        si que != "x" && que != "u" {
+            push(salida, que)
+            seguir
+        }
+        dato cifras = join(cortar(letras, i, i + (si que == "x" { 2 } sino { 4 })), "")
+        si (letras[i] ?? "") == "\{" {
+            fijo cierre = posicion(cortar(letras, i), "\}")
+            cifras = join(cortar(letras, i + 1, i + cierre), "")
+            i += cierre + 1
+        } sino {
+            i += len(cifras)
+        }
+        fijo valor = _en_base_16(cifras, linea)
+        si valor >= 55296 && valor < 56320 {
+            mitad = valor
+        } sino si valor >= 56320 && valor < 57344 {
+            si mitad == 0 { error_de_origen("un escape \\u no es una letra completa", linea) }
+            push(salida, caracter((mitad - 55296) * 1024 + (valor - 56320) + 65536))
+            mitad = 0
+        } sino {
+            push(salida, caracter(valor) ?? error_de_origen("un escape no es una letra que exista", linea))
+        }
+    }
+    dar join(salida, "")
+}
+
+accion _en_base_16(cifras: text, linea: int) -> int {
+    si !regex.is_match("^[0-9a-fA-F]\{1,8\}$", cifras) { error_de_origen("un escape no está bien escrito", linea) }
+    dar reducir(split(lower(cifras), ""), 0, \total, c => total * 16 + posicion("0123456789abcdef", c))
+}

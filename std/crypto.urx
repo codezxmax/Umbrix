@@ -3,9 +3,40 @@
 
   SHA-256 sirve para comprobar que algo no cambió. Para guardar claves usa auth_hash() de
   std/auth, y para códigos secretos crypto.random_hex(32).
+
+  Muchos servicios avisan de lo que pasa con un pedido a tu servidor (un "webhook") y lo firman
+  con un secreto que solo conocen los dos. Así se comprueba que de verdad viene de ellos:
+
+    si !firma_valida(os.env("GITHUB_SECRETO"), req.body, req.headers["x-hub-signature-256"] ?? "") {
+        dar web.status(401, "Firma inválida")
+    }
 ###
 
 accion sha256(texto: text) -> text => crypto.sha256(texto)
 accion base64_codificar(texto: text) -> text => crypto.b64_encode(texto)
 accion base64_decodificar(b64: text) -> text => crypto.b64_decode(b64)
 accion uuid_nuevo() -> text => crypto.uuid()
+
+# HMAC-SHA256 en hexadecimal: la firma de un mensaje con un secreto.
+accion firma_sha256(secreto: text, mensaje: any) -> text {
+    fijo escrita = bytes.de_texto(secreto)
+    fijo clave = bytes.a_lista(si len(escrita) > 64 { bytes.de_hex(bytes.sha256(escrita)) } sino { escrita })
+    fijo completa = [...clave, ...map(len(clave)..64, \_i => 0)]
+    fijo con = \relleno => bytes.de_lista(map(completa, \x => bits.xor(x, relleno)))
+    fijo adentro = bytes.sha256(bytes.unir([con(0x36), si type_of(mensaje) == "text" { bytes.de_texto(mensaje) } sino { mensaje }]))
+    dar bytes.sha256(bytes.unir([con(0x5c), bytes.de_hex(adentro)]))
+}
+
+# Si la firma es de ese mensaje. Acepta "sha256=..." como la mandan GitHub y otros.
+accion firma_valida(secreto: any, mensaje: any, firma: text) -> bool {
+    si secreto == nulo || secreto == "" { fallar("Falta el secreto para comprobar la firma") }
+    fijo dada = lower(regex.replace("^(sha256|v0|v1)=", "", trim(firma)))
+    dar textos_iguales(firma_sha256(secreto, mensaje), dada)
+}
+
+# Compara dos secretos tardando siempre lo mismo, para que el tiempo no dé pistas.
+accion textos_iguales(a: text, b: text) -> bool {
+    fijo x = bytes.a_lista(bytes.de_hex(bytes.sha256(a)))
+    fijo y = bytes.a_lista(bytes.de_hex(bytes.sha256(b)))
+    dar reducir(0..32, 0, \distintos, i => bits.o(distintos, bits.xor(x[i], y[i]))) == 0
+}

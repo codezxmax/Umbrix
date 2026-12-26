@@ -1,0 +1,74 @@
+###
+  Lo que un programa toma de otros lenguajes: 'usar python "numpy" como np' y las funciones de
+  una biblioteca de C, 'externo "libm" \{ accion cos(x: float) -> float \}'. Se escriben como
+  llamadas a nativas, así que las demás partes del compilador no tienen que conocerlos.
+###
+
+usar "arbol"
+
+# Las palabras que dicen de dónde viene una biblioteca.
+accion es_lenguaje(palabra: text) -> bool => contains(["python", "py", "js", "javascript", "node"], palabra)
+
+# Los tipos de C que una función puede llevar o dar, y cómo los ve Umbrix.
+fijo _TIPOS_DE_C = {
+    "int": "int", "int8": "int", "int16": "int", "int32": "int", "int64": "int", "uint8": "int",
+    "uint16": "int", "uint32": "int", "uint64": "int", "float": "float", "float32": "float",
+    "bool": "bool", "text": "text", "puntero": "any"
+}
+
+# Lo que alguien copia de la documentación en C.
+fijo _PALABRAS_DE_C = {
+    "char": "int8", "double": "float", "long": "int64", "short": "int16", "size_t": "uint64",
+    "ssize_t": "int64", "unsigned": "uint32", "void": "puntero"
+}
+
+accion conoce_tipo_de_c(nombre: text, en_lista: bool) -> bool {
+    fijo tipo = _TIPOS_DE_C[nombre] ?? ""
+    dar si en_lista { tipo == "int" || tipo == "float" } sino { tipo != "" }
+}
+
+accion ayuda_de_tipo_de_c(nombre: text) -> text {
+    fijo propio = _PALABRAS_DE_C[nombre] ?? ""
+    si propio != "" { dar "El '{nombre}' de C se escribe '{propio}' en Umbrix" }
+    dar "Hay: {join(claves(_TIPOS_DE_C), ", ")}, y listas de números como [float]"
+}
+
+accion tipo_de_c(nombre: text) -> Tipo => Tipo.Simple(_TIPOS_DE_C[nombre])
+
+accion llamada_nativa(nombre: text, argumentos: [Expr], lugar: Lugar) -> Expr {
+    fijo nativa = Expr { clase: ClaseExpr.Nombre(nombre), lugar: lugar }
+    dar Expr { clase: ClaseExpr.Llamada(nativa, argumentos), lugar: lugar }
+}
+
+accion texto_escrito(texto: text, lugar: Lugar) -> Expr => Expr { clase: ClaseExpr.Texto(texto), lugar: lugar }
+
+# La acción de Umbrix que llama a una función de C.
+accion accion_de_c(
+    biblioteca: text, nombre: text, simbolo: text, parametros: [Parametro], firma: text, resultado: Tipo, lugar: Lugar
+) -> Orden {
+    fijo dados = map(parametros, \p => Expr { clase: ClaseExpr.Nombre(p.nombre), lugar: lugar })
+    fijo llamada = llamada_nativa("__externo_c", [
+        texto_escrito(biblioteca, lugar), texto_escrito(simbolo, lugar), texto_escrito(firma, lugar),
+        Expr { clase: ClaseExpr.Lista(dados), lugar: lugar }
+    ], lugar)
+    fijo funcion = Funcion {
+        nombre: nombre, parametros: parametros, resultado: resultado,
+        cuerpo: [Orden { clase: ClaseOrden.Dar(llamada), lugar: lugar }], lugar: lugar
+    }
+    dar Orden { clase: ClaseOrden.Accion(funcion), lugar: lugar }
+}
+
+# Los nombres que un archivo les da a bibliotecas de otros lenguajes, que solo él puede usar.
+accion nombres_ajenos(ordenes: [Orden]) -> [text] {
+    fijo nombres: [text] = []
+    bucle orden en ordenes {
+        segun orden.clase {
+            ClaseOrden.Variable(nombre, _, _, valor) => segun valor.clase {
+                ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("__externo") }, _) => push(nombres, nombre)
+                _ => {}
+            }
+            _ => {}
+        }
+    }
+    dar nombres
+}

@@ -1,0 +1,442 @@
+###
+  Plan de las variables: en Python una variable existe en toda su acción, y en Umbrix solo en el
+  bloque donde se declara. Aquí se decide dónde declarar cada una y si cambia.
+###
+
+usar "arbol"
+
+# Una aparición de una variable. El camino alterna órdenes y bloques: ["3.0", "si", "4.0"] es la
+# primera orden del bloque 'si' de la orden de la línea 3.
+estructura _Aparicion {
+    camino: [text],
+    escribe: bool,
+    # Está en una acción de adentro, que se ejecuta después.
+    despues: bool
+}
+
+# Dónde se declara cada variable. Las claves son "camino:nombre".
+estructura Plan {
+    # Se declara al recibir su valor, con 'fijo' o 'dato'.
+    declaran: map = {},
+    # Las que se declaran así en cada lugar.
+    nacen: map = {},
+    # Las que se declaran antes de una orden, porque nacen dentro de ella y se usan después.
+    antes: map = {},
+    # Todas las variables de la acción, y cuántas veces se declara cada una: 'for i' en dos
+    # bucles son dos variables.
+    veces: map = {}
+
+    accion tiene(self, nombre: text) -> bool => contains(self.veces, nombre)
+}
+
+accion lugar_de(camino: [text]) -> text => join(camino, "/")
+
+# Las variables de una acción, o del programa. 'ajenas' son las que no le pertenecen: sus
+# parámetros y las de 'global'. En JavaScript cada bloque tiene sus variables, salvo las de 'var',
+# que vienen en 'de_la_accion'. En Python todas son de la acción: ahí es nulo.
+accion planear(cuerpo: [Orden], ajenas: [text], de_la_accion: any = nulo) -> Plan {
+    fijo visita = _Visita { ajenas: ajenas }
+    visita.ordenes(cuerpo, [])
+    fijo plan = Plan {}
+    bucle nombre, apariciones en visita.apariciones {
+        si len(filter(apariciones, \a => a.escribe)) == 0 { seguir }
+        plan.veces[nombre] = 0
+        fijo es_del_bloque = de_la_accion != nulo && !contains(de_la_accion, nombre)
+        _Reparto { nombre: nombre, plan: plan, completas: visita.completas, es_del_bloque: es_del_bloque }.repartir([], apariciones)
+    }
+    dar plan
+}
+
+estructura _Reparto {
+    nombre: text,
+    plan: Plan,
+    # Las órdenes que siempre pasan por uno de estos bloques: 'si' con 'sino'.
+    completas: map,
+    es_del_bloque: bool
+
+    # El bloque de una sola orden donde está todo, también lo de las acciones de adentro.
+    accion unico_bloque(self, base: [text], apariciones: [_Aparicion]) -> [text]? {
+        si !self.es_del_bloque { dar nulo }
+        fijo primero = apariciones[0].camino
+        si len(primero) <= len(base) + 2 { dar nulo }
+        fijo adentro = cortar(primero, 0, len(base) + 2)
+        dar si len(filter(apariciones, \a => cortar(a.camino, 0, len(adentro)) != adentro)) == 0 { adentro } sino { nulo }
+    }
+
+    # Las apariciones de cada orden de un bloque, en su orden.
+    accion grupos(self, base: [text], apariciones: [_Aparicion]) -> [[_Aparicion]] {
+        fijo grupos: [[_Aparicion]] = []
+        dato anterior = ""
+        bucle a en apariciones {
+            fijo orden = a.camino[len(base)]
+            si orden != anterior { push(grupos, []) }
+            push(grupos[len(grupos) - 1], a)
+            anterior = orden
+        }
+        dar grupos
+    }
+
+    # La primera orden que la usa le da un valor.
+    accion es_directa(self, base: [text], grupo: [_Aparicion]) -> bool =>
+        grupo[0].escribe && len(grupo[0].camino) == len(base) + 1
+
+    accion por_bloque(self, base: [text], grupo: [_Aparicion]) -> map {
+        fijo bloques = {}
+        bucle a en grupo {
+            si len(a.camino) <= len(base) + 1 { dar {} }
+            fijo cual = a.camino[len(base) + 1]
+            si !contains(bloques, cual) { bloques[cual] = [] }
+            push(bloques[cual], a)
+        }
+        dar bloques
+    }
+
+    # Todo lo que pasa con la variable en esa orden empieza dándole un valor ahí mismo, así que
+    # cada bloque puede tener la suya.
+    accion es_propia(self, base: [text], grupo: [_Aparicion]) -> bool {
+        fijo bloques = self.por_bloque(base, grupo)
+        si len(bloques) == 0 { dar falso }
+        fijo orden = grupo[0].camino[len(base)]
+        dar len(filter(claves(bloques), \cual => !self.cabe([...base, orden, cual], bloques[cual]))) == 0
+    }
+
+    # Sea cual sea el camino, sale de esa orden con un valor.
+    accion siempre_escribe(self, base: [text], grupo: [_Aparicion]) -> bool {
+        fijo bloques = self.por_bloque(base, grupo)
+        fijo orden = grupo[0].camino[len(base)]
+        fijo necesarios = self.completas[lugar_de([...base, orden])] ?? []
+        si len(necesarios) == 0 || len(bloques) == 0 { dar falso }
+        bucle cual en necesarios {
+            fijo suyas = bloques[cual] ?? []
+            si len(suyas) == 0 { dar falso }
+            fijo adentro = [...base, orden, cual]
+            fijo primero = self.grupos(adentro, suyas)[0]
+            si !self.es_directa(adentro, primero) && !self.siempre_escribe(adentro, primero) { dar falso }
+        }
+        dar verdadero
+    }
+
+    # Si la variable se puede declarar en este bloque o más adentro.
+    accion cabe(self, base: [text], apariciones: [_Aparicion]) -> bool {
+        fijo ahora = filter(apariciones, \a => !a.despues)
+        si len(ahora) == 0 { dar falso }
+        fijo adentro = self.unico_bloque(base, apariciones)
+        si adentro != nulo && self.cabe(adentro, apariciones) { dar verdadero }
+        fijo grupos = self.grupos(base, ahora)
+        # Una acción de adentro la ve si está en este mismo bloque.
+        si len(ahora) < len(apariciones) { dar self.es_directa(base, grupos[0]) || self.siempre_escribe(base, grupos[0]) }
+        bucle grupo en grupos {
+            si self.es_directa(base, grupo) || self.siempre_escribe(base, grupo) { dar verdadero }
+            si !self.es_propia(base, grupo) { dar falso }
+        }
+        dar verdadero
+    }
+
+    accion repartir(self, base: [text], apariciones: [_Aparicion]) {
+        fijo adentro = self.unico_bloque(base, apariciones)
+        si adentro != nulo && self.cabe(adentro, apariciones) {
+            self.repartir(adentro, apariciones)
+            dar
+        }
+        fijo ahora = filter(apariciones, \a => !a.despues)
+        si !self.cabe(base, apariciones) {
+            # Se declara afuera de todo, para que conserve su valor entre las vueltas de un bucle.
+            self.declarar_antes([...base, (ahora[0] ?? apariciones[0]).camino[len(base)]])
+            dar
+        }
+        dato pendientes = ahora
+        bucle grupo en self.grupos(base, ahora) {
+            fijo orden = [...base, grupo[0].camino[len(base)]]
+            si self.es_directa(base, grupo) {
+                fijo escrituras = len(filter([...pendientes, ...filter(apariciones, \a => a.despues)], \a => a.escribe))
+                fijo lugar = lugar_de(orden)
+                self.plan.declaran["{lugar}:{self.nombre}"] = si escrituras > 1 { "dato" } sino { "fijo" }
+                self.plan.nacen[lugar] = [...(self.plan.nacen[lugar] ?? []), self.nombre]
+                self.plan.veces[self.nombre] += 1
+                dar
+            }
+            si self.siempre_escribe(base, grupo) {
+                self.declarar_antes(orden)
+                dar
+            }
+            fijo bloques = self.por_bloque(base, grupo)
+            bucle cual en claves(bloques) { self.repartir([...orden, cual], bloques[cual]) }
+            pendientes = cortar(pendientes, len(grupo))
+        }
+    }
+
+    accion declarar_antes(self, orden: [text]) {
+        fijo clave = lugar_de(orden)
+        self.plan.antes[clave] = [...(self.plan.antes[clave] ?? []), self.nombre]
+        self.plan.veces[self.nombre] += 1
+    }
+}
+
+# Un nombre para cada orden, según el lugar que ocupa.
+accion marca(orden: Orden, i: int) -> text => "{orden.linea}.{i}"
+
+# 'with open(…) as f' no necesita un bloque en Umbrix: su cuerpo queda en el mismo.
+accion abre_archivos(abiertos: [Par]) -> bool => len(filter(abiertos, \par => segun par.valor {
+    Ex.Llamada(Ex.Nombre("open"), _, _, _) => falso
+    _ => verdadero
+})) == 0
+
+accion dentro_de_con(camino: [text], i: int) -> [text] => [...cortar(camino, 0, -1), "{camino[len(camino) - 1]}w{i}"]
+
+accion tiene_asignacion(expr: Ex) -> bool => segun expr {
+    Ex.AsignaValor(_, _, _) => verdadero
+    Ex.Anonima(_) | Ex.Comprension(_, _, _, _) => falso
+    _ => len(filter(hijas_de(expr), tiene_asignacion)) > 0
+}
+
+estructura _Visita {
+    ajenas: [text],
+    # Nombre -> sus apariciones, en el orden del código.
+    apariciones: map = {},
+    completas: map = {},
+    # Nombres de una comprensión o de una acción de adentro, que tapan a los de afuera.
+    tapados: [[text]] = []
+
+    accion anotar(self, nombre: text, camino: [text], escribe: bool, despues: bool = falso) {
+        si contains(self.ajenas, nombre) || len(filter(self.tapados, \t => contains(t, nombre))) > 0 { dar }
+        si !contains(self.apariciones, nombre) { self.apariciones[nombre] = [] }
+        push(self.apariciones[nombre], _Aparicion { camino: camino, escribe: escribe, despues: despues })
+    }
+
+    accion ordenes(self, cuerpo: [Orden], camino: [text]) {
+        bucle i, orden en cuerpo { self.orden(orden, [...camino, marca(orden, i)]) }
+    }
+
+    # Las órdenes de un bloque de adentro: 'cual' lo distingue de los otros de la misma orden.
+    accion bloque(self, cuerpo: [Orden], camino: [text], cual: text) => self.ordenes(cuerpo, [...camino, cual])
+
+    accion orden(self, orden: Orden, camino: [text]) {
+        segun orden.clase {
+            Or.Asigna(destinos, op, valor, _, _) => {
+                si valor != nulo { self.expr(valor, camino) }
+                # En 'x += 1' la variable ya existía, y 'x: int' solo dice el tipo.
+                bucle destino en destinos { self.destino(destino, camino, op != "=") }
+            }
+            Or.Evalua(valor) => self.expr(valor, camino)
+            Or.Si(condicion, entonces, si_no) => {
+                si len(si_no) > 0 { self.completas[lugar_de(camino)] = ["si", "sino"] }
+                self.expr(condicion, camino)
+                self.bloque(entonces, camino, "si")
+                self.bloque(si_no, camino, "sino")
+            }
+            Or.Mientras(condicion, cuerpo, si_no) => {
+                # 'while (x := f())' da el valor al empezar cada vuelta.
+                self.expr(condicion, si tiene_asignacion(condicion) { [...camino, "cuerpo", "antes"] } sino { camino })
+                self.bloque(cuerpo, camino, "cuerpo")
+                self.bloque(si_no, camino, "sino")
+            }
+            Or.HazMientras(cuerpo, condicion) => {
+                self.bloque(cuerpo, camino, "cuerpo")
+                self.expr(condicion, camino)
+            }
+            Or.Recorre(destino, origen, cuerpo, si_no, _) => {
+                self.expr(origen, camino)
+                # Los nombres del 'for' nacen dentro de su cuerpo, en cada vuelta.
+                self.destino(destino, [...camino, "cuerpo", "for"], falso)
+                self.bloque(cuerpo, camino, "cuerpo")
+                self.bloque(si_no, camino, "sino")
+            }
+            Or.Cuenta(inicio, condicion, avance, cuerpo) => {
+                self.bloque(inicio, camino, "inicio")
+                si condicion != nulo { self.expr(condicion, camino) }
+                bucle paso en avance { self.expr(paso, camino) }
+                self.bloque(cuerpo, camino, "cuerpo")
+            }
+            Or.Define(funcion) => self.funcion(funcion, camino)
+            Or.DefineClase(definida) => {
+                bucle padre en definida.padres { self.expr(padre, camino) }
+                bucle interna en definida.cuerpo {
+                    segun interna.clase {
+                        Or.Define(funcion) => self.funcion(funcion, camino)
+                        Or.Asigna(_, _, valor, _, _) => si valor != nulo { self.expr(valor, camino) }
+                        _ => {}
+                    }
+                }
+            }
+            Or.Devuelve(valor) | Or.Lanza(valor) => si valor != nulo { self.expr(valor, camino) }
+            Or.Intenta(cuerpo, atrapados, si_no, al_final) => {
+                self.completas[lugar_de(camino)] = ["intenta", ...map(0..len(atrapados), \i => "atrapa{i}")]
+                self.bloque(cuerpo, camino, "intenta")
+                bucle i, atrapa en atrapados {
+                    push(self.tapados, si atrapa.nombre == nulo { [] } sino { [atrapa.nombre] })
+                    self.bloque(atrapa.cuerpo, camino, "atrapa{i}")
+                    pop(self.tapados)
+                }
+                self.bloque(si_no, camino, "sino")
+                self.bloque(al_final, camino, "final")
+            }
+            Or.Con(abiertos, cuerpo) => {
+                bucle abierto en abiertos {
+                    self.expr(abierto.valor, camino)
+                    si abierto.clave != nulo { self.destino(abierto.clave, camino, falso) }
+                }
+                si abre_archivos(abiertos) {
+                    bucle i, interna en cuerpo { self.orden(interna, dentro_de_con(camino, i)) }
+                } sino {
+                    self.completas[lugar_de(camino)] = ["con"]
+                    self.bloque(cuerpo, camino, "con")
+                }
+            }
+            Or.Elige(sujeto, casos) => {
+                self.expr(sujeto, camino)
+                si len(casos) > 0 && len(nombres_de(casos[len(casos) - 1].patron)) > 0 && casos[len(casos) - 1].condicion == nulo {
+                    self.completas[lugar_de(camino)] = map(0..len(casos), \i => "caso{i}")
+                }
+                bucle i, caso en casos {
+                    fijo propios: [text] = nombres_de(caso.patron)
+                    push(self.tapados, propios)
+                    si caso.condicion != nulo { self.expr(caso.condicion, camino) }
+                    self.bloque(caso.cuerpo, camino, "caso{i}")
+                    pop(self.tapados)
+                }
+            }
+            Or.Afirma(condicion, mensaje) => {
+                self.expr(condicion, camino)
+                si mensaje != nulo { self.expr(mensaje, camino) }
+            }
+            Or.Borra(valores) => { bucle valor en valores { self.expr(valor, camino) } }
+            Or.Bloque(cuerpo) => self.bloque(cuerpo, camino, "bloque")
+            _ => {}
+        }
+    }
+
+    # Lo que usa una acción de adentro también cuenta como usado en el lugar donde se define.
+    accion funcion(self, funcion: Funcion, camino: [text]) {
+        bucle parametro en funcion.parametros { si parametro.defecto != nulo { self.expr(parametro.defecto, camino) } }
+        fijo propios = [...parametros_de(funcion), ...propias_de(funcion.cuerpo)]
+        push(self.tapados, propios)
+        fijo adentro = _Visita { ajenas: propios }
+        adentro.ordenes(funcion.cuerpo, camino)
+        si funcion.valor != nulo { adentro.expr(funcion.valor, camino) }
+        bucle nombre, apariciones en adentro.apariciones {
+            bucle a en apariciones { self.anotar(nombre, camino, a.escribe, verdadero) }
+        }
+        pop(self.tapados)
+    }
+
+    accion destino(self, destino: Ex, camino: [text], suma: bool) {
+        segun destino {
+            Ex.Nombre(nombre) => {
+                # 'x += 1' primero lee el valor.
+                si suma { self.anotar(nombre, camino, falso) }
+                self.anotar(nombre, camino, verdadero)
+            }
+            Ex.Tupla(varios) | Ex.Lista(varios) => { bucle uno en varios { self.destino(uno, camino, suma) } }
+            Ex.Esparcido(valor, _) => self.destino(valor, camino, suma)
+            Ex.ConDefecto(valor, defecto) => {
+                self.expr(defecto, camino)
+                self.destino(valor, camino, suma)
+            }
+            Ex.Mapa(entradas) => { bucle entrada en entradas { self.destino(entrada.valor, camino, suma) } }
+            _ => self.expr(destino, camino)
+        }
+    }
+
+    accion expr(self, expr: Ex, camino: [text]) {
+        segun expr {
+            Ex.Nombre(nombre) => self.anotar(nombre, camino, falso)
+            Ex.AsignaValor(destino, op, valor) => {
+                self.expr(valor, camino)
+                self.destino(destino, camino, op != "=")
+            }
+            Ex.Cambia(destino, _, _) => self.destino(destino, camino, verdadero)
+            Ex.Anonima(funcion) => self.funcion(funcion, camino)
+            Ex.Comprension(_, clave, valor, vueltas) => {
+                bucle vuelta en vueltas {
+                    self.expr(vuelta.origen, camino)
+                    push(self.tapados, nombres_de(vuelta.destino))
+                    bucle condicion en vuelta.condiciones { self.expr(condicion, camino) }
+                }
+                si clave != nulo { self.expr(clave, camino) }
+                self.expr(valor, camino)
+                bucle len(vueltas) { pop(self.tapados) }
+            }
+            _ => { bucle hija en hijas_de(expr) { self.expr(hija, camino) } }
+        }
+    }
+}
+
+accion parametros_de(funcion: Funcion) -> [text] => reducir(funcion.parametros, [], \todos, p => [...todos, ...nombres_de(p.nombre)])
+
+# Los nombres que recibe un destino: 'a, (b, *c)'.
+accion nombres_de(destino: Ex) -> [text] => segun destino {
+    Ex.Nombre(nombre) => [nombre]
+    Ex.Tupla(varios) | Ex.Lista(varios) => _todos_los_nombres(varios)
+    Ex.Esparcido(valor, _) => nombres_de(valor)
+    Ex.ConDefecto(valor, _) => nombres_de(valor)
+    Ex.Mapa(entradas) => _todos_los_nombres(map(entradas, \e => e.valor))
+    Ex.Llamada(_, datos, con_nombre, _) => _todos_los_nombres([...datos, ...map(con_nombre, \p => p.valor)])
+    Ex.Binaria(izq, _, der) => [...nombres_de(izq), ...nombres_de(der)]
+    _ => []
+}
+
+accion _todos_los_nombres(varios: [Ex]) -> [text] => reducir(varios, [], \todos, uno => [...todos, ...nombres_de(uno)])
+
+# Las variables que una acción declara: las que reciben un valor y no son 'global'.
+accion propias_de(cuerpo: [Orden]) -> [text] {
+    fijo afuera = declaradas_afuera(cuerpo)
+    fijo visita = _Visita { ajenas: afuera }
+    visita.ordenes(cuerpo, [])
+    dar filter(claves(visita.apariciones), \nombre => len(filter(visita.apariciones[nombre], \a => a.escribe && !a.despues)) > 0)
+}
+
+# Los nombres de 'global x' y 'nonlocal x' en una acción, sin entrar en las de adentro.
+accion declaradas_afuera(cuerpo: [Orden]) -> [text] {
+    fijo nombres: [text] = []
+    accion mirar(ordenes: [Orden]) {
+        bucle orden en ordenes {
+            segun orden.clase {
+                Or.DeAfuera(varios) => { bucle nombre en varios { push(nombres, nombre) } }
+                _ => { bucle bloque en bloques_de(orden) { mirar(bloque) } }
+            }
+        }
+    }
+    mirar(cuerpo)
+    dar nombres
+}
+
+# Los bloques que tiene una orden, sin los de las acciones y clases que define.
+accion bloques_de(orden: Orden) -> [[Orden]] => segun orden.clase {
+    Or.Si(_, a, b) => [a, b]
+    Or.Mientras(_, a, b) => [a, b]
+    Or.HazMientras(a, _) => [a]
+    Or.Recorre(_, _, a, b, _) => [a, b]
+    Or.Cuenta(a, _, _, b) => [a, b]
+    Or.Intenta(a, atrapados, b, c) => [a, ...map(atrapados, \x => x.cuerpo), b, c]
+    Or.Con(_, a) | Or.Bloque(a) => [a]
+    Or.Elige(_, casos) => map(casos, \caso => caso.cuerpo)
+    _ => []
+}
+
+accion _sin_nulos(varias: [any]) -> [Ex] => filter(varias, \x => x != nulo)
+
+# Las expresiones que hay directamente dentro de otra.
+accion hijas_de(expr: Ex) -> [Ex] => segun expr {
+    Ex.Plantilla(partes) => _de_partes(partes)
+    Ex.Lista(varios) | Ex.Tupla(varios) | Ex.Conjunto(varios) => varios
+    Ex.Mapa(entradas) => _de_pares(entradas)
+    Ex.Esparcido(valor, _) | Ex.Unaria(_, valor) | Ex.Espera(valor) | Ex.Campo(valor, _, _) => [valor]
+    Ex.Produce(valor, _) => _sin_nulos([valor])
+    Ex.Indice(a, b, _) | Ex.Binaria(a, _, b) | Ex.Logica(a, _, b) | Ex.ConDefecto(a, b) => [a, b]
+    Ex.Corte(a, b, c, d) => _sin_nulos([a, b, c, d])
+    Ex.Llamada(funcion, datos, con_nombre, _) => [funcion, ...datos, ...map(con_nombre, \p => p.valor)]
+    Ex.Nueva(clase, datos) => [clase, ...datos]
+    Ex.Compara(primero, resto) => [primero, ...map(resto, \r => r.valor)]
+    Ex.Eleccion(a, b, c) => [a, b, c]
+    Ex.AsignaValor(a, _, b) => [a, b]
+    Ex.Cambia(a, _, _) => [a]
+    _ => []
+}
+
+accion _de_partes(partes: [Parte]) -> [Ex] => reducir(partes, [], \todas, parte => segun parte {
+    Parte.Valor(expr, _, formato) => [...todas, expr, ..._de_partes(formato)]
+    _ => todas
+})
+
+accion _de_pares(pares: [Par]) -> [Ex] =>
+    reducir(pares, [], \todas, par => [...todas, ..._sin_nulos([par.clave, par.valor])])

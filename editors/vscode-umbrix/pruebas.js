@@ -108,6 +108,12 @@ const vscode = {
   ProcessExecution: record("process", "args", "options"),
   Task: record("definition", "scope", "name", "source", "execution"),
   TaskScope: { Workspace: 2 },
+  DebugAdapterExecutable: record("command", "args"),
+  debug: {
+    startDebugging: async (_folder, config) => sent.push(["debug", config.program]),
+    registerDebugConfigurationProvider: (_type, p) => ((providers.configuration = p), { dispose() {} }),
+    registerDebugAdapterDescriptorFactory: (_type, p) => ((providers.adapter = p), { dispose() {} }),
+  },
   tasks: { executeTask: async ({ execution }) => sent.push([execution.process, ...execution.args]) },
   commands: {
     registerCommand: (name, f) => ((commands[name] = f), { dispose() {} }),
@@ -289,6 +295,20 @@ async function main() {
   assert.deepStrictEqual(sent.at(-1), [umbrix, "test", doc.uri.fsPath]);
   settings.ruta = umbrix;
   process.env.PATH = PATH;
+
+  // Depurar: sin configuración se usa el programa abierto, y el adaptador responde.
+  await commands["umbrix.debugFile"]();
+  assert.deepStrictEqual(sent.pop(), ["debug", doc.uri.fsPath]);
+  const configuration = providers.configuration.resolveDebugConfiguration(undefined, {});
+  assert.strictEqual(configuration.program, doc.uri.fsPath);
+  const adapter = await providers.adapter.createDebugAdapterDescriptor();
+  assert.deepStrictEqual(adapter.args, ["dap"]);
+  const hello = JSON.stringify({ seq: 1, type: "request", command: "initialize", arguments: {} });
+  const { stdout } = childProcess.spawnSync(adapter.command, adapter.args, {
+    input: `Content-Length: ${hello.length}\r\n\r\n${hello}`,
+    encoding: "utf8",
+  });
+  assert.match(stdout, /"supportsConditionalBreakpoints":true/);
 
   // Si se borra el texto y se escribe otra cosa a la vez, todo llega en orden.
   doc.replace(doc.text, "fijo 🚀");

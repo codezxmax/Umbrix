@@ -1,0 +1,88 @@
+# std/excel: libros que se escriben y se leen sin otros programas.
+usar "std/test"
+usar "std/csv"
+usar "std/excel"
+
+fijo libro = excel_libro()
+fijo h = libro.hoja("Año 'uno' & más")
+h.cabeceras(["Producto", "Precio", "Fecha", "Hay"], filtro: verdadero)
+h.formato("B", "dinero").formato(3, "texto").ancho("A", 30)
+h.fila(["Pan <b>", 1990, excel_fecha("2026-03-01"), verdadero])
+h.fila(["=HYPERLINK(\"x\")", 12.5, excel_fecha("2026-03-01 23:59:58"), falso])
+h.fila([" a\n\"b\" ", excel_formula("=SUM(B2:B3)"), nulo, 9223372036854775807])
+h.poner("H9", excel_celda("lejos", negrita: verdadero, color: "#ff0000", fondo: "00FF00", alinear: "centro", borde: verdadero)).unir("A8:b8")
+libro.hoja("Dos").fila(["ñandú 😀", "_x0041_", caracter(7), "", 1.0 / 0.0 si_falla math.sqrt(-1.0)])
+libro.hoja("Vacía")
+fijo b = libro.a_bytes()
+fijo l = excel_abrir(b)
+
+test_igual("nombres", l.nombres, ["Año 'uno' & más", "Dos", "Vacía"])
+fijo m = l.matriz()
+test_igual("tamaño", [len(m), len(m[0]), len(m[8])], [9, 8, 8])
+test_igual("fila 2", cortar(m[1], 0, 4), ["Pan <b>", 1990, "2026-03-01", verdadero])
+test_igual("fila 3: el texto con = es texto", cortar(m[2], 0, 4), ["=HYPERLINK(\"x\")", 12.5, "2026-03-01 23:59:58", falso])
+test_igual("fila 4: una fórmula sin calcular", cortar(m[3], 0, 4), [" a\n\"b\" ", nulo, nulo, "9223372036854775807"])
+test_igual("celda suelta", m[8][7], "lejos")
+test_igual("textos raros", l.matriz("Dos")[0], ["ñandú 😀", "_x0041_", caracter(7), nulo, "#NUM!"])
+test_igual("hoja vacía", [l.matriz(2), l.filas(2)], [[], []])
+test_igual("como mapas", l.filas()[0], { Producto: "Pan <b>", Precio: 1990, Fecha: "2026-03-01", Hay: verdadero })
+test_igual("igual dos veces", libro.a_bytes(), b)
+test_falla("hoja que no está", \() => l.matriz("Tres"), "no tiene la hoja 'Tres'")
+
+fijo hoja_xml = zip_abrir(b).texto("xl/worksheets/sheet1.xml")
+bucle parte en ["<f>SUM(B2:B3)</f>", "state=\"frozen\"", "<autoFilter ref=\"A1:D9\"/>", "<mergeCell ref=\"A8:B8\"/>", "width=\"30\""] {
+    test_contiene("xml: {cortar(parte, 0, 14)}", hoja_xml, parte)
+}
+test_contiene("comilla para Excel", zip_abrir(b).texto("xl/styles.xml"), "quotePrefix=\"1\"")
+
+# ---------- Lo de siempre ----------
+fijo ruta = "tests/.excel ñ {crypto.random_hex(4)}.xlsx"
+test_igual("exportar", excel_exportar(["a", "b"], [{ a: "=1+1", b: 2 }, { a: nulo }], ruta), "OK")
+test_igual("leer", excel_leer(ruta), [{ a: "=1+1", b: 2 }])
+excel_exportar(["a", "b"], [{ a: "=1+1", b: 2 }], ruta, formulas: verdadero)
+test_contiene("con fórmulas", zip_abrir(ruta).texto("xl/worksheets/sheet1.xml"), "<f>1+1</f>")
+fs.remove(ruta)
+
+# ---------- Lugares ----------
+test_igual("columnas", map([0, 25, 26, 701, 702, 16383], \n => excel_columna(n)), ["A", "Z", "AA", "ZZ", "AAA", "XFD"])
+test_igual("posición", [excel_posicion("$AA$10"), excel_posicion("b1")], [[9, 26], [0, 1]])
+test_falla("posición mala", \() => excel_posicion("5B"), "no es una celda")
+test_falla("fuera de Excel", \() => libro.hojas[0].poner("XFE1", 1), "no existe en Excel")
+test_falla("nombre repetido", \() => libro.hoja("dos"), "Ya hay una hoja")
+test_falla("nombre malo", \() => libro.hoja("a/b"), "no sirve como nombre")
+test_falla("color malo", \() {
+    fijo otro = excel_libro()
+    otro.hoja("x").fila([excel_celda(1, color: "rojo")])
+    otro.a_bytes()
+}, "Un color")
+test_falla("fecha mala", \() => excel_fecha("2026-02-30"), "")
+test_falla("sin hojas", \() => excel_libro().a_bytes(), "no tiene hojas")
+
+# ---------- Libros ajenos, dañados o con malas intenciones ----------
+# Cambia una parte de un libro bueno.
+accion con_parte(nombre: text, contenido: text) -> bytes {
+    fijo viejo = zip_abrir(b)
+    fijo nuevo = zip_nuevo()
+    bucle n en viejo.nombres() { nuevo.agregar(n, si n == nombre { contenido } sino { viejo.leer(n) }) }
+    dar nuevo.a_bytes()
+}
+accion con_hoja(filas: text) -> bytes => con_parte("xl/worksheets/sheet1.xml", "<x:worksheet xmlns:x=\"u\"><x:sheetData>{filas}</x:sheetData></x:worksheet>")
+test_igual("con prefijos y sin posiciones", excel_abrir(con_hoja("<x:row><x:c><x:v>1</x:v></x:c><x:c t='inlineStr'><x:is><x:t>dos</x:t></x:is></x:c></x:row>")).matriz(), [[1, "dos"]])
+test_igual("números", excel_abrir(con_hoja("<x:row r='2'><x:c r='A2'><x:v>1E+3</x:v></x:c><x:c r='B2'><x:v>-1.5e-3</x:v></x:c><x:c r='C2' t='e'><x:v>#N/A</x:v></x:c></x:row>")).matriz()[1], [1000, -0.0015, "#N/A"])
+test_falla("celdas a millones", \() => excel_abrir(con_hoja(join(map(1..1500, \i => "<x:row r='{i}'><x:c r='XFD{i}'><x:v>1</x:v></x:c></x:row>"), ""))).matriz(), "más de 20000000 celdas")
+test_falla("fila imposible", \() => excel_abrir(con_hoja("<x:row r='99999999'/>")).matriz(), "está dañado")
+test_falla("texto que no existe", \() => excel_abrir(con_hoja("<x:row r='1'><x:c r='A1' t='s'><x:v>999</x:v></x:c></x:row>")).matriz(), "fuera de rango")
+test_falla("entidades", \() => excel_abrir(con_hoja("<x:row><x:c><x:v>&xxe;</x:v></x:c></x:row>")).matriz(), "no se conoce '&xxe;'")
+test_falla("no es un libro", \() => excel_abrir(zip_nuevo().agregar("a.txt", "x").a_bytes()), "No es un libro .xlsx")
+test_falla("sin relaciones", \() => excel_abrir(con_parte("_rels/.rels", "<Relationships/>")), "no dice cuál es su libro")
+
+# ---------- Filas de las dos formas ----------
+fijo mezcladas = "tests/.mezcladas.xlsx"
+excel_exportar(["a", "b"], [[1, "x"], { b: "y", a: 2 }, [3]], mezcladas)
+test_igual("listas y mapas", excel_leer(mezcladas), [{ a: 1, b: "x" }, { a: 2, b: "y" }, { a: 3, b: nulo }])
+fs.remove(mezcladas)
+test_igual("también en csv", csv_stringify(["a", "b"], [[1, "x;y"], { b: 2 }], ";"), "a;b\n1;\"x;y\"\n;2")
+test_falla("una fila que no lo es", \() => excel_exportar(["a"], ["x"], mezcladas), "Cada fila debe ser un mapa o una lista")
+test_falla("datos de más", \() => csv_stringify(["a"], [[1, 2]]), "solo hay 1 cabeceras")
+
+test_resumen()

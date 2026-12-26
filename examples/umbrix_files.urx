@@ -5,35 +5,47 @@
   Abre en tu navegador: http://127.0.0.1:8090
 ###
 
-act listar_directorio(req) {
-    def dir = req.query["dir"] or "."
-    def items = fs.list(dir) or []
-    def parent = path.parent(dir)
-    give web.json({
+usar "std/web"
+
+# Solo se puede ver lo que hay en esta carpeta: umbrix run examples/umbrix_files.urx documentos
+fijo RAIZ = os.args()[0] ?? "."
+
+# Da nulo si la ruta intenta salir de la carpeta ("../clave.txt") o es de algo oculto (".env").
+accion dentro(ruta: text) -> text? => si ruta == "." || ruta == "" { RAIZ } sino { ruta_segura(RAIZ, ruta) }
+
+accion listar_directorio(req: any) {
+    fijo dir = req.query["dir"] ?? "."
+    fijo carpeta = dentro(dir)
+    si carpeta == nulo => dar web.status(404, "No existe esa carpeta")
+    fijo visibles = filter(fs.list(carpeta) ?? [], \i => !starts_with(i.name, "."))
+    dar web.json({
         dir: dir,
-        parent: parent,
-        total: len(items),
-        items: items
+        parent: path.parent(dir),
+        total: len(visibles),
+        # Desde la carpeta elegida, que es como la página vuelve a pedirlas.
+        items: map(visibles, \i => { ...i, path: si dir == "." { i.name } sino { "{dir}/{i.name}" } })
     })
 }
 
-act leer_archivo(req) {
-    def ruta = req.query["path"] or ""
-    when ruta == "" => give web.status(400, "Falta parámetro ?path=")
-    def contenido = fs.read(ruta) or "[Archivo binario o demasiado grande]"
-    def info = fs.stat(ruta)
-    give web.json({
-        path: ruta,
+accion leer_archivo(req: any) {
+    fijo pedida = req.query["path"] ?? ""
+    si pedida == "" => dar web.status(400, "Falta parámetro ?path=")
+    fijo ruta = dentro(pedida)
+    si ruta == nulo => dar web.status(404, "No existe ese archivo")
+    fijo info = fs.stat(ruta)
+    dar web.json({
+        path: pedida,
         name: info.name,
         size: info.size,
-        content: contenido
+        content: fs.read(ruta) ?? "[Archivo binario o demasiado grande]"
     })
 }
 
 say "Iniciando UmbrixFiles (.urx) en http://127.0.0.1:8090 ..."
 
 web.serve(8090, {
-    "GET /": \req => web.file("examples/umbrix_files.html"),
+    "GET /": \_req => web.file("examples/umbrix_files.html"),
     "GET /api/files": listar_directorio,
     "GET /api/read": leer_archivo
-})
+    # Otra página no puede hacerse pasar por este equipo para leer tus archivos.
+}, { solo_local: verdadero })

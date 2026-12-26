@@ -45,12 +45,15 @@ Un programa es texto UTF-8, normalmente en un archivo `.urx`. Los saltos de lín
 | `bool` | `verdadero` o `falso`. |
 | `text` | Texto Unicode. Se mide y se recorre por caracteres. No se puede modificar en su lugar. |
 | `[T]` | Lista de elementos de tipo `T`. |
-| `map` | Pares de clave (texto) y valor, en el orden en que se agregaron. |
+| `map` | Pares de clave (texto) y valor, en el orden en que se agregaron. `map<text, int>` dice además de qué tipo son los valores. |
 | `accion(A, B) -> R` | Acción que recibe `A` y `B`, y da `R`. `accion` a secas admite cualquiera. |
 | `T?` | Un `T` o `nulo`. |
+| `bytes` | Datos binarios: una lista de números de 0 a 255 que ocupa un byte por cada uno. |
+| `tensor` | Muchos números en una o más dimensiones. No cambia: cada operación crea otro. |
 | `void` | Ningún valor: `nulo`. |
 | `any` | Cualquier valor, sin revisión. |
 | `Nombre` | Una estructura, unas opciones o un contrato declarados. |
+| `Nombre<int>` | Una estructura o unas opciones declaradas con tipos (`estructura Nombre<T>`), y los que recibió. |
 
 Las anotaciones son opcionales. Donde no hay, Umbrix deduce el tipo si puede, y si no lo trata como `any`. Un `int` y un `float` se comparan por su valor exacto, y al operarlos entre sí el resultado es `float`. La división de dos `int` descarta los decimales.
 
@@ -243,6 +246,19 @@ decir [r.ok, r.error]
 - Los nombres que empiezan con `_` son privados de su archivo.
 - Usar un nombre que está en dos módulos importados es un error. Se resuelve con `como`.
 
+### Bibliotecas de otros lenguajes
+
+`usar python "modulo"` y `usar node "modulo"` importan una biblioteca, o un archivo con `"./ruta"`. Siempre quedan detrás de un nombre: el que diga `como`, o el del módulo. Lo que dan es `any`. Los números, textos, listas y mapas cruzan como copias; cualquier otro valor sigue en su lenguaje, y sus campos, llamadas, índices y operadores se piden allá.
+
+`externo "biblioteca" { ... }` declara funciones de C. Cada una es una `accion` con el tipo de todos sus parámetros y sin cuerpo; `= "nombre"` dice cómo se llama en la biblioteca, si es distinto. Los tipos son `int`, `float`, `bool`, `text`, `puntero`, los enteros de tamaño fijo (`int8` a `uint64`), `float32`, y listas de números. `T?` admite un puntero nulo.
+
+```umbrix
+externo "libm" {
+    accion raiz(x: float) -> float = "sqrt"
+}
+decir raiz(9.0)
+```
+
 ## 9. Tareas y canales
 
 `paralelo { ... }` ejecuta el bloque en otro hilo, con una copia de las variables que usa. Como valor, es una tarea cuyo resultado se lee con `esperar`. El programa no termina hasta que acaban todas sus tareas.
@@ -297,15 +313,16 @@ destino     = NOMBRE [ ":" tipo ]
             | "{" nombres "}" | "[" nombres "]"
 nombres     = [ NOMBRE { "," NOMBRE } ] [ "..." NOMBRE ]
 asignacion  = lugar ("=" | "+=" | "-=" | "*=" | "/=" | "%=") expresion
-accion      = "accion" NOMBRE [ "<" NOMBRE { "," NOMBRE } ">" ] parametros [ "->" tipo ] cuerpo
+accion      = "accion" NOMBRE [ genericos ] parametros [ "->" tipo ] cuerpo
+genericos   = "<" NOMBRE { "," NOMBRE } ">"
 parametros  = "(" [ parametro { "," parametro } ] ")"
 parametro   = NOMBRE [ ":" tipo ] [ "=" expresion ]
 cuerpo      = "=>" expresion | bloque
-estructura  = "estructura" NOMBRE [ "<" NOMBRE { "," NOMBRE } ">" ] [ ":" contratos ]
+estructura  = "estructura" NOMBRE [ genericos ] [ ":" contratos ]
               "{" { parametro [ "," ] | accion } "}"
 contratos   = NOMBRE [ "." NOMBRE ] { "," NOMBRE [ "." NOMBRE ] }
-opciones    = "opciones" NOMBRE "{" { NOMBRE [ parametros ] [ "," ] } "}"
-contrato    = "contrato" NOMBRE "{" { "accion" NOMBRE [ "<" NOMBRE { "," NOMBRE } ">" ] parametros [ "->" tipo ] [ cuerpo ] } "}"
+opciones    = "opciones" NOMBRE [ genericos ] "{" { NOMBRE [ parametros ] [ "," ] } "}"
+contrato    = "contrato" NOMBRE "{" { "accion" NOMBRE [ genericos ] parametros [ "->" tipo ] [ cuerpo ] } "}"
 importar    = "usar" TEXTO [ "como" NOMBRE ]
 si          = "si" expresion rama [ "sino" ( si | rama ) ]
 rama        = "=>" instruccion | bloque
@@ -314,7 +331,7 @@ bucle       = "bucle" ( expresion | "mientras" expresion | NOMBRE [ "," NOMBRE ]
 intentar    = "intentar" bloque "si_falla" [ NOMBRE ] bloque
 lambda      = "\" [ sueltos | "(" [ sueltos ] ")" ] ( "=>" expresion | bloque )
 sueltos     = NOMBRE { "," NOMBRE }
-tipo        = ( NOMBRE [ "." NOMBRE ] | "[" tipo "]" | "accion" [ "(" [ tipo { "," tipo } ] ")" [ "->" tipo ] ] ) [ "?" ]
+tipo        = ( NOMBRE [ "." NOMBRE ] [ "<" tipo { "," tipo } ">" ] | "[" tipo "]" | "accion" [ "(" [ tipo { "," tipo } ] ")" [ "->" tipo ] ] ) [ "?" ]
 ```
 
 Cuando `si` y `segun` se usan como valor, cada rama lleva una sola expresión.

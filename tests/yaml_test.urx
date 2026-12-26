@@ -1,0 +1,62 @@
+# std/yaml. Los casos se compararon con PyYAML, también con miles de valores al azar en los dos
+# sentidos.
+usar "std/test"
+usar "std/yaml"
+
+test_igual("configuración", yaml_leer("""
+# comentario
+servidor:
+  puerto: 8080   # otro
+  hosts:
+  - a.com
+  - "b: c"
+nombre: Ana María
+vacío:
+si: true
+no_es_bool: no
+fecha: 2026-01-02
+corto: \{ a: 1, "b": [x, \{c: d\}], f \}
+url: http://a.b/c?d=e#f
+números: [1, 2.5, -3, 0x1F, 0o17, 1e3, .5]
+"""), {
+    servidor: { puerto: 8080, hosts: ["a.com", "b: c"] }, nombre: "Ana María", "vacío": nulo, si: verdadero, no_es_bool: "no", fecha: "2026-01-02",
+    corto: { a: 1, b: ["x", { c: "d" }], f: nulo }, url: "http://a.b/c?d=e#f", "números": [1, 2.5, -3, 31, 15, 1000.0, 0.5]
+})
+test_igual("listas", yaml_leer("- a\n- - b\n  - c\n-\n  d\n- x: 1\n  y: [2]\n-   z:\n      - 1\n- 'it''s'\n-"), ["a", ["b", "c"], "d", { x: 1, y: [2] }, { z: [1] }, "it's", nulo])
+test_igual("textos largos", yaml_leer("lit: |\n  uno\n    dos\n\n  tres\ndob: >\n  uno\n  dos\n\n  tres\nsin: |-\n  a\ncon: |+\n  a\n\nfin: 1"),
+    { lit: "uno\n  dos\n\ntres\n", dob: "uno dos\ntres\n", sin: "a", con: "a\n\n", fin: 1 })
+test_igual("comillas", yaml_leer("a: \"\\u00f1 \\x41 \\ud83d\\ude00\\tb\n  sigue\"\nb: 'uno\n  dos'\nplano: una\n  dos"), { a: "ñ A 😀\tb sigue", b: "uno dos", plano: "una dos" })
+test_igual("referencias", yaml_leer("base: &b \{ a: 1, b: 2 \}\notro:\n  <<: *b\n  a: 5\nlista: [*b, 3]"), { base: { a: 1, b: 2 }, otro: { a: 5, b: 2 }, lista: [{ a: 1, b: 2 }, 3] })
+test_igual("varios documentos", yaml_leer_todos("--- a\n---\nb: 1\n...\n---\n- c\n"), ["a", { b: 1 }, ["c"]])
+test_igual("etiquetas conocidas", yaml_leer("a: !!str 5\nb: !!int \"7\"\nc: !!float 3"), { a: "5", b: 7, c: 3.0 })
+test_igual("json también es yaml", yaml_leer("\{\"a\": [1, true, null], \"b\": \"x\\\"y\"\}"), { a: [1, verdadero, nulo], b: "x\"y" })
+test_igual("vacío", [yaml_leer(""), yaml_leer("# nada"), yaml_leer_todos("")], [nulo, nulo, []])
+
+# ---------- Escribir ----------
+fijo raros = ["", " ", "a: b", "- a", "#x", "true", "no", "1", "1.5e3", "~", "ñandú 😀", "a\nb", "a\nb\n\n", "\n", "'", "\"", "\\", "\{", "tab\t", "x #y", "0x10", caracter(7), "é" + caracter(0x2028)]
+test_igual("textos raros van y vuelven", yaml_leer(yaml_escribir(raros)), raros)
+fijo mixto = { "clave: rara": { "": [[], {}, [[1, [2]]], { a: nulo }] }, n: -1.5, grande: 1e300, "ñ": falso, "texto largo": "uno\n  dos\n" }
+test_igual("mezcla", yaml_leer(yaml_escribir(mixto)), mixto)
+test_igual("se ve así", yaml_escribir({ nombre: "Ana", edad: 30, notas: [6.5, 7.0], casa: { calle: "Sol 3", gatos: [{ nombre: "Leo" }] }, nota: "uno\ndos" }),
+    "nombre: Ana\nedad: 30\nnotas:\n  - 6.5\n  - 7.0\ncasa:\n  calle: Sol 3\n  gatos:\n    - nombre: Leo\nnota: |-\n  uno\n  dos\n")
+
+# ---------- Errores y malas intenciones ----------
+test_falla("no se ejecuta nada", \() => yaml_leer("a: !!python/object/apply:os.system [\"ls\"]"), "no se admite la etiqueta '!!python/object/apply:os.system'")
+test_falla("clave repetida", \() => yaml_leer("a: 1\nb: 2\na: 3"), "línea 3: la clave 'a' está dos veces")
+test_falla("tabulación", \() => yaml_leer("a:\n\tb: 1"), "no tabulaciones")
+test_falla("sangría", \() => yaml_leer("a:\n b: 1\n  c: 2"), "línea 3")
+test_falla("sin cerrar", \() => yaml_leer("a: [1, 2"), "falta cerrar un corchete")
+test_falla("sin cerrar las comillas", \() => yaml_leer("a: \"x"), "falta cerrar las comillas")
+test_falla("dos puntos de más", \() => yaml_leer("a: b: c"), "entre comillas")
+test_falla("referencia que no existe", \() => yaml_leer("a: *no"), "no existe la referencia")
+test_falla("dos documentos", \() => yaml_leer("a\n---\nb"), "yaml_leer_todos")
+# Cada nivel repite nueve veces el anterior: serían miles de millones de valores.
+fijo risas = "a0: &a0 [x, x, x, x, x, x, x, x, x]\n" + join(map(1..10, \i => "a{i}: &a{i} [{join(map(0..9, \_k => "*a{i - 1}"), ", ")}]\n"), "")
+test_falla("mil millones de risas", \() => yaml_leer(risas), "repiten demasiados valores")
+test_falla("demasiados niveles", \() => yaml_leer(join(map(0..3000, \_i => "["), "")), "")
+test_falla("demasiados niveles con sangría", \() => yaml_leer(join(map(0..1000, \i => join(map(0..i, \_k => " "), "") + "a:"), "\n")), "demasiados niveles")
+fijo ciclo = {}
+ciclo["yo"] = ciclo
+test_falla("se contiene a sí mismo", \() => yaml_escribir(ciclo), "se contiene a sí mismo")
+
+test_resumen()

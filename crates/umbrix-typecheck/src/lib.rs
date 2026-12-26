@@ -86,6 +86,8 @@ struct Member {
 
 #[derive(Debug, Clone, Default)]
 struct ShapeInfo {
+    /// `<T>`. The types of the members name them.
+    type_params: Vec<String>,
     /// In the order they were written.
     members: Vec<(String, Member)>,
     contracts: Vec<String>,
@@ -124,6 +126,8 @@ pub struct TypeChecker {
     shapes: HashMap<String, ShapeInfo>,
     contracts: HashMap<String, ContractInfo>,
     enums: HashMap<String, Vec<VariantInfo>>,
+    /// `<T>` of the options that have them.
+    enum_params: HashMap<String, Vec<String>>,
     /// Type parameters of the action or shape being checked.
     generics: Vec<String>,
     errors: Vec<Diagnostic>,
@@ -171,6 +175,15 @@ fn quoted_list(names: &[&str]) -> String {
         .join(", ")
 }
 
+/// `Caja<int>`, or just `Caja` when nothing is known of its types.
+fn named_type(name: String, args: Vec<Type>) -> Type {
+    if args.iter().all(|a| *a == Type::Any) {
+        Type::Shape(name)
+    } else {
+        Type::Generic { name, args }
+    }
+}
+
 /// Type of a value that may come from any of two branches.
 fn join_types(a: Type, b: Type) -> Type {
     match (a, b) {
@@ -184,6 +197,19 @@ fn join_types(a: Type, b: Type) -> Type {
             t => Type::Optional(Box::new(t)),
         },
         (Type::List(a), Type::List(b)) => Type::List(Box::new(join_types(*a, *b))),
+        (Type::Map(a), Type::Map(b)) => Type::Map(Box::new(join_types(*a, *b))),
+        (Type::Generic { name, args }, Type::Generic { name: other, args: others })
+            if name == other =>
+        {
+            let args = args.into_iter().zip(others).map(|(a, b)| join_types(a, b));
+            named_type(name, args.collect())
+        }
+        (Type::Generic { name, .. }, Type::Shape(other))
+        | (Type::Shape(other), Type::Generic { name, .. })
+            if name == other =>
+        {
+            Type::Shape(name)
+        }
         (Type::Int, Type::Float) | (Type::Float, Type::Int) => Type::Float,
         _ => Type::Any,
     }
@@ -196,6 +222,7 @@ impl TypeChecker {
             shapes: HashMap::new(),
             contracts: HashMap::new(),
             enums: HashMap::new(),
+            enum_params: HashMap::new(),
             generics: Vec::new(),
             errors: Vec::new(),
             loop_depth: 0,
@@ -240,7 +267,7 @@ impl TypeChecker {
         modules: &[(&Program, bool)],
         strict: bool,
     ) -> Result<(), Vec<Diagnostic>> {
-        Self::inspect_project(main, modules, strict).0
+        Self::project(main, modules, strict, false).0
     }
 
     /// Like `check_project`, and also returns what the editor needs to know about `main` and
@@ -250,6 +277,16 @@ impl TypeChecker {
         modules: &[(&Program, bool)],
         strict: bool,
     ) -> (Result<(), Vec<Diagnostic>>, Index) {
+        Self::project(main, modules, strict, true)
+    }
+
+    /// Collecting what the editor needs takes longer than the checks, so only it asks for it.
+    fn project(
+        main: &Program,
+        modules: &[(&Program, bool)],
+        strict: bool,
+        for_editor: bool,
+    ) -> (Result<(), Vec<Diagnostic>>, Index) {
         // Imported code shares one global scope and may use names from any other file, so
         // modules are checked knowing all of them, whatever the order.
         let mut shared = Self::new();
@@ -258,8 +295,10 @@ impl TypeChecker {
         }
         let mut errors = Vec::new();
         let mut index = Index::default();
-        for (module, report) in modules {
-            shared.index = report.then(Index::default);
+        // The ones after the last whose errors matter would be checked for nothing.
+        let needed = modules.iter().rposition(|(_, report)| *report).map_or(0, |i| i + 1);
+        for (module, report) in &modules[..needed] {
+            shared.index = (for_editor && *report).then(Index::default);
             let result = shared.check(module);
             shared.forget_aliases(module);
             if let Some(found) = shared.index.take() {
@@ -277,11 +316,13 @@ impl TypeChecker {
             tc.import(module);
         }
         tc.strict = strict;
-        tc.index = Some(Index::default());
+        tc.index = for_editor.then(Index::default);
         if let Err(errs) = tc.check(main) {
             errors.extend(errs);
         }
-        tc.note_globals();
+        if for_editor {
+            tc.note_globals();
+        }
         let mut found = tc.index.take().unwrap_or_default();
         found.add(index);
         let index = found;
@@ -412,14 +453,15 @@ impl TypeChecker {
                 fields,
                 methods,
             } => {
-                let outer = std::mem::replace(&mut self.generics, type_params.clone());
                 let mut info = ShapeInfo {
-                    members: self.members_of(fields),
+                    type_params: type_params.clone(),
+                    members: self.members_of(fields, type_params),
                     contracts: contracts.clone(),
                     at: stmt.span,
                 };
                 for m in methods {
-                    let (ty, signature) = self.act_type(&m.params, &m.return_type, &m.type_params);
+                    let (ty, signature) =
+                        self.act_type(&m.params, &m.return_type, &m.type_params, type_params);
                     info.members.push((
                         m.name.clone(),
                         Member {
@@ -442,7 +484,6 @@ impl TypeChecker {
                         }
                     }
                 }
-                self.generics = outer;
                 self.shapes.insert(name.clone(), info);
             }
             StmtKind::ContractDecl { name, methods } => {
@@ -451,7 +492,8 @@ impl TypeChecker {
                     ..ContractInfo::default()
                 };
                 for m in methods {
-                    let (ty, signature) = self.act_type(&m.params, &m.return_type, &m.type_params);
+                    let (ty, signature) =
+                        self.act_type(&m.params, &m.return_type, &m.type_params, &[]);
                     if m.body.is_some() {
                         info.provided.insert(m.name.clone());
                     }
@@ -467,9 +509,14 @@ impl TypeChecker {
                 }
                 self.contracts.insert(name.clone(), info);
             }
-            StmtKind::EnumDecl { name, variants } => {
-                let variants = variants.iter().map(|v| self.variant(v)).collect();
+            StmtKind::EnumDecl {
+                name,
+                type_params,
+                variants,
+            } => {
+                let variants = variants.iter().map(|v| self.variant(v, type_params)).collect();
                 self.enums.insert(name.clone(), variants);
+                self.enum_params.insert(name.clone(), type_params.clone());
                 self.define(
                     name,
                     Symbol::quiet(Type::Enum(name.clone()), stmt.span),
@@ -482,7 +529,7 @@ impl TypeChecker {
                 return_type,
                 ..
             } => {
-                let (ty, signature) = self.act_type(params, return_type, type_params);
+                let (ty, signature) = self.act_type(params, return_type, type_params, &[]);
                 let mut sym = Symbol::quiet(ty, stmt.span);
                 sym.signature = Some(signature);
                 self.define(name, sym);
@@ -491,12 +538,12 @@ impl TypeChecker {
         }
     }
 
-    fn members_of(&mut self, fields: &[FieldDef]) -> Vec<(String, Member)> {
+    fn members_of(&self, fields: &[FieldDef], open: &[String]) -> Vec<(String, Member)> {
         fields
             .iter()
             .map(|f| {
                 let member = Member {
-                    ty: self.annotation(&f.ty),
+                    ty: f.ty.as_ref().map_or(Type::Any, |ty| self.known_type(ty, open)),
                     signature: None,
                     required: f.default.is_none(),
                     at: f.span,
@@ -506,14 +553,15 @@ impl TypeChecker {
             .collect()
     }
 
-    fn variant(&mut self, v: &VariantDef) -> VariantInfo {
-        let fields = self.members_of(&v.fields);
+    fn variant(&self, v: &VariantDef, open: &[String]) -> VariantInfo {
+        let fields = self.members_of(&v.fields, open);
         VariantInfo {
             name: v.name.clone(),
             signature: Signature {
                 names: fields.iter().map(|(n, _)| n.clone()).collect(),
                 places: fields.iter().map(|(_, m)| m.at).collect(),
                 has_default: fields.iter().map(|(_, m)| !m.required).collect(),
+                generics: open.to_vec(),
                 ..Signature::default()
             },
             fields: fields.into_iter().map(|(n, m)| (n, m.ty)).collect(),
@@ -521,13 +569,16 @@ impl TypeChecker {
         }
     }
 
-    /// Type of an action as its callers see it; `generics` are left for them to fill in.
+    /// Type of an action as its callers see it; `generics` are left for them to fill in, and
+    /// the ones of the shape it belongs to, for whoever takes it from there.
     fn act_type(
-        &mut self,
+        &self,
         params: &[Param],
         return_type: &Option<Type>,
         generics: &[String],
+        of_shape: &[String],
     ) -> (Type, Signature) {
+        let names: Vec<String> = generics.iter().chain(of_shape).cloned().collect();
         let params: Vec<&Param> = params.iter().filter(|p| p.name != "self").collect();
         let signature = Signature {
             names: params.iter().map(|p| p.name.clone()).collect(),
@@ -537,7 +588,7 @@ impl TypeChecker {
             variadic: false,
         };
         let open = |ty: &Option<Type>| match ty {
-            Some(ty) => self.known_type(ty, generics),
+            Some(ty) => self.known_type(ty, &names),
             None => Type::Any,
         };
         let ty = Type::Act {
@@ -559,11 +610,11 @@ impl TypeChecker {
                 Type::Any => Type::Any,
                 inner => Type::Optional(Box::new(inner)),
             },
-            // The arguments of a generic shape are not followed.
-            Type::Generic { name, .. } if self.shapes.contains_key(name) => {
-                Type::Shape(name.clone())
+            Type::Map(inner) => Type::Map(Box::new(self.known_type(inner, open))),
+            Type::Generic { name, args } => {
+                let args = args.iter().map(|a| self.known_type(a, open)).collect();
+                named_type(name.clone(), args)
             }
-            Type::Generic { .. } => Type::Any,
             Type::Act {
                 params,
                 required,
@@ -584,22 +635,55 @@ impl TypeChecker {
         }
     }
 
+    /// The `<T, U>` that a shape or some options declare.
+    fn params_of(&self, name: &str) -> &[String] {
+        match self.shapes.get(name) {
+            Some(info) => &info.type_params,
+            None => self.enum_params.get(name).map_or(&[], Vec::as_slice),
+        }
+    }
+
+    /// A type written inside `Caja<T>`, as seen from outside of a `Caja<int>`.
+    fn seen_from(&self, owner: &str, args: &[Type], ty: &Type) -> Type {
+        let params = self.params_of(owner);
+        if params.is_empty() {
+            return ty.clone();
+        }
+        let found = params.iter().cloned().zip(args.iter().cloned()).collect();
+        calls::fill(ty, &found, params)
+    }
+
     /// Reports the names of a written type that do not exist.
     fn check_type_names(&mut self, ty: &Option<Type>, span: Span) {
         let mut pending: Vec<&Type> = ty.iter().collect();
         while let Some(ty) = pending.pop() {
             match ty {
-                Type::List(t) | Type::Optional(t) => pending.push(t),
+                Type::List(t) | Type::Map(t) | Type::Optional(t) => pending.push(t),
                 Type::Act { params, ret, .. } => {
                     pending.extend(params);
                     pending.push(ret);
                 }
-                Type::Shape(name) => {
+                Type::Shape(_) | Type::Generic { .. } => {
+                    let Some((name, args)) = ty.named() else {
+                        continue;
+                    };
+                    pending.extend(args);
                     let known = self.shapes.contains_key(name)
                         || self.contracts.contains_key(name)
                         || self.enums.contains_key(name)
-                        || self.generics.contains(name);
+                        || self.generics.iter().any(|g| g == name);
                     if known {
+                        let asked = self.params_of(name).len();
+                        if !args.is_empty() && args.len() != asked {
+                            self.error(
+                                match asked {
+                                    0 => format!("'{}' no lleva tipos entre '<' y '>'", name),
+                                    n => format!("'{}' lleva {} tipo(s) entre '<' y '>', no {}", name, n, args.len()),
+                                },
+                                span,
+                                None,
+                            );
+                        }
                         continue;
                     }
                     let hint = usual_type(name).or_else(|| {
@@ -609,7 +693,7 @@ impl TypeChecker {
                             .chain(self.contracts.keys())
                             .chain(self.enums.keys())
                             .map(String::as_str)
-                            .chain(["int", "float", "text", "bool", "map", "any"]);
+                            .chain(["int", "float", "text", "bytes", "bool", "map", "tensor", "any"]);
                         did_you_mean(name, names)
                     });
                     self.error(format!("El tipo '{}' no existe", name), span, hint);
@@ -631,7 +715,7 @@ impl TypeChecker {
             }
         }
         for module in natives::module_names() {
-            let mut sym = Symbol::native(Type::Map);
+            let mut sym = Symbol::native(Type::any_map());
             sym.is_native_module = true;
             self.define(module, sym);
         }
@@ -732,6 +816,14 @@ impl TypeChecker {
             (Type::Void, Type::Optional(_)) => true,
             (a, Type::Optional(b)) => self.fits(a, b),
             (Type::List(a), Type::List(b)) => self.fits(a, b),
+            (Type::Map(a), Type::Map(b)) => self.fits(a, b),
+            (Type::Generic { name, args }, Type::Generic { name: other, args: others }) => {
+                name == other && args.iter().zip(others).all(|(a, b)| self.fits(a, b))
+            }
+            (Type::Shape(name), Type::Generic { name: other, .. }) => name == other,
+            (Type::Generic { name, .. }, Type::Shape(_)) => {
+                self.fits(&Type::Shape(name.clone()), expected)
+            }
             // `any` may hide a number of either kind.
             (Type::Number, Type::Int | Type::Float) => true,
             (Type::Shape(a), Type::Shape(b)) => {
@@ -764,7 +856,7 @@ impl TypeChecker {
     /// What to do with a value of another type, when there is something simple to do.
     fn mismatch_hint(&self, actual: &Type, expected: &Type, span: Span) -> Option<String> {
         let element = |ty: &Type| match ty {
-            Type::List(t) => (**t).clone(),
+            Type::List(t) | Type::Map(t) => (**t).clone(),
             t => t.clone(),
         };
         match (actual, expected) {

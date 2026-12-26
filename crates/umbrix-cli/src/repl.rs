@@ -222,7 +222,7 @@ impl Console {
                 }
             }
             Err(err) => {
-                eprint!("{}", self.interp.format_error(&err));
+                print_errors(self.interp.sources(), std::slice::from_ref(&err));
                 // The checker must know exactly what the interpreter has.
                 self.checker = before;
                 self.imported = imported;

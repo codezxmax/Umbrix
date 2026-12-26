@@ -1,0 +1,498 @@
+###
+  Convierte los archivos de un proyecto. Los que se importan entre sí se miran juntos, como un
+  solo programa: así se sabe qué recibe y qué da cada acción, esté donde esté. Al final cada
+  archivo vuelve a ser uno aparte, que usa a los otros con 'usar'.
+###
+
+usar "arbol"
+usar "clases_python"
+usar "conversor"
+usar "escritura"
+usar "javascript"
+usar "javascript_preparar"
+usar "javascript_sintaxis"
+usar "plan"
+usar "python"
+usar "python_sintaxis"
+usar "renombrar"
+
+estructura Convertido {
+    ruta: text,
+    codigo: text = "",
+    notas: [Nota] = [],
+    error: text = ""
+}
+
+fijo _DE_PYTHON = ["py"]
+fijo _DE_JAVASCRIPT = ["js", "mjs", "cjs", "ts", "mts", "cts"]
+
+# Mientras se miran juntos, los nombres de cada archivo llevan una letra que solo es suya. Es de
+# las que Unicode reserva para que cada programa las use como quiera.
+fijo _PRIMERA_MARCA = 57344
+fijo _MARCADO = "[\\w{caracter(57344)}-{caracter(63743)}]*[{caracter(57344)}-{caracter(63743)}][\\w{caracter(57344)}-{caracter(63743)}]*"
+
+estructura _Archivo {
+    ruta: text,
+    codigo: text,
+    # Lo que se pidió convertir. Los demás solo se miran para entender a estos.
+    pedido: bool,
+    marca: text = "",
+    ordenes: [Orden] = [],
+    de_js: ProgramaJs? = nulo,
+    propios: [text] = [],
+    mapa: map? = nulo,
+    # Los archivos que usa, y si alguno lo usa a él.
+    usa: [text] = [],
+    lo_usan: bool = falso,
+    error: text = ""
+}
+
+accion convertir_proyecto(rutas: [text]) -> [Convertido] {
+    fijo limpias = map(rutas, ruta_limpia)
+    fijo hechos = {}
+    bucle extensiones en [_DE_PYTHON, _DE_JAVASCRIPT] {
+        fijo suyas = filter(limpias, \r => contains(extensiones, lower(path.ext(r))))
+        si len(suyas) == 0 { seguir }
+        fijo proyecto = _Proyecto { es_python: extensiones == _DE_PYTHON }
+        bucle ruta en suyas { proyecto.abrir(ruta, verdadero) }
+        bucle hecho en proyecto.convertir() { hechos[hecho.ruta] = hecho }
+    }
+    dar map(limpias, \r => hechos[r])
+}
+
+# Un programa de un solo archivo, sin mirar ningún otro.
+accion convertir_codigo(codigo: text, extension: text) -> Convertido {
+    fijo proyecto = _Proyecto { es_python: extension == "py", solo: verdadero }
+    fijo archivo = _Archivo { ruta: "programa.{extension}", codigo: codigo, pedido: verdadero }
+    proyecto.archivos[archivo.ruta] = archivo
+    dar proyecto.convertir()[0]
+}
+
+accion ruta_limpia(ruta: text) -> text {
+    fijo partes: [text] = []
+    fijo entera = replace(ruta, "\\", "/")
+    bucle parte en split(entera, "/") {
+        fijo ultima = partes[len(partes) - 1] ?? ""
+        si parte == "." || parte == "" && len(partes) > 0 { seguir }
+        si parte == ".." && ultima != "" && ultima != ".." { pop(partes) } sino { push(partes, parte) }
+    }
+    dar join(partes, "/")
+}
+
+accion _carpeta(ruta: text) -> text => join(cortar(split(ruta, "/"), 0, -1), "/")
+
+accion _junto(carpeta: text, ruta: text) -> text => ruta_limpia(si carpeta == "" && !starts_with(ruta, "/") { ruta } sino { "{carpeta}/{ruta}" })
+
+accion _sin_extension(ruta: text) -> text => cortar(ruta, 0, len(ruta) - len(path.ext(ruta)) - 1)
+
+# Cómo se llega de una carpeta a un archivo: de "a/b" a "a/c" es "../c".
+accion _desde(carpeta: text, ruta: text) -> text {
+    fijo de = filter(split(carpeta, "/"), \p => p != "")
+    fijo a = filter(split(ruta, "/"), \p => p != "")
+    dato iguales = 0
+    bucle mientras iguales < len(de) && iguales < len(a) - 1 && de[iguales] == a[iguales] { iguales += 1 }
+    dar join([...map(cortar(de, iguales), \_p => ".."), ...cortar(a, iguales)], "/")
+}
+
+estructura _Proyecto {
+    es_python: bool,
+    # No buscar otros archivos.
+    solo: bool = falso,
+    archivos: map = {},
+    # Los que se están mirando, para no dar vueltas cuando dos se importan entre sí.
+    abiertos: [text] = [],
+    orden: [text] = []
+
+    accion abrir(self, ruta: text, pedido: bool) {
+        si contains(self.archivos, ruta) { dar }
+        fijo leido = intentar(\() => fs.read(ruta))
+        # Algunos editores de Windows ponen esta letra invisible al empezar.
+        fijo codigo = si leido.ok { regex.replace("^{caracter(0xfeff)}", "", leido.valor) } sino { "" }
+        self.archivos[ruta] = _Archivo { ruta: ruta, codigo: codigo, pedido: pedido, error: si leido.ok { "" } sino { "No se pudo leer: ¿es un texto en UTF-8?" } }
+    }
+
+    # ---------- Dónde está cada cosa ----------
+
+    accion existe(self, ruta: text) -> bool {
+        si contains(self.archivos, ruta) { dar verdadero }
+        si self.solo || !fs.exists(ruta) { dar falso }
+        self.abrir(ruta, falso)
+        dar verdadero
+    }
+
+    # El archivo de un módulo de Python: 'util' puede ser util.py o util/__init__.py.
+    accion archivo_de(self, modulo: text) -> text {
+        si !self.es_python { dar modulo }
+        bucle ruta en ["{modulo}.py", "{modulo}/__init__.py"] { si self.existe(ruta) { dar ruta } }
+        dar ""
+    }
+
+    accion es_paquete(self, modulo: text) -> bool => len(filter(claves(self.archivos), \r => starts_with(r, modulo + "/"))) > 0
+
+    # El archivo, o el paquete, que un 'import' nombra. Vacío si no es del proyecto.
+    accion busca(self, desde: text, modulo: text) -> text {
+        fijo carpeta = _carpeta(desde)
+        si !self.es_python {
+            si !starts_with(modulo, ".") { dar "" }
+            fijo base = _junto(carpeta, modulo)
+            fijo extension = lower(path.ext(base))
+            # En TypeScript se importa './a.js' aunque el archivo sea a.ts.
+            fijo sin = si contains(_DE_JAVASCRIPT, extension) { _sin_extension(base) } sino { base }
+            fijo posibles = [...(si sin == base { [] } sino { [base] }), ...map(_DE_JAVASCRIPT, \e => "{sin}.{e}"), "{base}/index.js", "{base}/index.ts"]
+            bucle ruta en posibles { si self.existe(ruta) { dar ruta } }
+            # Un paquete dice en package.json cuál es su archivo principal.
+            fijo paquete = "{base}/package.json"
+            si self.solo || !fs.exists(paquete) { dar "" }
+            fijo datos = intentar(\() => json.parse(fs.read(paquete)))
+            fijo principal = si datos.ok && type_of(datos.valor) == "map" { datos.valor["main"] ?? "" } sino { "" }
+            dar si type_of(principal) != "text" || principal == "" { "" } sino { self.busca("{base}/package.json", "./" + principal) }
+        }
+        fijo puntos = len(modulo) - len(regex.replace("^\\.+", "", modulo))
+        fijo camino = replace(cortar(modulo, puntos), ".", "/")
+        si puntos > 0 {
+            dato base = carpeta
+            bucle _i en 1..puntos { base = _carpeta(base) }
+            fijo ruta = si camino == "" { base } sino { _junto(base, camino) }
+            dar si self.archivo_de(ruta) != "" || self.es_paquete(ruta) { ruta } sino { "" }
+        }
+        # Desde su carpeta hacia arriba.
+        dato base = carpeta
+        bucle mientras verdadero {
+            fijo ruta = _junto(base, camino)
+            si self.archivo_de(ruta) != "" || self.es_paquete(ruta) { dar ruta }
+            si base == "" { dar "" }
+            base = _carpeta(base)
+        }
+        dar ""
+    }
+
+    # Lo que un archivo del proyecto tiene con ese nombre.
+    accion miembro(self, modulo: text, nombre: text) -> Detras? {
+        fijo ruta = self.archivo_de(modulo)
+        si ruta != "" {
+            fijo suyo = self.de_archivo(self.archivos[ruta], nombre)
+            si suyo != nulo { dar suyo }
+        }
+        si !self.es_python { dar nulo }
+        fijo adentro = si modulo == "" { nombre } sino { "{modulo}/{nombre}" }
+        dar si self.archivo_de(adentro) != "" || self.es_paquete(adentro) { Detras.Modulo(adentro) } sino { nulo }
+    }
+
+    accion de_archivo(self, archivo: _Archivo, nombre: text) -> Detras? {
+        self.leer(archivo)
+        fijo programa = archivo.de_js
+        si programa != nulo {
+            fijo exportado = programa.exportados[nombre] ?? nulo
+            si exportado != nulo && (exportado.de != "" || exportado.nombre != nombre) {
+                si exportado.de == "" { dar self.de_archivo(archivo, exportado.nombre) }
+                fijo otro = self.busca(archivo.ruta, exportado.de)
+                dar si otro == "" { nulo } sino { self.miembro(otro, exportado.nombre) }
+            }
+            bucle de en programa.reexporta {
+                fijo otro = self.busca(archivo.ruta, de)
+                fijo suyo = si otro == "" { nulo } sino { self.miembro(otro, nombre) }
+                si suyo != nulo { dar suyo }
+            }
+        }
+        si contains(archivo.propios, nombre) { dar Detras.Expresion(Ex.Nombre(_escrito(archivo, nombre))) }
+        si nombre == "default" && programa != nulo && contains(programa.exportados, "") { dar self.de_archivo(archivo, programa.exportados[""]?.nombre ?? "") }
+        # Lo que él mismo importa de otro.
+        dar self.mapa_de(archivo)[nombre] ?? nulo
+    }
+
+    # ---------- Lectura ----------
+
+    accion leer(self, archivo: _Archivo) {
+        si contains(self.abiertos, archivo.ruta) { dar }
+        push(self.abiertos, archivo.ruta)
+        si archivo.error != "" {
+            push(self.orden, archivo.ruta)
+            dar
+        }
+        intentar {
+            si self.es_python {
+                archivo.ordenes = con_importas_directas(analizar_python(archivo.codigo))
+            } sino {
+                fijo programa = analizar_javascript(archivo.codigo, ends_with(lower(archivo.ruta), "ts"))
+                programa.ordenes = con_importas(programa.ordenes)
+                bucle nombre, suyo en exportados_de_node(programa.ordenes) { programa.exportados[nombre] = { nombre: suyo, de: "" } }
+                archivo.de_js = programa
+                archivo.ordenes = programa.ordenes
+            }
+        } si_falla e {
+            archivo.error = text(e)
+        }
+        fijo nombres = [...propias_de(archivo.ordenes), ...definidas_en(archivo.ordenes)]
+        archivo.propios = si archivo.de_js == nulo { nombres } sino { [...nombres, ..._nacen_al_exportar(archivo)] }
+        # Los que usa van antes que él.
+        si !self.solo {
+            bucle importa en importaciones(archivo.ordenes, verdadero) { self.anotar_uso(archivo, importa.modulo, importa.nombres) }
+            si archivo.de_js != nulo {
+                bucle de en [...archivo.de_js.reexporta, ...map(valores(archivo.de_js.exportados), \x => x.de)] { si de != "" { self.anotar_uso(archivo, de, []) } }
+            }
+        }
+        push(self.orden, archivo.ruta)
+    }
+
+    accion anotar_uso(self, archivo: _Archivo, modulo: text, nombres: [Importado]) {
+        fijo donde = self.busca(archivo.ruta, modulo)
+        si donde == "" { dar }
+        # 'from util import precios' puede traer el archivo util/precios.py.
+        fijo adentro = si self.es_python { map(nombres, \n => self.archivo_de("{donde}/{n.nombre}")) } sino { [] }
+        bucle ruta en [self.archivo_de(donde), ...adentro] {
+            si ruta == "" || ruta == archivo.ruta || contains(archivo.usa, ruta) { seguir }
+            push(archivo.usa, ruta)
+            self.archivos[ruta].lo_usan = verdadero
+            self.leer(self.archivos[ruta])
+        }
+    }
+
+    # ---------- Nombres ----------
+
+    accion mapa_de(self, archivo: _Archivo) -> map {
+        si archivo.mapa != nulo { dar archivo.mapa }
+        fijo mapa = {}
+        archivo.mapa = mapa
+        bucle nombre en archivo.propios { mapa[nombre] = Detras.Expresion(Ex.Nombre(_escrito(archivo, nombre))) }
+        bucle nombre, detras en self.renombra(archivo).importados_en(archivo.ordenes) { mapa[nombre] = detras }
+        dar mapa
+    }
+
+    accion renombra(self, archivo: _Archivo) -> Renombra => Renombra {
+        miembro: \modulo, nombre => self.miembro(modulo, nombre),
+        importado: \modulo, nombres, alias => self.importado(archivo, modulo, nombres, alias)
+    }
+
+    accion importado(self, archivo: _Archivo, modulo: text, nombres: [Importado], alias: any) -> map? {
+        si self.solo { dar nulo }
+        fijo donde = self.busca(archivo.ruta, modulo)
+        si donde == "" { dar nulo }
+        fijo traidos = {}
+        si alias != nulo && alias != "" {
+            # 'const Caja = require("./caja")' puede ser lo único que exporta.
+            fijo entero = self.es_python || len(filter(nombres, \n => n.nombre == ENTERO_DE_JS)) > 0
+            traidos[alias] = si entero { nulo } sino { self.miembro(donde, "") } ?? Detras.Modulo(donde)
+        } sino si self.es_python && len(nombres) == 0 {
+            # 'import util.precios' deja el nombre 'util'.
+            fijo primero = split(modulo, ".")[0]
+            dato arriba = donde
+            bucle _i en 1..len(split(modulo, ".")) { arriba = _carpeta(arriba) }
+            traidos[primero] = Detras.Modulo(arriba)
+        }
+        bucle uno en nombres {
+            si uno.nombre == ENTERO_DE_JS { seguir }
+            si uno.nombre == "*" {
+                fijo ruta = self.archivo_de(donde)
+                si ruta != "" {
+                    self.leer(self.archivos[ruta])
+                    bucle nombre en claves(self.mapa_de(self.archivos[ruta])) { si !starts_with(nombre, "_") { traidos[nombre] = self.miembro(donde, nombre) } }
+                }
+                seguir
+            }
+            fijo suyo = self.miembro(donde, uno.nombre)
+            fijo local = uno.alias ?? uno.nombre
+            si suyo != nulo { traidos[local] = suyo } sino si !self.es_tipo(donde, uno.nombre) {
+                traidos[local] = Detras.Expresion(Ex.Raro("'{uno.nombre}', que no está en '{donde}'"))
+            }
+        }
+        dar traidos
+    }
+
+    accion es_tipo(self, ruta: text, nombre: text) -> bool {
+        fijo programa = self.archivos[ruta]?.de_js ?? nulo
+        si programa == nulo { dar falso }
+        dar contains(programa.tipos, nombre) || len(filter(programa.reexporta, \de => self.es_tipo(self.busca(ruta, de), nombre))) > 0
+    }
+
+    # ---------- Todo junto ----------
+
+    accion convertir(self) -> [Convertido] {
+        bucle archivo en valores(self.archivos) { self.leer(archivo) }
+        dar reducir(self.grupos(), [], \hechos, rutas => [...hechos, ...self.convertir_grupo(map(rutas, \r => self.archivos[r]))])
+    }
+
+    # Los archivos que tienen algo que ver entre sí, cada grupo en el orden en que se ejecutan.
+    accion grupos(self) -> [[text]] {
+        fijo grupo_de = {}
+        fijo miembros = {}
+        bucle ruta en self.orden {
+            grupo_de[ruta] = ruta
+            miembros[ruta] = [ruta]
+        }
+        bucle ruta en self.orden {
+            bucle usada en self.archivos[ruta].usa {
+                fijo a = grupo_de[ruta]
+                fijo b = grupo_de[usada]
+                si a == b { seguir }
+                bucle otra en miembros[b] {
+                    grupo_de[otra] = a
+                    push(miembros[a], otra)
+                }
+                quitar(miembros, b)
+            }
+        }
+        fijo ordenados = map(claves(miembros), \_g => [])
+        bucle ruta en self.orden { push(ordenados[posicion(claves(miembros), grupo_de[ruta])], ruta) }
+        dar ordenados
+    }
+
+    accion convertir_grupo(self, todos: [_Archivo]) -> [Convertido] {
+        fijo buenos = filter(todos, \a => a.error == "")
+        fijo malos = map(filter(todos, \a => a.error != ""), \a => Convertido { ruta: a.ruta, error: a.error })
+        si len(buenos) == 0 { dar malos }
+        si len(todos) > 1 { bucle i, archivo en todos { archivo.marca = caracter(_PRIMERA_MARCA + i) } }
+
+        fijo clases = {}
+        bucle archivo en buenos { si archivo.de_js != nulo { bucle nombre, clase en clases_escritas(archivo.ordenes) { clases[nombre] = clase } } }
+        fijo ordenes: [Orden] = []
+        fijo partes: [Archivo] = []
+        fijo de_var: [text] = []
+        bucle archivo en buenos {
+            si archivo.de_js != nulo {
+                bucle nombre en con_var(archivo.ordenes, verdadero) {
+                    push(de_var, nombre)
+                    push(de_var, nombre + archivo.marca)
+                }
+            }
+            fijo suyas = si archivo.de_js != nulo { preparar_javascript(archivo.de_js, clases) } sino si archivo.lo_usan { con_main_aparte(archivo.ordenes) } sino { sin_main(archivo.ordenes) }
+            # Una sola clase en minúscula ya obliga a cambiar nombres.
+            fijo renombrar = len(todos) > 1 || len(filter(claves(clases_escritas(suyas)), \c => _con_mayuscula(c) != c)) > 0
+            si renombrar && self.es_python { archivo.propios = [...propias_de(suyas), ...definidas_en(suyas)] }
+            fijo desde = len(ordenes)
+            fijo renombra = self.renombra(archivo)
+            fijo mapa = si renombrar { self.mapa_de(archivo) } sino { {} }
+            bucle orden en si renombrar { renombra.ordenes(suyas, mapa) } sino { suyas } { push(ordenes, orden) }
+            push(partes, Archivo {
+                desde: desde, hasta: len(ordenes), fuente: split(replace(archivo.codigo, "\r\n", "\n"), "\n"),
+                tipos: self.tipos_de(archivo, renombra), es_final: !archivo.lo_usan
+            })
+        }
+        fijo hechas = si self.es_python { convertir_ordenes_python(ordenes, partes) } sino { convertir_ordenes_javascript(ordenes, partes, de_var) }
+        si len(todos) == 1 { dar [Convertido { ruta: todos[0].ruta, codigo: hechas[0].codigo, notas: hechas[0].notas }, ...malos] }
+        dar [...self.separar(buenos, hechas), ...malos]
+    }
+
+    # Los tipos de TypeScript que ve un archivo: los suyos y, si no, los de los demás.
+    accion tipos_de(self, archivo: _Archivo, renombra: Renombra) -> map {
+        si archivo.de_js == nulo { dar {} }
+        fijo tipos = {}
+        bucle otro en [...filter(valores(self.archivos), \a => a.ruta != archivo.ruta), archivo] {
+            si otro.de_js == nulo { seguir }
+            bucle nombre, tipo en otro.de_js.tipos { tipos[nombre] = si otro.marca == "" { tipo } sino { renombra.tipo(tipo, self.mapa_de(otro)) } }
+        }
+        dar tipos
+    }
+
+    # Quita las marcas: cada nombre vuelve a ser el que era, salvo que dos archivos tengan el
+    # mismo y alguien tenga que distinguirlos.
+    accion separar(self, archivos: [_Archivo], hechas: [Conversion]) -> [Convertido] {
+        fijo usados = map(hechas, \h => _unicos(regex.find_all(_MARCADO, h.codigo)))
+        fijo marcas = map(archivos, \a => a.marca)
+        # Qué archivos aparecen en cada uno, y dónde se usa cada nombre.
+        fijo vistos = map(usados, \nombres => _unicos(map(nombres, \n => posicion(marcas, _marca_de(n)))))
+        fijo duenos = {}
+        fijo lectores = {}
+        bucle i, nombres en usados {
+            bucle nombre en nombres {
+                fijo dueno = posicion(marcas, _marca_de(nombre))
+                fijo limpio = _sin_marca(nombre)
+                duenos[limpio] = _unicos([...(duenos[limpio] ?? []), dueno])
+                si dueno != i { lectores[nombre] = [...(lectores[nombre] ?? []), i] }
+            }
+        }
+        fijo finales = {}
+        bucle nombres en usados {
+            bucle nombre en nombres {
+                si contains(finales, nombre) { seguir }
+                fijo dueno = posicion(marcas, _marca_de(nombre))
+                fijo limpio = _sin_marca(nombre)
+                # Lo que empieza con '_' solo se ve en su archivo.
+                fijo base = si contains(lectores, nombre) { regex.replace("^_+", "", limpio) } sino { limpio }
+                fijo se_confunde = alguno(lectores[nombre] ?? [], \lector => alguno(duenos[limpio], \otro => otro != dueno && (otro == lector || contains(vistos[lector], otro))))
+                finales[nombre] = nombre_libre(si se_confunde { "{base}_{_como_nombre(archivos[dueno].ruta)}" } sino { base })
+            }
+        }
+        fijo todos: [Convertido] = []
+        bucle i, archivo en archivos {
+            si !archivo.pedido { seguir }
+            fijo cambia = \texto {
+                dato nuevo = texto
+                bucle nombre en ordenar_por(_unicos(regex.find_all(_MARCADO, texto)), \n => -len(n)) { nuevo = replace(nuevo, nombre, finales[nombre] ?? _sin_marca(nombre)) }
+                dar nuevo
+            }
+            # Los que se importan sin nombrar nada suyo, por lo que hacen al empezar.
+            fijo solos = filter(archivo.usa, \r => self.se_importa_solo(archivo, r))
+            fijo usa = _unicos([...map(filter(vistos[i], \v => v != i), \v => archivos[v].ruta), ...solos])
+            fijo lineas = map(sort(usa), \r => "usar \"{_desde(_carpeta(archivo.ruta), _sin_extension(r))}\"")
+            fijo notas = map(hechas[i].notas, \n => Nota { linea: n.linea, texto: cambia(n.texto) })
+            bucle ruta en usa {
+                si !self.archivos[ruta].pedido { push(notas, Nota { linea: 1, texto: "usa '{ruta}': conviértelo también, o convierte la carpeta entera" }) }
+            }
+            push(todos, Convertido { ruta: archivo.ruta, codigo: _con_usar(cambia(hechas[i].codigo), lineas), notas: notas })
+        }
+        dar todos
+    }
+
+    accion se_importa_solo(self, archivo: _Archivo, ruta: text) -> bool => alguno(importaciones(archivo.ordenes, falso), \i =>
+            len(i.nombres) == 0 && (i.alias == nulo || i.alias == "") && self.archivo_de(self.busca(archivo.ruta, i.modulo)) == ruta)
+}
+
+# Cómo se llama algo de un archivo mientras se miran todos juntos. Las estructuras de Umbrix
+# empiezan con mayúscula.
+accion _escrito(archivo: _Archivo, nombre: text) -> text {
+    fijo mayuscula = _con_mayuscula(nombre)
+    fijo es_clase = mayuscula != nombre && !contains(archivo.propios, mayuscula) && contains(clases_escritas(archivo.ordenes), nombre)
+    dar (si es_clase { mayuscula } sino { nombre }) + archivo.marca
+}
+
+# "_caja" es "_Caja".
+accion _con_mayuscula(nombre: text) -> text {
+    fijo sin = regex.replace("^_+", "", nombre)
+    dar cortar(nombre, 0, len(nombre) - len(sin)) + upper(cortar(sin, 0, 1)) + cortar(sin, 1)
+}
+
+accion alguno(varios: [any], cumple: accion(any) -> bool) -> bool {
+    bucle uno en varios { si cumple(uno) { dar verdadero } }
+    dar falso
+}
+
+accion _unicos(varios: [any]) -> [any] {
+    fijo vistos = {}
+    bucle uno en varios { vistos[text(uno)] = uno }
+    dar valores(vistos)
+}
+
+accion _es_marca(letra: text) -> bool => codigo(letra) >= _PRIMERA_MARCA && codigo(letra) <= 63743
+
+accion _marca_de(nombre: text) -> text => filter(split(nombre, ""), _es_marca)[0]
+
+accion _sin_marca(nombre: text) -> text => join(filter(split(nombre, ""), \l => !_es_marca(l)), "")
+
+accion _como_nombre(ruta: text) -> text => regex.replace("\\W", "_", split(_sin_extension(ruta), "/") |> \p => p[len(p) - 1])
+
+# Los nombres que un archivo solo tiene porque los exporta. Los que trajo de otro no son suyos.
+accion _nacen_al_exportar(archivo: _Archivo) -> [text] {
+    fijo traidos = reducir(importaciones(archivo.ordenes, falso), [], \todos, i => [...todos, i.alias ?? "", ...map(i.nombres, \n => n.alias ?? n.nombre)])
+    fijo nacen = ["principal", ...map(valores(archivo.de_js?.exportados ?? {}), \x => x.nombre), ..._de_exports(archivo.ordenes)]
+    dar filter(nacen, \n => !contains(traidos, n))
+}
+
+# Los nombres de 'exports.sumar = …'.
+accion _de_exports(ordenes: [Orden]) -> [text] => reducir(ordenes, [], \todos, o => segun o.clase {
+    Or.Asigna([Ex.Campo(objeto, nombre, _)], _, _, _, _) => si objeto == Ex.Nombre("exports") || objeto == Ex.Campo(Ex.Nombre("module"), "exports", falso) { [...todos, nombre] } sino { todos }
+    _ => todos
+})
+
+# Las líneas 'usar' van con las otras, después del comentario que presenta el archivo.
+accion _con_usar(codigo: text, lineas: [text]) -> text {
+    si len(lineas) == 0 { dar codigo }
+    fijo renglones = split(codigo, "\n")
+    dato donde = 0
+    bucle mientras donde < len(renglones) && starts_with(renglones[donde], "#") { donde += 1 }
+    si donde > 0 && (renglones[donde] ?? "") != "" { donde = 0 }
+    bucle mientras (renglones[donde] ?? "x") == "" { donde += 1 }
+    fijo primero = donde
+    bucle mientras starts_with(renglones[donde] ?? "", "usar ") { donde += 1 }
+    fijo resto = cortar(renglones, donde)
+    dar join([...cortar(renglones, 0, primero), ...cortar(renglones, primero, donde), ...lineas, ...(si donde > primero { [] } sino { [""] }), ...resto], "\n")
+}

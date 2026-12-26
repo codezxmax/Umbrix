@@ -1,0 +1,356 @@
+###
+  std/tokens.urx — Partir textos en piezas numeradas, como hacen los modelos de lenguaje
+
+    usar "std/tokens"
+
+    fijo t = tokens_entrenar(fs.read("libro.txt"), tamano: 1000)
+    fijo ids = t.codificar("Había una vez")
+    decir ids
+    decir t.decodificar(ids)                    # Había una vez
+    t.guardar("libro.tokens.json")
+    fijo mismo = tokens_cargar("libro.tokens.json")
+
+  Usa BPE sobre bytes, como GPT-2: parte de los 256 bytes posibles y va juntando los pares
+  que más se repiten. Por eso puede escribir cualquier texto, también uno con letras o
+  emojis que nunca vio, y al decodificar siempre se recupera igual.
+
+  Los números de las piezas: del 0 al 255, cada byte; después, cada unión en el orden en
+  que se aprendió; al final, las especiales como "<fin>".
+###
+
+estructura Tokenizador {
+    # Cada unión, con los números de las dos piezas que junta.
+    uniones: [any] = []
+    especiales: [text] = []
+    # Qué pieza sale de juntar otras dos: { "104,111": 256 }
+    _juntas: map = {}
+    _bytes: [any] = []
+    # Palabras ya partidas, para no repetir el trabajo.
+    _vistas: map = {}
+
+    # Cuántas piezas distintas hay.
+    accion tamano(self) -> int => 256 + len(self.uniones) + len(self.especiales)
+
+    # Los números de las piezas de un texto. Las especiales que aparezcan escritas en él se
+    # leen como letras comunes, para que nadie las cuele en sus mensajes; con especiales:
+    # verdadero se reconocen.
+    accion codificar(self, texto: text, especiales: bool = falso) -> [int] {
+        si !especiales || len(self.especiales) == 0 => dar self._codificar_comun(texto)
+        fijo salida: [int] = []
+        dato resto = texto
+        bucle mientras resto != "" {
+            # La que aparece antes y, si empatan, la más larga.
+            dato donde = -1
+            dato cual = ""
+            bucle e en self.especiales {
+                fijo i = posicion(resto, e)
+                si i >= 0 && (donde < 0 || i < donde || (i == donde && len(e) > len(cual))) {
+                    donde = i
+                    cual = e
+                }
+            }
+            si donde < 0 {
+                bucle id en self._codificar_comun(resto) { push(salida, id) }
+                resto = ""
+            } sino {
+                bucle id en self._codificar_comun(cortar(resto, 0, donde)) { push(salida, id) }
+                push(salida, self.especial(cual))
+                resto = cortar(resto, donde + len(cual))
+            }
+        }
+        dar salida
+    }
+
+    # El número de una pieza especial.
+    accion especial(self, nombre: text) -> int {
+        fijo i = posicion(self.especiales, nombre)
+        si i < 0 => fallar("No existe la pieza especial '{nombre}'. Hay: {join(self.especiales, ", ")}")
+        dar 256 + len(self.uniones) + i
+    }
+
+    accion _codificar_comun(self, texto: text) -> [int] {
+        fijo salida: [int] = []
+        bucle palabra en _palabras(texto) {
+            si !contains(self._vistas, palabra) {
+                si len(self._vistas) >= 50000 { self._vistas = {} }
+                self._vistas[palabra] = _juntar_piezas(_a_utf8(palabra), self._juntas)
+            }
+            bucle id en self._vistas[palabra] { push(salida, id) }
+        }
+        dar salida
+    }
+
+    # El texto de unas piezas. Si el corte parte una letra a la mitad, en su lugar queda �.
+    accion decodificar(self, ids: [int]) -> text {
+        fijo partes = []
+        dato bytes = []
+        bucle id en ids {
+            si id < 0 || id >= self.tamano() => fallar("La pieza {id} no existe: van de 0 a {self.tamano() - 1}")
+            si id >= 256 + len(self.uniones) {
+                push(partes, _de_utf8(bytes))
+                push(partes, self.especiales[id - 256 - len(self.uniones)])
+                bytes = []
+            } sino {
+                bucle b en self._bytes[id] { push(bytes, b) }
+            }
+        }
+        push(partes, _de_utf8(bytes))
+        dar join(partes, "")
+    }
+
+    # Cada pieza del texto por separado, para ver cómo quedó partido.
+    accion piezas(self, texto: text) -> [text] => map(self.codificar(texto), \id => self.decodificar([id]))
+
+    accion guardar(self, ruta: text) {
+        fs.replace(ruta, json.stringify({ formato: "umbrix-tokens", version: 1, uniones: self.uniones, especiales: self.especiales }))
+    }
+}
+
+# Aprende las piezas de un texto, o de una lista de textos, hasta tener ese tamaño. Si el
+# texto es corto puede quedar con menos: no junta pares que aparecen una sola vez.
+accion tokens_entrenar(textos: any, tamano: int = 1000, especiales: [text] = []) -> Tokenizador {
+    fijo pedidas = tamano - 256 - len(especiales)
+    si pedidas < 0 => fallar("El tamaño mínimo es {256 + len(especiales)}: los 256 bytes y las piezas especiales")
+    # Cada palabra distinta una sola vez, con las veces que aparece.
+    fijo veces = {}
+    bucle texto en (si type_of(textos) == "list" { textos } sino { [textos] }) {
+        bucle p en _palabras(texto) { veces[p] = (si contains(veces, p) { veces[p] } sino { 0 }) + 1 }
+    }
+    fijo palabras: [any] = map(claves(veces), _a_utf8)
+    fijo cuantas: [any] = valores(veces)
+    fijo pares = {}
+    # En qué palabras está cada par. Puede sobrar alguna, pero no falta ninguna.
+    fijo lugares = {}
+    bucle i, ids en palabras { _contar_pares(ids, cuantas[i], i, pares, lugares) }
+
+    fijo uniones: [any] = []
+    bucle mientras len(uniones) < pedidas {
+        fijo clave = _par_mas_comun(pares)
+        si clave == "" { parar }
+        fijo par = map(split(clave, ","), \t => int(t))
+        fijo nueva = 256 + len(uniones)
+        push(uniones, par)
+        fijo hechas = {}
+        bucle i en lugares[clave] {
+            si !contains(hechas, text(i)) {
+                hechas[text(i)] = verdadero
+                fijo antes = palabras[i]
+                fijo despues = _reemplazar_par(antes, par[0], par[1], nueva)
+                si len(despues) != len(antes) {
+                    _contar_pares(antes, -cuantas[i], i, pares, nulo)
+                    _contar_pares(despues, cuantas[i], i, pares, lugares)
+                    palabras[i] = despues
+                }
+            }
+        }
+        # Ya no queda ninguno: al contar las palabras nuevas se quitó de 'pares'.
+        quitar(lugares, clave)
+    }
+    dar _armar(uniones, especiales)
+}
+
+accion tokens_cargar(ruta: text) -> Tokenizador {
+    fijo d = json.parse(fs.read(ruta))
+    si type_of(d) != "map" || d?.formato != "umbrix-tokens" => fallar("'{ruta}' no es un archivo de piezas guardado con std/tokens")
+    si d?.version != 1 => fallar("'{ruta}' se guardó con una versión más nueva de std/tokens: actualiza Umbrix")
+    si type_of(d?.uniones) != "list" || type_of(d?.especiales) != "list" => fallar("'{ruta}' está dañado: faltan datos")
+    fijo r = intentar(\() => _armar(d.uniones, d.especiales))
+    si !r.ok => fallar("'{ruta}' está dañado: {r.error}")
+    dar r.valor
+}
+
+accion _armar(uniones: [any], especiales: [any]) -> Tokenizador {
+    fijo bytes: [any] = map(0..256, \b => [b])
+    fijo juntas = {}
+    bucle i, par en uniones {
+        fijo nueva = 256 + i
+        si type_of(par) != "list" || len(par) != 2 => fallar("la unión {i} no es un par")
+        fijo [a, b] = par
+        si type_of(a) != "int" || type_of(b) != "int" || a < 0 || b < 0 || a >= nueva || b >= nueva => fallar("la unión {i} usa piezas que no existen")
+        fijo juntos = [...bytes[a], ...bytes[b]]
+        # Cada unión puede doblar el largo: sin límite, 60 líneas llenarían la memoria.
+        si len(juntos) > 10000 => fallar("la unión {i} es demasiado larga")
+        push(bytes, juntos)
+        juntas["{a},{b}"] = nueva
+    }
+    bucle i, e en especiales {
+        si type_of(e) != "text" || e == "" || posicion(especiales, e) != i => fallar("las piezas especiales son textos distintos entre sí")
+    }
+    dar Tokenizador { uniones: uniones, especiales: especiales, _juntas: juntas, _bytes: bytes }
+}
+
+accion _contar_pares(ids: [int], veces: int, palabra: int, pares: map, lugares: any) {
+    bucle k en 0..(len(ids) - 1) {
+        fijo clave = "{ids[k]},{ids[k + 1]}"
+        fijo antes = si contains(pares, clave) { pares[clave] } sino { 0 }
+        si antes + veces == 0 { quitar(pares, clave) } sino { pares[clave] = antes + veces }
+        si lugares != nulo {
+            si !contains(lugares, clave) { lugares[clave] = [] }
+            push(lugares[clave], palabra)
+        }
+    }
+}
+
+# El par que más se repite. Si hay empate gana el de números más bajos, para que el mismo
+# texto dé siempre las mismas piezas.
+accion _par_mas_comun(pares: map) -> text {
+    dato mejor = ""
+    dato veces = 1
+    bucle clave, n en pares {
+        si n > veces || (n == veces && n > 1 && _va_antes(clave, mejor)) {
+            mejor = clave
+            veces = n
+        }
+    }
+    dar mejor
+}
+
+accion _va_antes(a: text, b: text) -> bool {
+    fijo [a1, a2] = map(split(a, ","), \t => int(t))
+    fijo [b1, b2] = map(split(b, ","), \t => int(t))
+    dar a1 < b1 || (a1 == b1 && a2 < b2)
+}
+
+accion _reemplazar_par(ids: [int], a: int, b: int, nueva: int) -> [int] {
+    fijo salida: [int] = []
+    dato k = 0
+    fijo ultimo = len(ids) - 1
+    bucle mientras k <= ultimo {
+        si k < ultimo && ids[k] == a && ids[k + 1] == b {
+            push(salida, nueva)
+            k += 2
+        } sino {
+            push(salida, ids[k])
+            k += 1
+        }
+    }
+    dar salida
+}
+
+# Junta las piezas de una palabra en el mismo orden en que se aprendieron las uniones.
+accion _juntar_piezas(bytes: [int], juntas: map) -> [int] {
+    dato ids = bytes
+    bucle mientras len(ids) > 1 {
+        dato menor = -1
+        dato donde = 0
+        bucle k en 0..(len(ids) - 1) {
+            fijo clave = "{ids[k]},{ids[k + 1]}"
+            si contains(juntas, clave) && (menor < 0 || juntas[clave] < menor) {
+                menor = juntas[clave]
+                donde = k
+            }
+        }
+        si menor < 0 => dar ids
+        ids = _reemplazar_par(ids, ids[donde], ids[donde + 1], menor)
+    }
+    dar ids
+}
+
+# ---------- Palabras y bytes ----------
+
+fijo _CLASES = {}
+fijo _NO_ES_LETRA = caracter(0xFFFD)
+
+# "letra", "numero", "espacio" u "otro".
+accion _clase(c: text) -> text {
+    si !contains(_CLASES, c) {
+        _CLASES[c] = si regex.is_match("^\\s$", c) { "espacio" } sino si regex.is_match("^\\d$", c) { "numero" } sino si c != "_" && regex.is_match("^\\w$", c) { "letra" } sino { "otro" }
+    }
+    dar _CLASES[c]
+}
+
+# Parte un texto en palabras, números y signos. Cada uno lleva el espacio que tiene delante,
+# así que al juntarlos sale el mismo texto.
+accion _palabras(texto: text) -> [text] {
+    fijo salida: [text] = []
+    dato actual = ""
+    dato clase = ""
+    bucle c en texto {
+        fijo suya = _clase(c)
+        si suya == clase || actual == "" {
+            actual += c
+        } sino si clase == "espacio" {
+            fijo ultimo = cortar(actual, -1)
+            si len(actual) > 1 { push(salida, cortar(actual, 0, -1)) }
+            si ultimo == " " {
+                actual = " " + c
+            } sino {
+                push(salida, ultimo)
+                actual = c
+            }
+        } sino {
+            push(salida, actual)
+            actual = c
+        }
+        clase = suya
+    }
+    si actual != "" { push(salida, actual) }
+    dar salida
+}
+
+accion _a_utf8(texto: text) -> [int] {
+    fijo bytes: [int] = []
+    bucle letra en texto {
+        fijo c = codigo(letra)
+        si c < 0x80 {
+            push(bytes, c)
+        } sino si c < 0x800 {
+            push(bytes, 0xC0 + c / 64)
+            push(bytes, 0x80 + c % 64)
+        } sino si c < 0x10000 {
+            push(bytes, 0xE0 + c / 4096)
+            push(bytes, 0x80 + c / 64 % 64)
+            push(bytes, 0x80 + c % 64)
+        } sino {
+            push(bytes, 0xF0 + c / 262144)
+            push(bytes, 0x80 + c / 4096 % 64)
+            push(bytes, 0x80 + c / 64 % 64)
+            push(bytes, 0x80 + c % 64)
+        }
+    }
+    dar bytes
+}
+
+accion _de_utf8(bytes: [int]) -> text {
+    fijo letras = []
+    dato i = 0
+    bucle mientras i < len(bytes) {
+        fijo b = bytes[i]
+        fijo largo = si b < 0x80 { 1 } sino si b >= 0xC2 && b < 0xE0 { 2 } sino si b >= 0xE0 && b < 0xF0 { 3 } sino si b >= 0xF0 && b < 0xF5 { 4 } sino { 0 }
+        si largo == 1 {
+            push(letras, caracter(b))
+            i += 1
+        } sino {
+            dato c = si largo == 2 { b - 0xC0 } sino si largo == 3 { b - 0xE0 } sino { b - 0xF0 }
+            dato leidos = 1
+            bucle mientras leidos < largo && i + leidos < len(bytes) && bytes[i + leidos] / 64 == 2 {
+                c = c * 64 + bytes[i + leidos] % 64
+                leidos += 1
+            }
+            # Una letra a medias, o escrita con más bytes de los que necesita, no vale.
+            fijo minimo = si largo == 3 { 0x800 } sino si largo == 4 { 0x10000 } sino { 0x80 }
+            fijo vale = largo > 0 && leidos == largo && c >= minimo && c <= 0x10FFFF && (c < 0xD800 || c > 0xDFFF)
+            push(letras, si vale { caracter(c) } sino { _NO_ES_LETRA })
+            i += leidos
+        }
+    }
+    dar join(letras, "")
+}
+
+# Más o menos cuántas piezas contaría un servicio de inteligencia artificial. Cada modelo
+# parte los textos a su manera: úsalo para hacerse una idea del costo, no para cobrar.
+accion tokens_aproximados(texto: text) -> int {
+    dato total = 0
+    bucle p en _palabras(texto) {
+        fijo largo = len(trim(p))
+        si largo > 0 {
+            total += segun _clase(cortar(trim(p), 0, 1)) {
+                # Las palabras comunes son una sola pieza y las largas se parten.
+                "letra" => si largo <= 5 { 1 } sino { (largo + 3) / 4 }
+                "numero" => (largo + 2) / 3
+                _ => largo
+            }
+        }
+    }
+    dar total
+}

@@ -1,0 +1,3 @@
+3.75 2 None
+Producto(nombre='Pan', precio=1.5, cantidad=2)
+True

@@ -1,0 +1,25 @@
+Total: 3755 3755.00
+[ 'Lápiz', 'Goma' ]
+Cuaderno undefined
+[ '135.5', '1080.0', '81.0' ]
+{ '1': 'Lápiz', '2': 'Cuaderno', '3': 'Goma' }
+Lápiz     |   150.5|sí
+Cuaderno  |    1200|no
+Goma      |      90|sí
+[ 'escuela', 'papel' ] [
+  {
+    id: 1,
+    nombre: 'Lápiz',
+    precio: 150.5,
+    stock: 10,
+    etiquetas: [ 'escuela' ]
+  },
+  {
+    id: 2,
+    nombre: 'Cuaderno',
+    precio: 1200,
+    stock: 0,
+    etiquetas: [ 'escuela', 'papel' ]
+  },
+  { id: 3, nombre: 'Goma', precio: 90, stock: 25, etiquetas: [] }
+]

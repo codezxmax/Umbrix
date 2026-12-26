@@ -5,6 +5,7 @@ use super::json;
 use super::text::Source;
 use super::{guarded, Server};
 use std::collections::HashSet;
+use std::ops::Range;
 use umbrix_ast::visit::uses_in;
 use umbrix_ast::Diagnostic;
 use umbrix_eval::modules::plain_name;
@@ -59,7 +60,7 @@ impl Server {
                 continue;
             }
             let severity = if strict.is_some() { HINT } else { ERROR };
-            let item = entry(range(source, d), severity, describe(d));
+            let item = entry(range(source, d), severity, d, describe(d));
             if strict.is_some_and(|m| m.contains("no utilizada") || m.contains("nunca se ejecuta"))
             {
                 json::set(&item, "tags", json::list([json::int(UNNECESSARY)]));
@@ -81,7 +82,7 @@ impl Server {
         let at = import.map_or(0..0, |(_, span)| span.start..span.end);
         let place = source.write_range(at.start, at.end);
         let Some(file) = analysis.file(d.span.file) else {
-            return entry(place, ERROR, describe(d));
+            return entry(place, ERROR, d, describe(d));
         };
         let (line, _) = file.source.position(d.span.start);
         let name = file.path.file_name().unwrap_or_default().to_string_lossy();
@@ -94,7 +95,7 @@ impl Server {
             ("location", location),
             ("message", json::text(plain_name(&d.message))),
         ]);
-        let item = entry(place, ERROR, text);
+        let item = entry(place, ERROR, d, text);
         json::set(&item, "relatedInformation", json::list([related]));
         item
     }
@@ -116,11 +117,12 @@ fn reaches(analysis: &Analysis, from: u32, to: u32, seen: &mut HashSet<u32>) -> 
     })
 }
 
-fn entry(range: Value, severity: usize, message: String) -> Value {
+fn entry(range: Value, severity: usize, d: &Diagnostic, message: String) -> Value {
     json::object([
         ("range", range),
         ("severity", json::int(severity)),
         ("source", json::text("umbrix")),
+        ("code", json::text(d.code())),
         ("message", json::text(message)),
     ])
 }
@@ -150,7 +152,7 @@ fn describe(d: &Diagnostic) -> String {
 }
 
 /// Where to underline an error: only its first line, and never nothing.
-pub fn range(source: &Source, d: &Diagnostic) -> Value {
+pub fn marked(source: &Source, d: &Diagnostic) -> Range<usize> {
     let text = source.as_str();
     let mut start = d.span.start.min(text.len());
     let number = source.line_of(start);
@@ -165,5 +167,10 @@ pub fn range(source: &Source, d: &Diagnostic) -> Value {
         let last = before.chars().next_back().map_or(0, char::len_utf8);
         (start, end) = (before.len() - last, before.len());
     }
-    source.write_range(start, end)
+    start..end
+}
+
+pub fn range(source: &Source, d: &Diagnostic) -> Value {
+    let at = marked(source, d);
+    source.write_range(at.start, at.end)
 }

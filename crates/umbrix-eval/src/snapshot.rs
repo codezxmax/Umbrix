@@ -8,7 +8,9 @@
 use crate::channel::Channel;
 use crate::ir::{Proto, VariantInfo};
 use crate::native::Native;
+use crate::remote::Remote;
 use crate::task::Task;
+use crate::tensor::Tensor;
 use crate::text::Text;
 use crate::value::{CellRef, Closure, ShapeDef, ShapeInstance, Value, VariantValue};
 use crate::value_map::ValueMap;
@@ -27,12 +29,15 @@ enum Flat {
     Constructor(Arc<VariantInfo>),
     Task(Arc<Task>),
     Channel(Arc<Channel>),
+    Remote(Arc<Remote>),
+    Tensor(Arc<Tensor>),
     Void,
     /// Any value that others may share, by node number.
     Node(usize),
 }
 
 enum Node {
+    Bytes(Vec<u8>),
     List(Vec<Flat>),
     Map(Vec<(Text, Flat)>),
     Shape(Arc<ShapeDef>, Vec<(Text, Flat)>),
@@ -84,7 +89,10 @@ impl Freezer {
             Value::Constructor(v) => return Flat::Constructor(Arc::clone(v)),
             Value::Task(t) => return Flat::Task(Arc::clone(t)),
             Value::Channel(c) => return Flat::Channel(Arc::clone(c)),
+            Value::Remote(r) => return Flat::Remote(Arc::clone(r)),
+            Value::Tensor(t) => return Flat::Tensor(Arc::clone(t)),
             Value::Void => return Flat::Void,
+            Value::Bytes(b) => Rc::as_ptr(b).cast(),
             Value::List(l) => Rc::as_ptr(l).cast(),
             Value::Map(m) => Rc::as_ptr(m).cast(),
             Value::Shape(s) => Rc::as_ptr(s).cast(),
@@ -94,8 +102,11 @@ impl Freezer {
         Flat::Node(self.id(ptr, || Pending::Value(v.clone())))
     }
 
-    fn fields(&mut self, map: &ValueMap) -> Vec<(Text, Flat)> {
-        map.iter().map(|(k, v)| (k.clone(), self.value(v))).collect()
+    fn fields<'v>(
+        &mut self,
+        fields: impl Iterator<Item = (&'v Text, &'v Value)>,
+    ) -> Vec<(Text, Flat)> {
+        fields.map(|(k, v)| (k.clone(), self.value(v))).collect()
     }
 
     fn node(&mut self, at: usize) -> Node {
@@ -108,9 +119,10 @@ impl Freezer {
             Pending::Value(v) => v.clone(),
         };
         match &value {
+            Value::Bytes(b) => Node::Bytes(b.borrow().clone()),
             Value::List(l) => Node::List(l.borrow().iter().map(|v| self.value(v)).collect()),
-            Value::Map(m) => Node::Map(self.fields(&m.borrow())),
-            Value::Shape(s) => Node::Shape(Arc::clone(&s.def), self.fields(&s.fields.borrow())),
+            Value::Map(m) => Node::Map(self.fields(m.borrow().iter())),
+            Value::Shape(s) => Node::Shape(Arc::clone(&s.def), self.fields(s.view().iter())),
             Value::Variant(x) => Node::Variant(
                 Arc::clone(&x.info),
                 x.values.iter().map(|v| self.value(v)).collect(),
@@ -147,6 +159,8 @@ impl Thawer<'_> {
             Flat::Constructor(v) => return Value::Constructor(Arc::clone(v)),
             Flat::Task(t) => return Value::Task(Arc::clone(t)),
             Flat::Channel(c) => return Value::Channel(Arc::clone(c)),
+            Flat::Remote(r) => return Value::Remote(Arc::clone(r)),
+            Flat::Tensor(t) => return Value::Tensor(Arc::clone(t)),
             Flat::Void => return Value::Void,
             Flat::Node(i) => *i,
         };
@@ -155,6 +169,10 @@ impl Thawer<'_> {
             Node::Map(_) => Value::Map(Rc::clone(&self.maps[&i])),
             Node::Shape(..) => Value::Shape(Rc::clone(&self.shapes[&i])),
             Node::Cell(_) => unreachable!("cells are not values"),
+            Node::Bytes(data) => {
+                let made = || crate::bytes::new(data.clone());
+                self.fixed.entry(i).or_insert_with(made).clone()
+            }
             Node::Variant(info, values) => {
                 if let Some(done) = self.fixed.get(&i) {
                     return done.clone();
@@ -187,7 +205,7 @@ impl Thawer<'_> {
         }
     }
 
-    fn fields(&mut self, fields: &[(Text, Flat)]) -> ValueMap {
+    fn fields(&mut self, fields: &[(Text, Flat)]) -> Vec<(Text, Value)> {
         fields
             .iter()
             .map(|(k, v)| (k.clone(), self.value(v)))
@@ -239,16 +257,13 @@ impl Snapshot {
                     th.maps.insert(i, Rc::default());
                 }
                 Node::Shape(def, _) => {
-                    let shape = ShapeInstance {
-                        def: Arc::clone(def),
-                        fields: RefCell::default(),
-                    };
+                    let shape = ShapeInstance::with_fields(Arc::clone(def), Vec::new());
                     th.shapes.insert(i, Rc::new(shape));
                 }
                 Node::Cell(_) => {
                     th.cells.insert(i, Rc::default());
                 }
-                Node::Variant(..) | Node::Action { .. } => {}
+                Node::Bytes(_) | Node::Variant(..) | Node::Action { .. } => {}
             }
         }
         for (i, node) in self.nodes.iter().enumerate() {
@@ -259,17 +274,17 @@ impl Snapshot {
                 }
                 Node::Map(items) => {
                     let items = th.fields(items);
-                    *th.maps[&i].borrow_mut() = items;
+                    *th.maps[&i].borrow_mut() = items.into_iter().collect();
                 }
                 Node::Shape(_, items) => {
                     let items = th.fields(items);
-                    *th.shapes[&i].fields.borrow_mut() = items;
+                    th.shapes[&i].replace(items);
                 }
                 Node::Cell(inside) => {
                     let inside = inside.as_ref().map(|v| th.value(v));
                     *th.cells[&i].borrow_mut() = inside;
                 }
-                Node::Variant(..) | Node::Action { .. } => {}
+                Node::Bytes(_) | Node::Variant(..) | Node::Action { .. } => {}
             }
         }
         self.roots

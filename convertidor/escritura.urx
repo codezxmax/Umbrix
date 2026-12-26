@@ -1,0 +1,149 @@
+###
+  Escritura: arma el texto del programa en Umbrix. La usan los convertidores de cada lenguaje.
+###
+
+usar "tipos"
+
+# Un trozo de código con lo que se sabe de él. La fuerza dice si hay que ponerlo entre
+# paréntesis al meterlo en otro: 100 es una llamada o un nombre, y 0 algo que siempre los pide.
+estructura Codigo {
+    t: text,
+    tipo: Tipo,
+    f: int = 100
+}
+
+accion cod(texto: text, tipo: Tipo = simple("?"), fuerza: int = 100) -> Codigo =>
+    Codigo { t: texto, tipo: tipo, f: fuerza }
+
+# El código, entre paréntesis si es más débil de lo que se necesita.
+accion con_fuerza(codigo: Codigo, minima: int) -> text => si codigo.f < minima { "({codigo.t})" } sino { codigo.t }
+
+# Fuerza de cada operador de Umbrix.
+fijo _FUERZA = {
+    "*": 80, "/": 80, "%": 80, "+": 70, "-": 70, "..": 60, "<": 50, "<=": 50, ">": 50, ">=": 50,
+    "==": 40, "!=": 40, "&&": 30, "||": 20, "|>": 10, "??": 5
+}
+
+accion operar(a: Codigo, op: text, b: Codigo, tipo: Tipo) -> Codigo {
+    fijo fuerza = _FUERZA[op]
+    dar cod("{con_fuerza(a, fuerza)} {op} {con_fuerza(b, fuerza + 1)}", tipo, fuerza)
+}
+
+accion negar(codigo: Codigo) -> Codigo {
+    # '!(a == b)' se lee mejor como 'a != b'.
+    si codigo.f == 40 && len(split(codigo.t, " == ")) == 2 { dar cod(replace(codigo.t, " == ", " != "), simple("bool"), 40) }
+    si codigo.f == 40 && len(split(codigo.t, " != ")) == 2 { dar cod(replace(codigo.t, " != ", " == "), simple("bool"), 40) }
+    dar cod("!" + con_fuerza(codigo, 90), simple("bool"), 90)
+}
+
+# Las letras de un texto como se escriben entre comillas dobles.
+accion escapar(texto: text) -> text {
+    dato escrito = replace(texto, "\\", "\\\\") |> replace("\"", "\\\"") |> replace("\{", "\\\{") |> replace("\}", "\\\}")
+    escrito = replace(escrito, "\n", "\\n") |> replace("\t", "\\t") |> replace("\r", "\\r")
+    bucle valor en 0..32 {
+        fijo letra = caracter(valor)
+        si contains(escrito, letra) { escrito = replace(escrito, letra, "\{caracter({valor})\}") }
+    }
+    dar escrito
+}
+
+accion texto_escrito(texto: text) -> Codigo => cod("\"{escapar(texto)}\"", simple("text"))
+
+# "Hola {nombre}": cada pieza es un texto tal cual o un código.
+accion plantilla(piezas: [any]) -> Codigo {
+    # Lo que ocupa varios renglones no cabe entre llaves: se suma.
+    si len(filter(piezas, \p => type_of(p) != "text" && contains(p.t, "\n"))) > 0 && len(piezas) > 1 {
+        fijo sumandos = map(piezas, \p => segun type_of(p) {
+            "text" => texto_escrito(p)
+            _ => si p.tipo.es(["text"]) { p } sino { cod("text({p.t})", simple("text")) }
+        })
+        dar reducir(cortar(sumandos, 1), sumandos[0], \a, b => operar(a, "+", b, simple("text")))
+    }
+    dato escrito = ""
+    bucle pieza en piezas {
+        escrito += si type_of(pieza) == "text" { escapar(pieza) } sino si _es_texto_fijo(pieza) { cortar(pieza.t, 1, -1) } sino { "\{{_en_llaves(pieza)}\}" }
+    }
+    # Una plantilla con un solo valor que ya es texto sobra.
+    si len(piezas) == 1 && type_of(piezas[0]) != "text" && piezas[0].tipo.es(["text"]) && piezas[0].f > 0 {
+        dar piezas[0]
+    }
+    dar cod("\"{escrito}\"", simple("text"))
+}
+
+# Un texto entre comillas ya escrito va tal cual: "\{"a"\}b" es "ab".
+accion _es_texto_fijo(codigo: Codigo) -> bool => codigo.tipo.es(["text"]) && regex.is_match("^\"[^\"\\\\]*\"$", codigo.t)
+
+accion _en_llaves(codigo: Codigo) -> text => si starts_with(codigo.t, "\{") || contains(codigo.t, "\n") {
+    "({codigo.t})"
+} sino {
+    codigo.t
+}
+
+# Los nombres que un programa no puede usar porque Umbrix, o el código convertido, los necesita.
+fijo _OCUPADOS = [
+    "fijo", "def", "dato", "var", "accion", "act", "acción", "dar", "give", "decir", "say", "estructura", "shape",
+    "usar", "use", "si", "when", "sino", "else", "segun", "según", "match", "bucle", "loop", "en", "in",
+    "mientras", "while", "si_falla", "or", "parar", "stop", "seguir", "skip", "paralelo", "spawn", "puente",
+    "bridge", "verdadero", "true", "falso", "false", "nulo", "null", "self", "_", "conjunto", "Conjunto",
+    "opciones", "enum", "contrato", "contract", "intentar", "try", "externo", "extern", "propios"
+]
+
+# Si es una palabra que Umbrix no deja usar ni como nombre de un método.
+accion es_de_umbrix(nombre: text) -> bool => contains(cortar(_OCUPADOS, 0, posicion(_OCUPADOS, "_") + 1), nombre)
+
+accion _reservados() -> map {
+    fijo todos = {}
+    bucle nombre en [..._OCUPADOS, ...umbrix.nativas()] { todos[nombre] = verdadero }
+    dar todos
+}
+
+fijo _RESERVADOS = _reservados()
+
+accion nombre_libre(nombre: text) -> text {
+    fijo escrito = si contains(nombre, "$") { replace(nombre, "$", "S") } sino { nombre }
+    fijo ocupado = contains(_RESERVADOS, escrito) || starts_with(escrito, "py_") || starts_with(escrito, "js_") || starts_with(escrito, "Py")
+    dar si ocupado { escrito + "_" } sino { escrito }
+}
+
+# Una nota para la persona, con la línea del original.
+estructura Nota { linea: int, texto: text }
+
+# Lo que se va escribiendo, con su sangría.
+estructura Hoja {
+    renglones: [text] = [],
+    nivel: int = 0
+
+    accion poner(self, texto: text) {
+        bucle renglon en split(texto, "\n") {
+            push(self.renglones, si renglon == "" { "" } sino { join(map(0..self.nivel, \_i => "    "), "") + renglon })
+        }
+    }
+
+    accion separar(self) {
+        fijo ultimo = self.renglones[len(self.renglones) - 1] ?? ""
+        si ultimo != "" && !ends_with(ultimo, "\{") { push(self.renglones, "") }
+    }
+
+    accion bloque(self, inicio: text, adentro: accion(), final: text = "\}") {
+        self.poner(inicio)
+        self.nivel += 1
+        fijo antes = len(self.renglones)
+        adentro()
+        self.nivel -= 1
+        si len(self.renglones) == antes {
+            # Un bloque vacío va en una línea.
+            pop(self.renglones)
+            self.poner(inicio + final)
+        } sino {
+            self.poner(final)
+        }
+    }
+
+    # Quita la llave que cierra el último bloque, para seguir con '\} sino \{'.
+    accion continuar(self) {
+        fijo ultimo = pop(self.renglones)
+        si ends_with(ultimo, "\{\}") { push(self.renglones, cortar(ultimo, 0, -1)) }
+    }
+
+    accion texto(self) -> text => join(self.renglones, "\n")
+}

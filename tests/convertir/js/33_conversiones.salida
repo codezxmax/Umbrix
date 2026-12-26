@@ -1,0 +1,11 @@
+12.5 0 NaN 1 0
+42 5 3.14 NaN
+5 true null undefined 1,2,3 [object Object]
+false true true false true
+10 3 52 33 312 1
+true false false true true
+true false true false
+1,2  1,2 [object Object]
+[ 1, 2, 3 ] [ 1, NaN, NaN ] [ 1, 2 ]
+11001 255 0.5 31
+object object function undefined number

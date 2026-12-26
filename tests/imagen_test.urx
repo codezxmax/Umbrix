@@ -1,0 +1,84 @@
+# std/imagen y std/image: abrir, cambiar, dibujar y guardar.
+usar "std/test"
+usar "std/imagen"
+usar "std/image"
+
+# ---------- Colores ----------
+test_igual("colores", map(["#fff", "1565C0", "#10203040", "rojo", "Transparente"], \c => imagen_color(c)),
+    [[255, 255, 255, 255], [0x15, 0x65, 0xC0, 255], [16, 32, 48, 64], [0xE5, 0x39, 0x35, 255], [0, 0, 0, 0]])
+test_falla("color que no existe", \() => imagen_color("verdoso"), "No conozco el color 'verdoso'")
+
+# ---------- Dibujar ----------
+fijo i = imagen_nueva(60, 40, "blanco")
+test_igual("nueva", [i.ancho, i.alto, len(i.pixeles), i.punto(59, 39)], [60, 40, 9600, [255, 255, 255, 255]])
+i.rectangulo(10, 10, 20, 10, relleno: "#0000FF")
+test_igual("rectángulo exacto", [i.punto(9, 10), i.punto(10, 10), i.punto(29, 19), i.punto(30, 19), i.punto(29, 20)], [[255, 255, 255, 255], [0, 0, 255, 255], [0, 0, 255, 255], [255, 255, 255, 255], [255, 255, 255, 255]])
+i.rectangulo(40, 10, 10, 10, borde: "#FF0000", grosor: 2)
+test_igual("solo el borde", [i.punto(41, 11), i.punto(45, 15), i.punto(49, 19)], [[255, 0, 0, 255], [255, 255, 255, 255], [255, 0, 0, 255]])
+i.circulo(45, 30, 6, relleno: "#00FF00")
+test_igual("círculo", [i.punto(45, 30), i.punto(39, 24)], [[0, 255, 0, 255], [255, 255, 255, 255]])
+i.linea(0, 35.5, 20, 35.5, "#000000", 1)
+test_igual("línea", [i.punto(10, 35)[0] < 5, i.punto(10, 33)[0]], [verdadero, 255])
+i.poligono([0, 0, 8, 0, 0, 8], relleno: "#FF000080")
+test_igual("mezcla con lo de abajo", i.punto(1, 1), [255, 127, 127, 255])
+fijo hueco = imagen_nueva(10, 10).figura([[0, 0, 10, 0, 10, 10, 0, 10], [3, 3, 3, 7, 7, 7, 7, 3]], "negro")
+test_igual("agujero", [hueco.punto(1, 1)[3], hueco.punto(5, 5)[3]], [255, 0])
+test_igual("fuera de la imagen no falla", imagen_nueva(5, 5, "rojo").circulo(-50, 900, 20, relleno: "azul").linea(-9, -9, 99, 99, "azul", 0.01).punto(4, 0), [0xE5, 0x39, 0x35, 255])
+
+fijo t = imagen_nueva(400, 60, "blanco").texto(10, 10, "Ñandú ¿sí? 😀", tamano: 30)
+fijo tinta = \img => len(filter(0..len(img.pixeles) / 4, \k => img.pixeles[k * 4] < 128))
+test_verdad("texto", tinta(t) > 300)
+test_verdad("negrita", tinta(imagen_nueva(400, 60, "blanco").texto(10, 10, "Ñandú ¿sí? 😀", tamano: 30, negrita: verdadero)) > tinta(t) * 5 / 4)
+test_igual("ancho del texto", [imagen_ancho_texto("", 20), imagen_ancho_texto("ii", 25)], [0.0, 8.0])
+
+# ---------- Tamaño y forma ----------
+fijo r = imagen_nueva(4, 2)
+bucle x en 0..4 { bucle y en 0..2 { r.poner_punto(x, y, [x * 10, y * 10, 0, 255]) } }
+test_igual("cuarto de vuelta", [r.copia().girar(90).ancho, r.copia().girar(90).punto(0, 0), r.copia().girar(-90).punto(0, 0)], [2, [0, 10, 0, 255], [30, 0, 0, 255]])
+test_igual("cuatro cuartos", r.copia().girar(90).girar(90).girar(90).girar(90).pixeles, r.pixeles)
+test_igual("espejo y voltear", [r.copia().espejo().punto(0, 0), r.copia().voltear().punto(0, 0), r.copia().espejo().voltear().pixeles == r.copia().girar(180).pixeles], [[30, 0, 0, 255], [0, 10, 0, 255], verdadero])
+test_igual("recortar", [r.copia().recortar(2, 0, 4, 1).punto(1, 0), r.copia().recortar(2, 0, 4, 1).punto(3, 0)], [[30, 0, 0, 255], [0, 0, 0, 0]])
+test_igual("girar otro ángulo", [r.copia().girar(45).ancho, imagen_nueva(100, 100, "rojo").girar(45).punto(71, 71), imagen_nueva(100, 100, "rojo").girar(45).punto(0, 0)], [5, [0xE5, 0x39, 0x35, 255], [0, 0, 0, 0]])
+fijo grande = imagen_nueva(300, 200, "#336699")
+test_igual("proporción", [grande.copia().redimensionar(150).alto, grande.copia().redimensionar(alto: 50).ancho, grande.copia().miniatura(30).alto, grande.copia().miniatura(999).ancho], [100, 75, 20, 300])
+test_igual("un color plano no cambia", grande.copia().redimensionar(77, 33).punto(40, 20), [0x33, 0x66, 0x99, 255])
+test_igual("llenar", [grande.copia().llenar(50, 50).ancho, grande.copia().llenar(50, 50).alto], [50, 50])
+test_igual("puntos cuadrados", r.copia().redimensionar(8, 4, suave: falso).punto(3, 3), [10, 10, 0, 255])
+
+# ---------- Colores de una foto ----------
+fijo uno = imagen_nueva(3, 3, "#C86432")
+test_igual("ajustes", [uno.copia().gris().punto(1, 1), uno.copia().invertir().punto(1, 1), uno.copia().brillo(0.5).punto(1, 1), uno.copia().opacidad(0.5).punto(1, 1), uno.copia().desenfocar(2).punto(1, 1), uno.copia().enfocar().punto(1, 1)],
+    [[124, 124, 124, 255], [55, 155, 205, 255], [100, 50, 25, 255], [200, 100, 50, 128], [200, 100, 50, 255], [200, 100, 50, 255]])
+test_igual("pegar", [uno.copia().pegar(imagen_nueva(1, 1, "#000000"), 1, 1).punto(1, 1), uno.copia().pegar(imagen_nueva(9, 9, "#000000"), -8, -8, 0.5).punto(0, 0)], [[0, 0, 0, 255], [100, 50, 25, 255]])
+
+# ---------- Archivos ----------
+fijo carpeta = "tests/.imagen ñ {crypto.random_hex(4)}"
+fs.mkdir(carpeta)
+accion lugar(n: text) -> text => path.join(carpeta, n)
+bucle f en ["a.png", "a.bmp"] {
+    i.guardar(lugar(f))
+    test_igual("{f} es exacto", imagen_abrir(lugar(f)).pixeles, i.pixeles)
+}
+grande.guardar(lugar("b.jpg"))
+fijo leida = imagen_abrir(lugar("b.jpg"))
+test_verdad("jpeg casi igual", math.abs(leida.punto(9, 9)[1] - 0x66) <= 2)
+test_igual("transparencia en png", imagen_abrir(imagen_nueva(2, 2, "#11223344").a_bytes()).punto(0, 0), [0x11, 0x22, 0x33, 0x44])
+test_igual("transparencia en jpeg es blanco", imagen_abrir(imagen_nueva(9, 9).a_bytes("jpeg")).punto(0, 0), [255, 255, 255, 255])
+test_igual("datos", imagen_datos(lugar("b.jpg")).formato, "jpeg")
+imagen_miniatura(lugar("b.jpg"), lugar("c.png"), 30)
+test_igual("lo de siempre", [img_info(lugar("c.png")), img_redimensionar(lugar("b.jpg"), lugar("d.bmp"), 10, 20), img_info(lugar("d.bmp"))], ["30x20 PNG", "OK", "10x20 BMP"])
+test_falla("formato al guardar", \() => i.guardar(lugar("a.gif")), "no en \"gif\"")
+fs.remove_dir(carpeta, verdadero)
+
+# ---------- Archivos dañados o con malas intenciones ----------
+test_falla("no es una imagen", \() => imagen_abrir(bytes.de_texto("GIF89a.......")), "es un GIF")
+test_falla("vacía", \() => imagen_abrir(bytes.nuevo()), "no es una de ellas")
+fijo enorme = imagen_nueva(1, 1).a_bytes()
+bytes.poner_entero(enorme, 16, 60000, 4, verdadero)
+bytes.poner_entero(enorme, 20, 60000, 4, verdadero)
+test_falla("dice medir demasiado", \() => imagen_abrir(enorme), "pasa del máximo")
+test_falla("cortada", \() => imagen_abrir(cortar(i.a_bytes(), 0, 200)), "dañada")
+test_falla("puntos que no cuadran", \() => imagen.codificar(bytes.nuevo(10), 3, 3, "png"), "tiene 36 bytes, no 10")
+test_falla("medida imposible", \() => imagen_nueva(0, 5), "al menos 1 x 1")
+
+test_resumen()

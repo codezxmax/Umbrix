@@ -85,7 +85,7 @@ opciones ClaseOrden {
     Accion(funcion: Funcion),
     Estructura(nombre: text, genericos: [text], contratos: [text], campos: [Parametro], metodos: [Funcion]),
     Contrato(nombre: text, metodos: [Funcion]),
-    Opciones(nombre: text, variantes: [Variante]),
+    Opciones(nombre: text, genericos: [text], variantes: [Variante]),
     # 'usar "std/csv" como csv'
     Usar(ruta: text, alias: text?),
     Intentar(cuerpo: [Orden], error: text?, respaldo: [Orden]),
@@ -130,7 +130,7 @@ opciones Tipo {
 }
 
 accion es_tipo_basico(nombre: text) -> bool =>
-    contains(["int", "float", "bool", "text", "void", "map", "any"], nombre)
+    contains(["int", "float", "bool", "text", "bytes", "void", "map", "tensor", "any"], nombre)
 
 # ---------- Recorrido ----------
 
@@ -176,7 +176,7 @@ accion _hijos_de_orden(clase: ClaseOrden) => segun clase {
     ClaseOrden.Estructura(_, _, _, campos, metodos) =>
         [..._defectos(campos), ..._aplanar(map(metodos, _hijos_de_funcion))]
     ClaseOrden.Contrato(_, metodos) => _aplanar(map(metodos, _hijos_de_funcion))
-    ClaseOrden.Opciones(_, variantes) => _aplanar(map(variantes, \variante => _defectos(variante.datos)))
+    ClaseOrden.Opciones(_, _, variantes) => _aplanar(map(variantes, \variante => _defectos(variante.datos)))
     ClaseOrden.Intentar(cuerpo, _, respaldo) => [...cuerpo, ...respaldo]
     ClaseOrden.Paralelo(cuerpo) => cuerpo
     ClaseOrden.Si(condicion, entonces, si_no) => [condicion, ...entonces, ...(si_no ?? [])]

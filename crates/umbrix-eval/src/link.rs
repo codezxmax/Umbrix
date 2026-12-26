@@ -64,6 +64,12 @@ pub fn link(files: Vec<File>) -> (Names, Vec<Diagnostic>) {
         .iter()
         .map(|f| (f.id, declared(&f.program.stmts)))
         .collect();
+    // The library of `usar python "numpy" como np` is only for the file that writes it, like
+    // the alias of a module.
+    let foreign: HashMap<u32, HashSet<String>> = files
+        .iter()
+        .map(|f| (f.id, foreign_libraries(&f.program.stmts)))
+        .collect();
     let mut times: HashMap<&str, usize> = HashMap::new();
     for name in own.values().flatten() {
         *times.entry(name).or_default() += 1;
@@ -80,14 +86,15 @@ pub fn link(files: Vec<File>) -> (Names, Vec<Diagnostic>) {
         .filter(|(_, alias, _)| alias.is_some())
         .map(|(_, _, id)| *id)
         .collect();
-    let exports: HashMap<u32, Exports> = own
+    let mut exports: HashMap<u32, Exports> = own
         .iter()
         .map(|(id, names)| {
             let names = names.iter().map(|n| {
                 // The entry file keeps its names whenever possible: they are the ones that
                 // people see while debugging.
                 let clash = times[n.as_str()] > 1 || native.contains(n.as_str());
-                let change = clash || (*id != 0 && (is_private(n) || renamed.contains(id)));
+                let hidden = is_private(n) || foreign[id].contains(n);
+                let change = clash || (*id != 0 && (hidden || renamed.contains(id)));
                 let last = if change {
                     format!("{}{}{}", n, MARK, id)
                 } else {
@@ -98,6 +105,14 @@ pub fn link(files: Vec<File>) -> (Names, Vec<Diagnostic>) {
             (*id, names.collect())
         })
         .collect();
+    let mut hidden: HashMap<u32, Exports> = HashMap::new();
+    for (id, names) in &mut exports {
+        let (kept, others) = std::mem::take(names)
+            .into_iter()
+            .partition(|(n, _)| foreign[id].contains(n));
+        hidden.insert(*id, kept);
+        *names = others;
+    }
     let labels: HashMap<u32, String> = files
         .iter()
         .flat_map(|f| &f.imports)
@@ -145,7 +160,7 @@ pub fn link(files: Vec<File>) -> (Names, Vec<Diagnostic>) {
                 names.insert(alias.clone(), Meaning::Module(*id));
             }
         }
-        for (name, last) in &exports[&file.id] {
+        for (name, last) in exports[&file.id].iter().chain(&hidden[&file.id]) {
             if let Some(Meaning::Module(_)) = names.get(name) {
                 let taken = file.program.stmts.iter().find(|s| {
                     declared(std::slice::from_ref(*s)).contains(name)
@@ -237,6 +252,22 @@ fn owner(name: &str) -> u32 {
 
 pub fn is_private(name: &str) -> bool {
     name.starts_with('_')
+}
+
+/// The names given to libraries of other languages. See `foreign` in umbrix-parser.
+fn foreign_libraries(stmts: &[Stmt]) -> HashSet<String> {
+    stmts
+        .iter()
+        .filter_map(|s| match &s.kind {
+            StmtKind::Binding { name, value, .. } => match &value.kind {
+                ExprKind::Call { callee, .. } => {
+                    matches!(&callee.kind, ExprKind::Ident(f) if f == "__externo").then(|| name.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 /// Names that these statements declare.
@@ -404,7 +435,7 @@ impl Linker<'_> {
                 self.type_name(name, span);
                 args.iter_mut().for_each(|t| self.ty(t, span));
             }
-            Type::List(t) | Type::Optional(t) => self.ty(t, span),
+            Type::List(t) | Type::Map(t) | Type::Optional(t) => self.ty(t, span),
             Type::Act { params, ret, .. } => {
                 params.iter_mut().for_each(|t| self.ty(t, span));
                 self.ty(ret, span);
@@ -593,11 +624,17 @@ impl Linker<'_> {
                     self.method(&m.type_params, &mut m.params, &mut m.return_type, body, m.span);
                 }
             }
-            StmtKind::EnumDecl { name, variants } => {
+            StmtKind::EnumDecl {
+                name,
+                type_params,
+                variants,
+            } => {
                 self.declare_type(name, top, span);
+                self.generics.extend(type_params.iter().cloned());
                 for v in variants {
                     self.fields(&mut v.fields);
                 }
+                self.generics.truncate(self.generics.len() - type_params.len());
             }
             StmtKind::Use { .. } | StmtKind::Give(None) | StmtKind::Stop | StmtKind::Skip => {}
             StmtKind::Spawn { body } => self.action(body, |_| {}),

@@ -1,21 +1,595 @@
 ###
-  std/pdf.urx — Utilidades de PDF en puro Umbrix (.urx) vía std/interop.urx
-  Inspirado en Stirling-PDF: extrae texto, cuenta páginas y une PDFs (requiere pypdf en Python).
+  std/pdf.urx — Crear documentos PDF, y leer, unir y separar los que ya existen, sin instalar nada
+
+    usar "std/pdf"
+    fijo p = pdf_nuevo("Informe de marzo")
+    p.titulo("Informe de marzo")
+    p.parrafo("Las ventas subieron un 12 % con respecto a febrero...")
+    p.tabla(["Producto", "Cantidad", "Total"], [["Pan", 120, 238800], ["Leche", 80, 103200]])
+    p.imagen("grafico.png", ancho: 300)
+    p.enlace("Ver el detalle", "https://ejemplo.com/marzo")
+    p.pie(\n, total => "Página {n} de {total}")
+    p.guardar("informe.pdf")
+
+  Todo se acomoda solo de arriba hacia abajo y sigue en la página siguiente cuando no cabe: los
+  párrafos se cortan en líneas y las tablas repiten sus títulos. Para ubicar algo en un lugar
+  exacto están texto(), linea() y rectangulo(), que miden en puntos (72 son una pulgada; una hoja
+  A4 mide 595 por 842) desde la esquina de arriba a la izquierda.
+
+  Letras: "Helvetica", "Times" y "Courier", que tiene todo lector de PDF, con tildes, ñ, ¿, ¡ y €.
+  Lo que no existe en ellas, como un emoji, sale como "?". Imágenes: PNG, JPEG y BMP.
+
+  Para los que ya existen: pdf_extraer_texto(ruta), pdf_info(ruta), pdf_unir(rutas, salida) y
+  pdf_elegir_paginas(ruta, paginas, salida). std/pdf_lectura explica qué puede leer.
+
+  Un ejemplo completo está en examples/factura.urx.
 ###
 
 usar "std/interop"
+usar "std/pdf_lectura"
 
-accion pdf_info(ruta: text) -> text {
-    fijo script = "import pypdf; r = pypdf.PdfReader(" + py_valor(ruta) + "); print('Paginas: ' + str(len(r.pages)))"
-    dar py_aislado(script)
+# Ancho de cada letra, en milésimas del tamaño, desde el espacio (32) hasta la ÿ (255) de
+# Windows-1252. Salen de los archivos AFM que Adobe publicó para uso libre con sus 14 letras
+# estándar: Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated.
+fijo _ANCHOS = {
+    "Helvetica": "278 278 355 556 556 889 667 191 333 333 389 584 278 333 278 278 556 556 556 556 556 556 556 556 556 556 278 278 584 584 584 556 1015 667 667 722 722 667 611 778 722 278 500 667 556 833 722 778 667 778 722 667 611 722 667 944 667 667 611 278 278 278 469 556 333 556 556 500 556 556 278 556 556 222 222 500 222 833 556 556 556 556 333 500 278 556 500 722 500 500 500 334 260 334 584 350 556 350 222 556 333 1000 556 556 333 1000 667 333 1000 350 611 350 350 222 222 333 333 350 556 1000 333 1000 500 333 944 350 500 667 278 333 556 556 556 556 260 556 333 737 370 556 584 333 737 333 400 584 333 333 333 556 537 278 333 333 365 556 834 834 834 611 667 667 667 667 667 667 1000 722 667 667 667 667 278 278 278 278 722 722 778 778 778 778 778 584 778 722 722 722 722 667 667 611 556 556 556 556 556 556 889 500 556 556 556 556 278 278 278 278 556 556 556 556 556 556 556 584 611 556 556 556 556 500 556 500",
+    "Helvetica-Bold": "278 333 474 556 556 889 722 238 333 333 389 584 278 333 278 278 556 556 556 556 556 556 556 556 556 556 333 333 584 584 584 611 975 722 722 722 722 667 611 778 722 278 556 722 611 833 722 778 667 778 722 667 611 722 667 944 667 667 611 333 278 333 584 556 333 556 611 556 611 556 333 611 611 278 278 556 278 889 611 611 611 611 389 556 333 611 556 778 556 556 500 389 280 389 584 350 556 350 278 556 500 1000 556 556 333 1000 667 333 1000 350 611 350 350 278 278 500 500 350 556 1000 333 1000 556 333 944 350 500 667 278 333 556 556 556 556 280 556 333 737 370 556 584 333 737 333 400 584 333 333 333 611 556 278 333 333 365 556 834 834 834 611 722 722 722 722 722 722 1000 722 667 667 667 667 278 278 278 278 722 722 778 778 778 778 778 584 778 722 722 722 722 667 667 611 556 556 556 556 556 556 889 556 556 556 556 556 278 278 278 278 611 611 611 611 611 611 611 584 611 611 611 611 611 556 611 556",
+    "Times-Roman": "250 333 408 500 500 833 778 180 333 333 500 564 250 333 250 278 500 500 500 500 500 500 500 500 500 500 278 278 564 564 564 444 921 722 667 667 722 611 556 722 722 333 389 722 611 889 722 722 556 722 667 556 611 722 722 944 722 722 611 333 278 333 469 500 333 444 500 444 500 444 333 500 500 278 278 500 278 778 500 500 500 500 333 389 278 500 500 722 500 500 444 480 200 480 541 350 500 350 333 500 444 1000 500 500 333 1000 556 333 889 350 611 350 350 333 333 444 444 350 500 1000 333 980 389 333 722 350 444 722 250 333 500 500 500 500 200 500 333 760 276 500 564 333 760 333 400 564 300 300 333 500 453 250 333 300 310 500 750 750 750 444 722 722 722 722 722 722 889 667 611 611 611 611 333 333 333 333 722 722 722 722 722 722 722 564 722 722 722 722 722 722 556 500 444 444 444 444 444 444 667 444 444 444 444 444 278 278 278 278 500 500 500 500 500 500 500 564 500 500 500 500 500 500 500 500",
+    "Times-Bold": "250 333 555 500 500 1000 833 278 333 333 500 570 250 333 250 278 500 500 500 500 500 500 500 500 500 500 333 333 570 570 570 500 930 722 667 722 722 667 611 778 778 389 500 778 667 944 722 778 611 778 722 556 667 722 722 1000 722 722 667 333 278 333 581 500 333 500 556 444 556 444 333 500 556 278 333 556 278 833 556 500 556 556 444 389 333 556 500 722 500 500 444 394 220 394 520 350 500 350 333 500 500 1000 500 500 333 1000 556 333 1000 350 667 350 350 333 333 500 500 350 500 1000 333 1000 389 333 722 350 444 722 250 333 500 500 500 500 220 500 333 747 300 500 570 333 747 333 400 570 300 300 333 556 540 250 333 300 330 500 750 750 750 500 722 722 722 722 722 722 1000 722 667 667 667 667 389 389 389 389 722 722 778 778 778 778 778 570 778 722 722 722 722 722 611 556 500 500 500 500 500 500 722 444 444 444 444 444 278 278 278 278 500 556 500 500 500 500 500 570 500 556 556 556 556 500 556 500",
+    "Times-Italic": "250 333 420 500 500 833 778 214 333 333 500 675 250 333 250 278 500 500 500 500 500 500 500 500 500 500 333 333 675 675 675 500 920 611 611 667 722 611 611 722 722 333 444 667 556 833 667 722 611 722 611 500 556 722 611 833 611 556 556 389 278 389 422 500 333 500 500 444 500 444 278 500 500 278 278 444 278 722 500 500 500 500 389 389 278 500 444 667 444 444 389 400 275 400 541 350 500 350 333 500 556 889 500 500 333 1000 500 333 944 350 556 350 350 333 333 556 556 350 500 889 333 980 389 333 667 350 389 556 250 389 500 500 500 500 275 500 333 760 276 500 675 333 760 333 400 675 300 300 333 500 523 250 333 300 310 500 750 750 750 500 611 611 611 611 611 611 889 667 611 611 611 611 333 333 333 333 722 667 722 722 722 722 722 675 722 722 722 722 722 556 611 500 500 500 500 500 500 500 667 444 444 444 444 444 278 278 278 278 500 500 500 500 500 500 500 675 500 500 500 500 500 444 500 444",
+    "Times-BoldItalic": "250 389 555 500 500 833 778 278 333 333 500 570 250 333 250 278 500 500 500 500 500 500 500 500 500 500 333 333 570 570 570 500 832 667 667 667 722 667 667 722 778 389 500 667 611 889 722 722 611 722 667 556 611 722 667 889 667 611 611 333 278 333 570 500 333 500 500 444 500 444 333 500 556 278 278 500 278 778 556 500 500 500 389 389 278 556 444 667 500 444 389 348 220 348 570 350 500 350 333 500 500 1000 500 500 333 1000 556 333 944 350 611 350 350 333 333 500 500 350 500 1000 333 1000 389 333 722 350 389 611 250 389 500 500 500 500 220 500 333 747 266 500 606 333 747 333 400 570 300 300 333 576 500 250 333 300 300 500 750 750 750 500 667 667 667 667 667 667 944 667 667 667 667 667 389 389 389 389 722 722 722 722 722 722 722 570 722 722 722 722 722 611 611 500 500 500 500 500 500 500 722 444 444 444 444 444 278 278 278 278 500 556 500 500 500 500 500 570 500 556 556 556 556 444 500 444"
+}
+fijo _TAMANOS = { a3: [841.89, 1190.55], a4: [595.28, 841.89], a5: [419.53, 595.28], carta: [612.0, 792.0], oficio: [612.0, 936.0] }
+
+accion _texto_ancho(datos: bytes, letra: text, tamano: float) -> float {
+    si starts_with(letra, "Courier") => dar float(len(datos)) * 0.6 * tamano
+    fijo anchos = _anchos_de(letra)
+    dato suma = 0
+    bucle b en datos { si b >= 32 { suma += anchos[b - 32] } }
+    dar float(suma) * tamano / 1000.0
 }
 
-accion pdf_extraer_texto(ruta: text) -> text {
-    fijo script = "import pypdf; r = pypdf.PdfReader(" + py_valor(ruta) + "); print('\\n'.join((p.extract_text() or '') for p in r.pages))"
-    dar py_aislado(script)
+# Las listas se arman la primera vez que se usa cada letra.
+fijo _listas = {}
+accion _anchos_de(letra: text) -> [int] {
+    si !contains(_listas, letra) { _listas[letra] = map(split(_ANCHOS[replace(letra, "Helvetica-Oblique", "Helvetica") |> replace("Helvetica-BoldOblique", "Helvetica-Bold")], " "), \x => int(x)) }
+    dar _listas[letra]
 }
 
+accion _nombre_letra(letra: text, negrita: bool, cursiva: bool) -> text {
+    fijo base = lower(letra)
+    si base == "times" => dar si negrita && cursiva { "Times-BoldItalic" } sino si negrita { "Times-Bold" } sino si cursiva { "Times-Italic" } sino { "Times-Roman" }
+    fijo nombre = segun base {
+        "helvetica" | "arial" => "Helvetica"
+        "courier" => "Courier"
+        _ => fallar("No conozco la letra '{letra}': usa \"Helvetica\", \"Times\" o \"Courier\"")
+    }
+    dar nombre + (si negrita && cursiva { "-BoldOblique" } sino si negrita { "-Bold" } sino si cursiva { "-Oblique" } sino { "" })
+}
+
+fijo _PARECIDAS = { "→": "->", "←": "<-", "⇒": "=>", "≤": "<=", "≥": ">=", "≠": "!=", "−": "-", "✓": "x", "✔": "x", "№": "N°", "“": "“", "\t": "    " }
+
+# Un texto en la codificación de estas letras. Lo que no existe en ellas queda como "?".
+accion _codificar(t: text) -> bytes {
+    fijo limpio = replace(replace(t, "\t", "    "), "\r", "")
+    dar bytes.de_texto(limpio, "windows-1252") ?? bytes.unir(map(split(limpio, ""), \c => bytes.de_texto(_PARECIDAS[c] ?? c, "windows-1252") ?? bytes.de_texto("?")))
+}
+
+accion _n(x: any) -> text => "{float(x):.2}"
+
+# "#1565C0" como los tres números de un color de PDF.
+accion _color_pdf(c: text) -> text {
+    fijo m = regex.matches("^#?([0-9a-fA-F]\{6\})$", c)
+    si len(m) == 0 => fallar("Un color se escribe como \"#1565C0\", no '{c}'")
+    dar join(map(bytes.de_hex(m[0].grupos[0]), \x => "{float(x) / 255.0:.3}"), " ")
+}
+
+# ---------- Crear ----------
+
+estructura PdfNuevo {
+    nombre: text
+    ancho: float
+    alto: float
+    margen: float
+    # Letra, tamaño y color de los párrafos.
+    letra: text = "Helvetica"
+    tamano: float = 11.0
+    color: text = "#1A1A1A"
+    # A qué altura va lo próximo.
+    y: float = 0.0
+    autor: text = ""
+    paginas: [any] = []
+    _letras: [text] = []
+    _imagenes: [map] = []
+    _marcadores: [map] = []
+    _pie: any = nulo
+    _cabecera: any = nulo
+
+    accion ancho_util(self) -> float => self.ancho - 2.0 * self.margen
+    accion _fondo(self) -> float => self.alto - self.margen
+
+    accion pagina_nueva(self) -> PdfNuevo {
+        push(self.paginas, { ordenes: [], enlaces: [], imagenes: {} })
+        self.y = self.margen
+        dar self
+    }
+
+    accion _pagina(self) => self.paginas[len(self.paginas) - 1]
+    accion _orden(self, orden: text) { push(self._pagina().ordenes, orden) }
+
+    # Pasa a otra página si no queda este espacio.
+    accion necesita(self, espacio: any) -> PdfNuevo {
+        si self.y + float(espacio) > self._fondo() + 0.01 && self.y > self.margen + 0.01 => self.pagina_nueva()
+        dar self
+    }
+
+    accion espacio(self, alto: any = 10) -> PdfNuevo {
+        self.y = math.min(self.y + float(alto), self._fondo())
+        dar self
+    }
+
+    # ---------- En un lugar exacto ----------
+
+    # Escribe una línea. 'y' es la parte de arriba de las letras. Con ancho, 'alinear' puede ser
+    # "centro" o "derecha" dentro de él.
+    accion texto(self, x: any, y: any, contenido: any, tamano: any = 0, negrita: bool = falso, cursiva: bool = falso, color: text = "", letra: text = "", ancho: any = 0, alinear: text = "izquierda") -> PdfNuevo {
+        fijo mide = si tamano > 0 { float(tamano) } sino { self.tamano }
+        fijo cual = _nombre_letra(si letra == "" { self.letra } sino { letra }, negrita, cursiva)
+        self._linea_texto(float(x), float(y), _codificar(text(contenido)), cual, mide, si color == "" { self.color } sino { color }, float(ancho), alinear, falso)
+        dar self
+    }
+
+    accion _linea_texto(self, x: float, y: float, datos: bytes, letra: text, tamano: float, color: text, ancho: float, alinear: text, estirar: bool) -> float {
+        si len(datos) == 0 => dar x
+        fijo largo = _texto_ancho(datos, letra, tamano)
+        fijo inicio = segun alinear { "centro" => x + (ancho - largo) / 2.0, "derecha" => x + ancho - largo, _ => x }
+        # Al justificar, lo que sobra se reparte entre los espacios.
+        fijo huecos = si estirar { len(filter(datos, \b => b == 32)) } sino { 0 }
+        fijo extra = si huecos > 0 { (ancho - largo) / float(huecos) } sino { 0.0 }
+        self._orden("BT /F{self._numero_letra(letra)} {_n(tamano)} Tf {_color_pdf(color)} rg {si extra > 0.0 { "{extra:.3} Tw " } sino { "" }}1 0 0 1 {_n(inicio)} {_n(self.alto - y - tamano * 0.75)} Tm <{bytes.hex(datos)}> Tj{si extra > 0.0 { " 0 Tw" } sino { "" }} ET")
+        dar inicio
+    }
+
+    accion _numero_letra(self, letra: text) -> int {
+        si !contains(self._letras, letra) => push(self._letras, letra)
+        dar posicion(self._letras, letra) + 1
+    }
+
+    accion linea(self, x1: any, y1: any, x2: any, y2: any, color: text = "#9E9E9E", grosor: any = 0.75) -> PdfNuevo {
+        self._orden("{_color_pdf(color)} RG {_n(grosor)} w {_n(x1)} {_n(self.alto - float(y1))} m {_n(x2)} {_n(self.alto - float(y2))} l S")
+        dar self
+    }
+
+    # Con relleno, borde o los dos.
+    accion rectangulo(self, x: any, y: any, ancho: any, alto: any, relleno: text = "", borde: text = "", grosor: any = 0.75) -> PdfNuevo {
+        fijo forma = "{_n(x)} {_n(self.alto - float(y) - float(alto))} {_n(ancho)} {_n(alto)} re"
+        si relleno != "" => self._orden("{_color_pdf(relleno)} rg {forma} f")
+        si borde != "" || relleno == "" => self._orden("{_color_pdf(si borde == "" { "#9E9E9E" } sino { borde })} RG {_n(grosor)} w {forma} S")
+        dar self
+    }
+
+    # ---------- De arriba hacia abajo ----------
+
+    # Nivel 1 es el más grande y 3 el más chico. También queda en el índice del lector.
+    accion titulo(self, contenido: text, nivel: int = 1, color: text = "") -> PdfNuevo {
+        fijo tamano = segun nivel { 1 => 22.0, 2 => 16.0, _ => 13.0 }
+        si self.y > self.margen + 1.0 => self.espacio(tamano * 0.5)
+        # No se queda solo al final de una página.
+        self.necesita(tamano * 1.3 + self.tamano * 3.0)
+        push(self._marcadores, { nombre: contenido, pagina: len(self.paginas) - 1, y: self.y, nivel: nivel })
+        dar self.parrafo(contenido, tamano: tamano, negrita: verdadero, color: color, interlineado: 1.2, despues: tamano * 0.45)
+    }
+
+    # Un texto de cualquier largo. Cada "\n" empieza otra línea. alinear: "izquierda", "centro",
+    # "derecha" o "justificado".
+    accion parrafo(self, contenido: any, tamano: any = 0, negrita: bool = falso, cursiva: bool = falso, color: text = "", letra: text = "", alinear: text = "izquierda", interlineado: any = 1.4, sangria: any = 0, despues: any = 8) -> PdfNuevo {
+        fijo mide = si tamano > 0 { float(tamano) } sino { self.tamano }
+        fijo cual = _nombre_letra(si letra == "" { self.letra } sino { letra }, negrita, cursiva)
+        fijo tinta = si color == "" { self.color } sino { color }
+        fijo ancho = self.ancho_util() - float(sangria)
+        fijo alto_linea = mide * float(interlineado)
+        fijo lineas = _partir_lineas(_codificar(text(contenido)), cual, mide, ancho)
+        bucle i, l en lineas {
+            self.necesita(alto_linea)
+            fijo estirar = alinear == "justificado" && i + 1 < len(lineas) && !l.termina
+            self._linea_texto(self.margen + float(sangria), self.y, l.datos, cual, mide, tinta, ancho, alinear, estirar)
+            self.y += alto_linea
+        }
+        dar self.espacio(despues)
+    }
+
+    # Una lista con viñetas, o con números.
+    accion lista(self, elementos: any, numerada: bool = falso) -> PdfNuevo {
+        bucle i, e en elementos {
+            self.necesita(self.tamano * 1.4)
+            self.texto(self.margen + 6.0, self.y, si numerada { "{i + 1}." } sino { "•" })
+            self.parrafo(e, sangria: 24, despues: 3)
+        }
+        dar self.espacio(5)
+    }
+
+    # Una línea de lado a lado.
+    accion separador(self, color: text = "#BDBDBD") -> PdfNuevo {
+        self.espacio(4)
+        self.linea(self.margen, self.y, self.ancho - self.margen, self.y, color)
+        dar self.espacio(10)
+    }
+
+    # Un texto que abre una página o un correo ("mailto:ana@ejemplo.com").
+    accion enlace(self, contenido: text, direccion: text, tamano: any = 0) -> PdfNuevo {
+        fijo mide = si tamano > 0 { float(tamano) } sino { self.tamano }
+        self.necesita(mide * 1.4)
+        fijo letra = _nombre_letra(self.letra, falso, falso)
+        fijo largo = _texto_ancho(_codificar(contenido), letra, mide)
+        self.texto(self.margen, self.y, contenido, tamano: mide, color: "#1565C0")
+        self.linea(self.margen, self.y + mide * 0.95, self.margen + largo, self.y + mide * 0.95, "#1565C0", 0.5)
+        self.zona_enlace(self.margen, self.y, largo, mide * 1.1, direccion)
+        dar self.espacio(mide * 1.4 + 4.0)
+    }
+
+    # Hace que se pueda tocar una zona cualquiera de la página, como una imagen.
+    accion zona_enlace(self, x: any, y: any, ancho: any, alto: any, direccion: text) -> PdfNuevo {
+        si !regex.is_match("^(https?://|mailto:|tel:)[^\\s]+$", direccion) => fallar("Un enlace empieza con https://, http://, mailto: o tel:, no '{direccion}'")
+        fijo escrita = join(map(bytes.de_texto(direccion), \b => si b > 32 && b < 127 { caracter(b) } sino { "%{upper("{b:02x}")}" }), "")
+        push(self._pagina().enlaces, "<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[{_n(x)} {_n(self.alto - float(y) - float(alto))} {_n(float(x) + float(ancho))} {_n(self.alto - float(y))}]/A<</S/URI/URI<{bytes.hex(escrita)}>>>>>")
+        dar self
+    }
+
+    # Una imagen desde una ruta o desde bytes. Sin medidas usa las suyas, sin pasarse de la hoja.
+    accion imagen(self, origen: any, ancho: any = 0, alto: any = 0, alinear: text = "izquierda") -> PdfNuevo {
+        fijo i = self._agregar_imagen(origen)
+        dato [w, h] = [float(ancho), float(alto)]
+        fijo forma = float(i.alto) / float(i.ancho)
+        si w == 0.0 && h == 0.0 { w = math.min(float(i.ancho) * 0.75, self.ancho_util()) }
+        si h == 0.0 { h = w * forma }
+        si w == 0.0 { w = h / forma }
+        fijo queda = self.alto - 2.0 * self.margen
+        si h > queda {
+            w = w * queda / h
+            h = queda
+        }
+        self.necesita(h)
+        fijo x = segun alinear { "centro" => (self.ancho - w) / 2.0, "derecha" => self.ancho - self.margen - w, _ => self.margen }
+        self._poner_imagen(i, x, self.y, w, h)
+        self.y += h
+        dar self.espacio(8)
+    }
+
+    accion imagen_en(self, origen: any, x: any, y: any, ancho: any, alto: any = 0) -> PdfNuevo {
+        fijo i = self._agregar_imagen(origen)
+        fijo h = si alto > 0 { float(alto) } sino { float(ancho) * float(i.alto) / float(i.ancho) }
+        self._poner_imagen(i, float(x), float(y), float(ancho), h)
+        dar self
+    }
+
+    accion _poner_imagen(self, i: map, x: float, y: float, ancho: float, alto: float) {
+        self._pagina().imagenes[i.nombre] = verdadero
+        self._orden("q {_n(ancho)} 0 0 {_n(alto)} {_n(x)} {_n(self.alto - y - alto)} cm /{i.nombre} Do Q")
+    }
+
+    # La misma imagen se guarda una sola vez, aunque salga en todas las páginas.
+    accion _agregar_imagen(self, origen: any) -> map {
+        fijo datos = si type_of(origen) == "text" { bytes.leer(origen) } sino { bytes.unir([origen]) }
+        fijo huella = bytes.sha256(datos)
+        fijo ya = filter(self._imagenes, \x => x.huella == huella)
+        si len(ya) > 0 => dar ya[0]
+        fijo nueva = _preparar_imagen(datos)
+        nueva["huella"] = huella
+        nueva["nombre"] = "Im{len(self._imagenes) + 1}"
+        push(self._imagenes, nueva)
+        dar nueva
+    }
+
+    # ---------- Tablas ----------
+
+    # Las filas son listas, o mapas con los nombres de las cabeceras. Los anchos son proporciones,
+    # como [3, 1, 1]; sin ellos se reparten según el contenido. 'alinear' dice cómo va cada
+    # columna; sin él, los números van a la derecha.
+    accion tabla(self, cabeceras: any, filas: any, anchos: any = nulo, alinear: any = nulo, tamano: any = 9.5, cebra: bool = verdadero, color_cabecera: text = "#263238") -> PdfNuevo {
+        fijo n = len(cabeceras)
+        si n == 0 => dar self
+        fijo mide = float(tamano)
+        fijo [normal, gruesa] = [_nombre_letra(self.letra, falso, falso), _nombre_letra(self.letra, verdadero, falso)]
+        fijo celdas = map(filas, \f => map(0..n, \c {
+            fijo v = si type_of(f) == "map" { f[cabeceras[c]] ?? nulo } sino { f[c] ?? nulo }
+            dar { datos: _codificar(si v == nulo { "" } sino { text(v) }), numero: contains(["int", "float", "Decimal"], type_of(v)) }
+        }))
+        fijo titulos = map(cabeceras, \t => _codificar(text(t)))
+        fijo lados = map(0..n, \c => si alinear != nulo { alinear[c] ?? "izquierda" } sino si len(celdas) > 0 && _todos_numeros(celdas, c) { "derecha" } sino { "izquierda" })
+        fijo medidas = si anchos != nulo { _repartir(map(0..n, \c => float(anchos[c] ?? 1)), self.ancho_util()) } sino { _anchos_de_tabla(titulos, celdas, normal, gruesa, mide, self.ancho_util()) }
+        accion encabezar() { self._fila(titulos, medidas, lados, gruesa, mide, color_cabecera, "#FFFFFF", \() {}) }
+        self.necesita(mide * 6.0)
+        encabezar()
+        bucle i, fila en celdas {
+            self._fila(map(fila, \x => x.datos), medidas, lados, normal, mide, si cebra && i % 2 == 1 { "#F5F7F8" } sino { "" }, self.color, encabezar)
+        }
+        self.linea(self.margen, self.y, self.margen + sum(medidas), self.y, "#B0BEC5", 0.75)
+        dar self.espacio(12)
+    }
+
+    # Una fila, en las páginas que haga falta. 'al_pasar' repite los títulos en cada página nueva.
+    accion _fila(self, datos: any, medidas: [float], lados: [text], letra: text, tamano: float, fondo: text, tinta: text, al_pasar: any) {
+        fijo [aire, alto_linea] = [5.0, tamano * 1.3]
+        fijo lineas = map(0..len(datos), \c => map(_partir_lineas(datos[c], letra, tamano, medidas[c] - 2.0 * aire), \l => l.datos))
+        fijo total = reducir(lineas, 1, \m, l => si len(l) > m { len(l) } sino { m })
+        dato desde = 0
+        # Si entera cabe en una página, no se parte.
+        fijo entera = float(total) * alto_linea + 2.0 * aire
+        si self.y + entera > self._fondo() + 0.01 && entera < (self.alto - 2.0 * self.margen) * 0.6 {
+            self.pagina_nueva()
+            al_pasar()
+        }
+        bucle mientras desde < total {
+            dato caben = math.floor((self._fondo() - self.y - 2.0 * aire) / alto_linea + 0.01)
+            si caben < 1 {
+                self.pagina_nueva()
+                al_pasar()
+                caben = math.max(1, math.floor((self._fondo() - self.y - 2.0 * aire) / alto_linea))
+            }
+            fijo hasta = math.min(total, desde + caben)
+            fijo alto = float(hasta - desde) * alto_linea + 2.0 * aire
+            si fondo != "" => self.rectangulo(self.margen, self.y, sum(medidas), alto, relleno: fondo)
+            dato x = self.margen
+            bucle c, suyas en lineas {
+                bucle k, l en cortar(suyas, desde, hasta) {
+                    self._linea_texto(x + aire, self.y + aire + (float(k) + 0.12) * alto_linea, l, letra, tamano, tinta, medidas[c] - 2.0 * aire, lados[c], falso)
+                }
+                x += medidas[c]
+            }
+            self.y += alto
+            desde = hasta
+        }
+    }
+
+    # ---------- Terminar ----------
+
+    # Lo que va abajo de cada página: una acción que recibe el número de página y el total.
+    accion pie(self, accion_pie: any) -> PdfNuevo {
+        self._pie = accion_pie
+        dar self
+    }
+
+    # Lo mismo, para arriba.
+    accion cabecera(self, accion_cabecera: any) -> PdfNuevo {
+        self._cabecera = accion_cabecera
+        dar self
+    }
+
+    accion guardar(self, ruta: text) => bytes.escribir(ruta, self.a_bytes())
+
+    accion a_bytes(self) -> bytes {
+        fijo total = len(self.paginas)
+        # Cada objeto del archivo, por su número menos uno. Los tres primeros son fijos.
+        fijo objetos: [any] = ["", "", ""]
+        accion agregar(contenido: any) -> int {
+            push(objetos, contenido)
+            dar len(objetos)
+        }
+        fijo paginas = map(self.paginas, \_p => agregar(""))
+        fijo imagenes = {}
+        bucle i en self._imagenes {
+            fijo mascara = si i.mascara == nulo { "" } sino { "/SMask {agregar(_flujo(i.mascara.ficha, i.mascara.datos))} 0 R" }
+            imagenes[i.nombre] = agregar(_flujo(i.ficha + mascara, i.datos))
+        }
+        fijo hojas = []
+        fijo [pie, cabecera] = [self._pie, self._cabecera]
+        bucle i, p en self.paginas {
+            # El pie se escribe en una copia: así se puede guardar y seguir agregando.
+            fijo cuerpo = { ordenes: [], enlaces: p.enlaces, imagenes: p.imagenes }
+            push(self.paginas, cuerpo)
+            si cabecera != nulo => self.texto(self.margen, self.margen * 0.45, cabecera(i + 1, total), tamano: 9, color: "#616161", ancho: self.ancho_util(), alinear: "centro")
+            si pie != nulo => self.texto(self.margen, self.alto - self.margen * 0.55, pie(i + 1, total), tamano: 9, color: "#616161", ancho: self.ancho_util(), alinear: "centro")
+            pop(self.paginas)
+            push(hojas, bytes.de_texto(join([...p.ordenes, ...cuerpo.ordenes], "\n")))
+        }
+        fijo letras = map(self._letras, \l => agregar("<</Type/Font/Subtype/Type1/BaseFont/{l}/Encoding/WinAnsiEncoding>>"))
+        fijo recursos = "/Font<<{join(map(0..len(letras), \k => "/F{k + 1} {letras[k]} 0 R"), "")}>>"
+        bucle i, p en self.paginas {
+            fijo suyas = join(map(claves(p.imagenes), \n => "/{n} {imagenes[n]} 0 R"), "")
+            fijo hoja = agregar(_flujo("/Filter/FlateDecode", bytes.comprimir(hojas[i])))
+            fijo zonas = si len(p.enlaces) == 0 { "" } sino { "/Annots[{join(map(p.enlaces, \e => "{agregar(e)} 0 R"), " ")}]" }
+            objetos[paginas[i] - 1] = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 {_n(self.ancho)} {_n(self.alto)}]/Resources<<{recursos}{si suyas == "" { "" } sino { "/XObject<<{suyas}>>" }}>>/Contents {hoja} 0 R{zonas}>>"
+        }
+        fijo indice = _indice(self, paginas, objetos)
+        objetos[0] = "<</Type/Catalog/Pages 2 0 R/Lang(es)/ViewerPreferences<</DisplayDocTitle true>>{si indice == 0 { "" } sino { "/Outlines {indice} 0 R" }}>>"
+        objetos[1] = "<</Type/Pages/Count {total}/Kids[{join(map(paginas, \n => "{n} 0 R"), " ")}]>>"
+        objetos[2] = "<</Title {_texto_pdf(self.nombre)}{si self.autor == "" { "" } sino { "/Author {_texto_pdf(self.autor)}" }}/Producer(Umbrix)/CreationDate(D:{time.format(time.now(), "YYYYMMDDHHmmss", verdadero)}Z)>>"
+        dar pdf_armar(objetos, 1, 3)
+    }
+}
+
+accion _todos_numeros(celdas: any, c: int) -> bool => len(filter(celdas, \f => !f[c].numero && len(f[c].datos) > 0)) == 0
+
+# Un documento nuevo, con su primera página. tamano: "a4", "carta", "oficio", "a3", "a5" o
+# [ancho, alto] en puntos.
+accion pdf_nuevo(nombre: text = "Documento", tamano: any = "a4", margen: any = 50, apaisado: bool = falso, autor: text = "") -> PdfNuevo {
+    fijo medidas = si type_of(tamano) == "text" { _TAMANOS[lower(tamano)] ?? fallar("No conozco la hoja '{tamano}': usa \"a4\", \"carta\", \"oficio\", \"a3\", \"a5\" o [ancho, alto]") } sino { [float(tamano[0]), float(tamano[1])] }
+    fijo [w, h] = si apaisado { [medidas[1], medidas[0]] } sino { medidas }
+    si float(margen) < 0.0 || float(margen) * 2.0 > math.min(w, h) - 50.0 => fallar("Con un margen de {margen} no queda espacio para escribir")
+    dar PdfNuevo { nombre: nombre, ancho: w, alto: h, margen: float(margen), autor: autor }.pagina_nueva()
+}
+
+# Un objeto con datos: su ficha y lo que lleva dentro.
+accion _flujo(ficha: text, datos: any) -> bytes => bytes.unir(["<<{ficha}/Length {len(datos)}>>\nstream\n", datos, "\nendstream"])
+
+# Un texto cualquiera para los datos del documento: UTF-16 en hexadecimal.
+accion _texto_pdf(t: text) -> text => "<FEFF{bytes.hex(bytes.de_texto(t, "utf-16be"))}>"
+
+# El índice de títulos. Da su número de objeto, o 0 si no hay títulos.
+accion _indice(p: PdfNuevo, paginas: [int], objetos: [any]) -> int {
+    fijo m = p._marcadores
+    si len(m) == 0 => dar 0
+    fijo raiz = len(objetos) + 1
+    # Cada título cuelga del último de un nivel menor.
+    fijo padres = map(0..len(m), \i {
+        dato k = i - 1
+        bucle mientras k >= 0 && m[k].nivel >= m[i].nivel { k -= 1 }
+        dar k
+    })
+    accion hijos_de(quien: int) -> [int] => filter(0..len(m), \i => padres[i] == quien)
+    fijo familias = {}
+    bucle i en 0..len(m) {
+        fijo clave = text(padres[i])
+        familias[clave] = [...(familias[clave] ?? []), i]
+    }
+    fijo ref = \i => "{raiz + 1 + i} 0 R"
+    fijo primeros = familias["-1"]
+    push(objetos, "<</Type/Outlines/First {ref(primeros[0])}/Last {ref(primeros[len(primeros) - 1])}/Count {len(primeros)}>>")
+    bucle i, x en m {
+        fijo hermanos = familias[text(padres[i])]
+        fijo k = posicion(hermanos, i)
+        fijo hijos = familias[text(i)] ?? []
+        push(objetos, "<</Title {_texto_pdf(x.nombre)}/Parent {si padres[i] < 0 { "{raiz} 0 R" } sino { ref(padres[i]) }}/Dest[{paginas[x.pagina]} 0 R/XYZ 0 {_n(p.alto - x.y)} 0]"
+                + (si k > 0 { "/Prev {ref(hermanos[k - 1])}" } sino { "" }) + (si k + 1 < len(hermanos) { "/Next {ref(hermanos[k + 1])}" } sino { "" })
+                + (si len(hijos) > 0 { "/First {ref(hijos[0])}/Last {ref(hijos[len(hijos) - 1])}/Count -{len(hijos)}" } sino { "" }) + ">>")
+    }
+    dar raiz
+}
+
+# Corta un texto ya codificado en líneas que caben en un ancho: { datos, termina }. 'termina' es
+# verdadero en la última línea de cada párrafo.
+accion _partir_lineas(datos: bytes, letra: text, tamano: float, ancho: float) -> [map] {
+    fijo hechas: [map] = []
+    bucle renglon en _separar(datos, 10) {
+        dato linea = bytes.nuevo()
+        dato largo = 0.0
+        fijo espacio = _texto_ancho(bytes.de_lista([32]), letra, tamano)
+        bucle palabra en _separar(renglon, 32) {
+            fijo mide = _texto_ancho(palabra, letra, tamano)
+            si largo > 0.0 && largo + espacio + mide > ancho {
+                push(hechas, { datos: linea, termina: falso })
+                linea = bytes.nuevo()
+                largo = 0.0
+            }
+            si largo > 0.0 || len(linea) > 0 {
+                push(linea, 32)
+                largo += espacio
+            }
+            si mide <= ancho {
+                bytes.agregar(linea, palabra)
+                largo += mide
+            } sino {
+                # Una palabra más ancha que la línea se corta donde se pueda.
+                bucle b en palabra {
+                    fijo suyo = _texto_ancho(bytes.de_lista([b]), letra, tamano)
+                    si largo + suyo > ancho && len(linea) > 0 {
+                        push(hechas, { datos: linea, termina: falso })
+                        linea = bytes.nuevo()
+                        largo = 0.0
+                    }
+                    push(linea, b)
+                    largo += suyo
+                }
+            }
+        }
+        push(hechas, { datos: linea, termina: verdadero })
+    }
+    dar hechas
+}
+
+accion _separar(datos: bytes, por: int) -> [bytes] {
+    fijo partes = []
+    dato desde = 0
+    dato donde = bytes.buscar(datos, [por])
+    bucle mientras donde >= 0 {
+        push(partes, cortar(datos, desde, donde))
+        desde = donde + 1
+        donde = bytes.buscar(datos, [por], desde)
+    }
+    push(partes, cortar(datos, desde))
+    dar partes
+}
+
+accion _repartir(partes: [float], ancho: float) -> [float] {
+    fijo total = sum(partes)
+    si total <= 0.0 || len(filter(partes, \p => p <= 0.0)) > 0 => fallar("Los anchos de una tabla son números mayores que cero")
+    dar map(partes, \p => p * ancho / total)
+}
+
+# Cada columna recibe lo que pide su contenido si alcanza; si no, al menos su palabra más larga.
+accion _anchos_de_tabla(titulos: any, celdas: any, normal: text, gruesa: text, tamano: float, ancho: float) -> [float] {
+    fijo [ideales, minimos] = [[], []]
+    # Con muchas filas bastan las primeras para hacerse una idea.
+    fijo muestra = cortar(celdas, 0, 300)
+    bucle c en 0..len(titulos) {
+        dato [ideal, minimo] = [0.0, 0.0]
+        accion mirar(datos: bytes, letra: text) {
+            bucle renglon en _separar(datos, 10) { ideal = math.max(ideal, _texto_ancho(renglon, letra, tamano)) }
+            bucle palabra en _separar(datos, 32) { minimo = math.max(minimo, _texto_ancho(palabra, letra, tamano)) }
+        }
+        mirar(titulos[c], gruesa)
+        bucle f en muestra { mirar(f[c].datos, normal) }
+        push(ideales, ideal + 11.0)
+        push(minimos, math.min(minimo + 11.0, ancho / float(len(titulos))))
+    }
+    si sum(ideales) <= ancho => dar _repartir(ideales, ancho)
+    fijo falta = (ancho - sum(minimos)) / math.max(1.0, sum(ideales) - sum(minimos))
+    dar _repartir(map(0..len(titulos), \c => minimos[c] + math.max(0.0, ideales[c] - minimos[c]) * math.max(0.0, falta)), ancho)
+}
+
+# Deja una imagen lista para ir en el archivo: { ancho, alto, ficha, datos, mascara }.
+accion _preparar_imagen(datos: bytes) -> map {
+    fijo i = imagen.info(datos)
+    si i.formato == "jpeg" && i.orientacion == 1 {
+        # Un JPEG va tal cual. Los de cuatro tintas guardan los colores al revés.
+        fijo colores = segun i.canales { 1 => "/DeviceGray", 3 => "/DeviceRGB", _ => "/DeviceCMYK/Decode[1 0 1 0 1 0 1 0]" }
+        dar { ancho: i.ancho, alto: i.alto, datos: datos, mascara: nulo, ficha: "{_ficha_imagen(i.ancho, i.alto)}/ColorSpace{colores}/BitsPerComponent 8/Filter/DCTDecode" }
+    }
+    fijo leida = imagen.decodificar(datos)
+    fijo de_lado = leida.orientacion >= 5
+    fijo [w, h] = si de_lado { [leida.alto, leida.ancho] } sino { [leida.ancho, leida.alto] }
+    fijo puntos = si leida.orientacion == 1 { leida.pixeles } sino { imagen.girar(leida.pixeles, leida.ancho, leida.alto, leida.orientacion) }
+    si leida.formato == "jpeg" => dar _preparar_imagen(imagen.codificar(puntos, w, h, "jpeg", 92))
+    # PDF comprime igual que PNG, así que se usan los datos de uno sin transparencia y, si la
+    # había, los de otro gris que dice cuánto se ve cada punto.
+    fijo opaca = imagen.color(puntos, [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 255])
+    fijo color = _de_png(imagen.codificar(opaca, w, h, "png"), w, h)
+    si opaca == puntos => dar { ancho: w, alto: h, datos: color.datos, ficha: color.ficha, mascara: nulo }
+    fijo gris = imagen.color(puntos, [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 255])
+    dar { ancho: w, alto: h, datos: color.datos, ficha: color.ficha, mascara: _de_png(imagen.codificar(gris, w, h, "png"), w, h) }
+}
+
+accion _ficha_imagen(ancho: int, alto: int) -> text => "/Type/XObject/Subtype/Image/Width {ancho}/Height {alto}"
+
+accion _de_png(png: bytes, ancho: int, alto: int) -> map {
+    fijo colores = si png[25] == 0 { 1 } sino { 3 }
+    # Los archivos de imagen.codificar tienen un solo bloque de datos, después de la cabecera.
+    fijo datos = cortar(png, 41, 41 + bytes.entero(png, 33, 4, verdadero))
+    dar { datos: datos, ficha: "{_ficha_imagen(ancho, alto)}/ColorSpace{si colores == 1 { "/DeviceGray" } sino { "/DeviceRGB" }}/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors {colores}/Columns {ancho}>>" }
+}
+
+# ---------- Los que ya existen ----------
+
+# Si Umbrix no puede con un archivo, por ejemplo porque está protegido, lo intenta con pypdf de
+# Python, que también es lo que se usaba antes. Si no está instalado, el error es el de Umbrix.
+accion _o_con_python(ruta: any, nativo: any, guion: text) {
+    fijo r = intentar(nativo)
+    si r.ok => dar r.valor
+    si type_of(ruta) != "text" || !fs.exists(ruta) => fallar(r.error)
+    fijo salida = py_aislado("import pypdf\n" + guion + "\nprint('HECHO', end='')")
+    si !ends_with(salida, "HECHO") => fallar(r.error)
+    dar trim(cortar(salida, 0, -5))
+}
+
+accion pdf_info(ruta: any) -> text =>
+    _o_con_python(ruta, \() => "Paginas: {pdf_abrir(ruta).cantidad()}", "print('Paginas: ' + str(len(pypdf.PdfReader({py_valor(ruta)}).pages)))")
+
+# El texto de todas las páginas, una tras otra. Un PDF que es una foto de una hoja no tiene
+# texto: para eso está std/ocr.
+accion pdf_extraer_texto(ruta: any) -> text =>
+    _o_con_python(ruta, \() => join(pdf_abrir(ruta).textos(), "\n"), "print('\\n'.join((p.extract_text() or '') for p in pypdf.PdfReader({py_valor(ruta)}).pages))")
+
+# Une varios archivos en uno, en ese orden.
 accion pdf_unir(rutas: any, salida: text) -> text {
-    fijo script = "import pypdf; w = pypdf.PdfWriter(); [w.append(p) for p in " + py_valor(rutas) + "]; w.write(" + py_valor(salida) + "); print('OK: PDF generado')"
-    dar py_aislado(script)
+    si len(rutas) == 0 => fallar("No hay archivos que unir")
+    _o_con_python(rutas[0], \() => bytes.escribir(salida, pdf_juntar(map(rutas, \r => { pdf: pdf_abrir(r), paginas: nulo }))),
+        "w = pypdf.PdfWriter()\nfor p in {py_valor(rutas)}: w.append(p)\nw.write({py_valor(salida)})")
+    dar "OK: PDF generado"
+}
+
+# Un archivo con solo algunas páginas, desde la 1 y en el orden que digas: [1, 3, 2].
+accion pdf_elegir_paginas(ruta: any, paginas: [int], salida: text) -> text {
+    si len(paginas) == 0 => fallar("Di al menos una página")
+    bytes.escribir(salida, pdf_juntar([{ pdf: pdf_abrir(ruta), paginas: paginas }]))
+    dar "OK: PDF generado"
 }

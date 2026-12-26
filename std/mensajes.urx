@@ -1,0 +1,139 @@
+###
+  std/mensajes.urx — Mandar mensajes por Telegram, Discord y Slack
+
+    usar "std/mensajes"
+    telegram_enviar("123456", "Terminó el respaldo ✅")
+    discord_enviar("Nueva versión publicada")
+    slack_enviar("El servidor volvió")
+
+  Las claves van en variables de entorno, nunca en el programa:
+    TELEGRAM_TOKEN     la que da @BotFather al crear un bot
+    DISCORD_WEBHOOK    dirección de un webhook: Ajustes del canal, Integraciones
+    SLACK_WEBHOOK      dirección de un webhook entrante de Slack
+
+  Un bot de Telegram que contesta. 'responder' recibe el mensaje y da el texto, o nulo:
+
+    telegram_escuchar(\mensaje => "Dijiste: {mensaje.texto}")
+
+  Los textos largos se parten en varios mensajes, y se insiste si el servicio está ocupado.
+###
+
+usar "std/api"
+
+fijo _LARGO_TELEGRAM = 4096
+fijo _LARGO_DISCORD = 2000
+
+estructura MensajeTelegram {
+    chat: text
+    de: text
+    texto: text
+    # Todo lo que mandó Telegram.
+    completo: map
+}
+
+# 'formato' puede ser "HTML" o "MarkdownV2"; entonces escapa lo que venga de una persona.
+accion telegram_enviar(chat: any, texto: text, formato: text = "", opciones: map = {}) {
+    bucle parte en mensaje_en_partes(texto, _LARGO_TELEGRAM) {
+        fijo datos = { chat_id: text(chat), text: parte }
+        si formato != "" { datos["parse_mode"] = formato }
+        _telegram("sendMessage", datos, opciones)
+    }
+}
+
+# Espera mensajes y contesta con lo que dé 'responder'. No termina sola: 'vueltas' es para probar.
+accion telegram_escuchar(responder: accion(any), opciones: map = {}, vueltas: int = -1) {
+    dato desde = 0
+    dato quedan = vueltas
+    bucle mientras quedan != 0 {
+        quedan -= 1
+        fijo r = intentar(\() => _telegram("getUpdates", { offset: desde, timeout: 25, allowed_updates: ["message"] }, { espera: 40, ...opciones }))
+        si !r.ok {
+            decir "Telegram: {r.error}"
+            (opciones["dormir"] ?? \ms => time.sleep(ms))(5000)
+            seguir
+        }
+        bucle aviso en r.valor {
+            # Se marca como visto antes: un mensaje que hace fallar al bot no vuelve para siempre.
+            desde = aviso.update_id + 1
+            fijo m = aviso["message"] ?? nulo
+            si m == nulo || !contains(m, "text") { seguir }
+            fijo mensaje = MensajeTelegram { chat: text(m.chat.id), de: m["from"]["first_name"] ?? "", texto: m.text, completo: m }
+            fijo dado = intentar(\() => responder(mensaje))
+            si !dado.ok { decir "El bot falló con un mensaje: {dado.error}" } sino si dado.valor != nulo {
+                fijo enviado = intentar(\() => telegram_enviar(mensaje.chat, text(dado.valor), "", opciones))
+                si !enviado.ok { decir enviado.error }
+            }
+        }
+    }
+}
+
+accion discord_enviar(texto: text, nombre: text = "", opciones: map = {}) {
+    bucle parte en mensaje_en_partes(texto, _LARGO_DISCORD) {
+        # Sin menciones: un texto ajeno con '@everyone' no despierta a todo el canal.
+        fijo datos = { content: parte, allowed_mentions: { parse: [] } }
+        si nombre != "" { datos["username"] = nombre }
+        _webhook("Discord", "DISCORD_WEBHOOK", "https://(discord|discordapp)\\.com/api/webhooks/", datos, opciones)
+    }
+}
+
+accion slack_enviar(texto: text, opciones: map = {}) {
+    # En Slack '&', '<' y '>' son parte del formato, y '<!channel>' avisa a todos.
+    fijo seguro = replace(replace(replace(texto, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+    _webhook("Slack", "SLACK_WEBHOOK", "https://hooks\\.slack\\.com/", { text: seguro }, opciones)
+}
+
+# Parte un texto largo sin cortar líneas ni palabras, si se puede.
+accion mensaje_en_partes(texto: text, largo: int) -> [text] {
+    si trim(texto) == "" { fallar("El mensaje está vacío") }
+    fijo partes: [text] = []
+    dato queda = texto
+    bucle mientras len(queda) > largo {
+        fijo trozo = cortar(queda, 0, largo)
+        dato corte = _ultimo(trozo, "\n")
+        si corte < largo / 2 { corte = _ultimo(trozo, " ") }
+        si corte < largo / 2 { corte = largo }
+        push(partes, cortar(queda, 0, corte))
+        queda = regex.replace("^[ \\n]", "", cortar(queda, corte))
+    }
+    si trim(queda) != "" { push(partes, queda) }
+    dar partes
+}
+
+accion _ultimo(texto: text, que: text) -> int {
+    fijo lugar = posicion(reverse(texto), que)
+    dar si lugar < 0 { -1 } sino { len(texto) - lugar - 1 }
+}
+
+accion _secreto(variable: text) -> text {
+    fijo valor = trim(os.env(variable) ?? "")
+    si valor == "" { fallar("Falta {variable}: guárdala como variable de entorno") }
+    dar valor
+}
+
+# La clave de Telegram va dentro de la dirección, así que nunca se muestra.
+accion _telegram(metodo: text, datos: map, opciones: map) {
+    fijo clave = _secreto("TELEGRAM_TOKEN")
+    si !regex.is_match("^\\d+:[\\w-]+$", clave) { fallar("TELEGRAM_TOKEN no tiene la forma de una clave de Telegram (123456:ABC…)") }
+    fijo servicio = api(opciones["url"] ?? "https://api.telegram.org", _para_api(opciones))
+    fijo r = intentar(\() => servicio.pedir("POST", "/bot{clave}/{metodo}", { datos, aunque_falle: verdadero }))
+    si !r.ok { fallar(replace(text(r.error), clave, "***")) }
+    si !(r.valor.datos["ok"] ?? falso) {
+        fallar("Telegram no aceptó {metodo} ({r.valor.codigo}): {replace(text(r.valor.datos["description"] ?? ""), clave, "***")}")
+    }
+    dar r.valor.datos.result
+}
+
+accion _webhook(servicio: text, variable: text, forma: text, datos: map, opciones: map) {
+    fijo direccion = _secreto(variable)
+    si !regex.is_match("^{forma}", direccion) && !contains(opciones, "transporte") { fallar("{variable} no es la dirección de un webhook de {servicio}") }
+    fijo r = intentar(\() => api(direccion, _para_api(opciones)).pedir("POST", direccion, { datos, aunque_falle: verdadero }))
+    # Quien tenga la dirección puede escribir en el canal: tampoco se muestra.
+    si !r.ok { fallar("No se pudo escribir en {servicio}. {replace(text(r.error), direccion, "***")}") }
+    si !r.valor.ok { fallar("{servicio} no aceptó el mensaje ({r.valor.codigo}): {cortar(replace(r.valor.texto, direccion, "***"), 0, 200)}") }
+}
+
+accion _para_api(opciones: map) -> map {
+    fijo queda = {}
+    bucle nombre en ["transporte", "dormir", "espera", "reintentos"] { si contains(opciones, nombre) { queda[nombre] = opciones[nombre] } }
+    dar queda
+}

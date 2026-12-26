@@ -1,0 +1,17 @@
+{"nombre": "\u00d1and\u00fa", "edad": 5, "notas": [1, 2.5, null, true], "vacio": {}}
+{
+  "nombre": "Ñandú",
+  "edad": 5,
+  "notas": [
+    1,
+    2.5,
+    null,
+    true
+  ],
+  "vacio": {}
+}
+Ñandú 2.5 4
+False
+[1, "dos"] {"a": 2, "b": 1}
+True
+json malo

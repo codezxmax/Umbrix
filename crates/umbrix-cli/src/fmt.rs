@@ -4,10 +4,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use crate::answers;
+use crate::lsp::json::{self, Json};
+use crate::program::shown_path;
 use umbrix_ast::Diagnostic;
+use umbrix_eval::modules::Sources;
+use umbrix_eval::Value;
 use umbrix_lexer::{Lexer, Token, TokenKind};
 
-/// `umbrix fmt [rutas...] [--revisar]`. Returns the exit code.
+/// `umbrix fmt [rutas...] [--revisar [--json]]`. Returns the exit code.
 pub fn run(args: &[String]) -> i32 {
     let only_check = args.iter().any(|a| a == "--revisar" || a == "--check");
     let paths: Vec<&str> = args
@@ -22,6 +27,9 @@ pub fn run(args: &[String]) -> i32 {
         } else {
             files.push(PathBuf::from(path));
         }
+    }
+    if only_check && args.iter().any(|a| a == "--json") {
+        return review(&files);
     }
     let mut changed = 0;
     let mut failed = false;
@@ -64,6 +72,43 @@ pub fn run(args: &[String]) -> i32 {
         if only_check { "por formatear" } else { "con cambios" }
     );
     i32::from(failed || (only_check && changed > 0))
+}
+
+/// `umbrix fmt --revisar --json`: which files need formatting, as data.
+fn review(files: &[PathBuf]) -> i32 {
+    let mut pending = Vec::new();
+    let mut errors = Vec::new();
+    for file in files {
+        let name = file.to_string_lossy();
+        let source = match fs::read_to_string(file) {
+            Ok(source) => source,
+            Err(e) => {
+                errors.push(answers::plain_error(&format!("No se pudo leer '{}': {}", name, e)));
+                continue;
+            }
+        };
+        match format_source(&source) {
+            Ok(formatted) if formatted == source => {}
+            Ok(formatted) => {
+                let same = source.lines().zip(formatted.lines()).take_while(|(a, b)| a == b);
+                pending.push(json::object([
+                    ("archivo", json::text(shown_path(&name))),
+                    ("primera_linea", json::int(same.count() + 1)),
+                ]));
+            }
+            Err(mut found) => {
+                let sources = Sources::new(&name, &source);
+                umbrix_eval::foreign::advise(&mut found, &sources);
+                errors.extend(answers::errors(&found, &sources).items());
+            }
+        }
+    }
+    let ok = pending.is_empty() && errors.is_empty();
+    let answer = answers::answer("fmt", json::list(errors));
+    json::set(&answer, "ok", Value::Bool(ok));
+    json::set(&answer, "por_formatear", json::list(pending));
+    println!("{}", json::write(&answer));
+    i32::from(!ok)
 }
 
 fn find_programs(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -375,8 +420,9 @@ fn generic_brackets(items: &[Item]) -> Vec<usize> {
             && matches!(
                 items[i - 2].token(),
                 Some(TokenKind::Act | TokenKind::Shape)
-            );
-        let is_type = name.starts_with(char::is_uppercase) && !item.spaced;
+            )
+            || (i > 1 && matches!(items[i - 2].text.as_str(), "opciones" | "enum"));
+        let is_type = !item.spaced && (name.starts_with(char::is_uppercase) || name == "map");
         if !declared && !is_type {
             continue;
         }
@@ -459,6 +505,10 @@ fn space_between(items: &[Item], i: usize, generics: &[usize]) -> bool {
         is_step(before) || !items[before].token().is_some_and(ends_value)
     };
     match (a, b) {
+        // `html"..."` is a text with a tag; with a space it would not be.
+        (Ident(_), Text(_) | TemplateText(_)) => {
+            after.spaced || i.checked_sub(2).is_some_and(|at| items[at].token() == Some(&Bridge))
+        }
         (LBrace, RBrace) => false,
         (LBrace, _) | (_, RBrace) => true,
         (LParen | LBracket, _) | (_, RParen | RBracket | Comma | Semicolon | Colon) => false,

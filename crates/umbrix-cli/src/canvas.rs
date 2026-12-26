@@ -11,7 +11,7 @@ use umbrix_ast::visit::prune_unused_acts;
 use umbrix_eval::modules::Project;
 use umbrix_eval::server::{self, Handler, Options, Request, Response};
 use umbrix_eval::websocket::Socket;
-use umbrix_eval::{stdlib, Canvas, Value};
+use umbrix_eval::{permissions, stdlib, Canvas, Value};
 
 /// Tells this program whether the page is still open.
 const PRESENCE: &str = "<script>new WebSocket(`ws://${location.host}/`);</script>";
@@ -49,7 +49,7 @@ pub fn show(canvas: Canvas) -> Result<(), String> {
             local_only: true,
             ..Options::default()
         };
-        server::serve(listener, options, &mut site)
+        server::start(listener, options, false).inbox.attend(&mut site)
     });
     // Nobody has come yet: there is no hurry.
     let mut pages = ended.recv().map_err(|e| e.to_string())?;
@@ -85,6 +85,15 @@ impl Handler for Site {
         if req.target == "/" {
             let mut res = Response::text(200, self.html.clone());
             res.headers = vec![("Content-Type".into(), "text/html; charset=utf-8".into())];
+            // The program runs in the browser now: there it only reaches the same sites.
+            if let Some(hosts) = permissions::page_hosts() {
+                // `local_only` made sure that it is a name of this computer.
+                let own = req.header("host").unwrap_or_default();
+                let policy = format!(
+                    "default-src 'self' 'unsafe-inline' data: blob:; connect-src 'self' ws://{own} {hosts}; form-action 'none'; base-uri 'none'"
+                );
+                res.headers.push(("Content-Security-Policy".into(), policy));
+            }
             return res;
         }
         picture(&self.base_dir, &req.target).unwrap_or_else(|| Response::text(404, "404"))
@@ -115,7 +124,12 @@ fn picture(base_dir: &Path, target: &str) -> Option<Response> {
         "svg" => "image/svg+xml",
         _ => return None,
     };
-    let body = fs::read(base_dir.join(&path)).ok()?;
+    let file = base_dir.join(&path);
+    let _turn = permissions::files_turn();
+    if !permissions::may_read(&file) {
+        return None;
+    }
+    let body = fs::read(file).ok()?;
     Some(Response {
         status: 200,
         headers: vec![("Content-Type".into(), kind.into())],

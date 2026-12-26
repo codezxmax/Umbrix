@@ -22,103 +22,103 @@ usar "vistas"
 
 fijo PUERTO = 8085
 
-accion usuario_actual(req) -> text {
-    fijo leida = session_leer(SESIONES, req.cookies["sesion"] ?? "")
-    dar si leida.ok { leida.sesion.usuario } sino { "" }
-}
+# Para publicarlo en internet, detrás de un proxy con https: INVENTARIO_HTTPS=si
+# Así la cookie de la sesión solo viaja cifrada, y req.ip es la dirección de cada persona.
+fijo CON_HTTPS = (os.env("INVENTARIO_HTTPS") ?? "") == "si"
 
-# Envuelve una acción para que solo responda a quien inició sesión.
-accion privada(pagina) => \req => __si_hay_sesion(req, pagina)
+# Envuelve una acción para que solo responda a quien inició sesión. Le pasa quién es.
+accion privada(pagina: any) => \req => __si_hay_sesion(req, pagina)
 
-accion __si_hay_sesion(req, pagina) {
-    fijo usuario = usuario_actual(req)
-    si usuario == "" => dar redirigir("/entrar")
-    dar pagina(req, usuario)
-}
-
-accion con_estado(respuesta, codigo: int) {
-    respuesta.status = codigo
-    dar respuesta
+accion __si_hay_sesion(req: any, pagina: any) {
+    fijo token = req.cookies["sesion"] ?? ""
+    fijo leida = session_leer(SESIONES, token)
+    si !leida.ok => dar redirigir("/entrar")
+    fijo quien = { usuario: leida.sesion.usuario, token: token }
+    # Lo que cambia algo solo vale si salió de una página de este programa.
+    si req.method == "POST" && !csrf_valido(req, token) {
+        dar con_codigo(vista_mensaje(quien, "La página estuvo abierta mucho tiempo. Vuelve a intentarlo."), 403)
+    }
+    dar pagina(req, quien)
 }
 
 # --- Cuentas ---
 
-accion ver_entrada(req) => web.html(vista_entrada(hay_usuarios()))
+accion ver_entrada(_req: any) => vista_entrada(hay_usuarios())
 
-accion crear_cuenta(req) {
+accion crear_cuenta(req: any) {
     # Solo la primera persona puede registrarse: queda como dueña del inventario.
     si hay_usuarios() => dar redirigir("/entrar")
-    fijo f = web.form(req.body)
+    fijo f = req.form
     si len(trim(f.usuario)) < 3 || len(f.clave) < 8 {
-        dar con_estado(web.html(vista_entrada(false, "El usuario necesita 3 caracteres y la clave 8.")), 422)
+        dar con_codigo(vista_entrada(falso, "El usuario necesita 3 caracteres y la clave 8."), 422)
     }
     auth_registrar(USUARIOS, trim(f.usuario), f.clave)
     dar abrir_sesion(trim(f.usuario))
 }
 
-accion entrar(req) {
-    fijo f = web.form(req.body)
+accion entrar(req: any) {
+    fijo f = req.form
     # Con la dirección, quien falla muchas veces espera sin dejar afuera a los demás.
     fijo entrada = auth_login(USUARIOS, trim(f.usuario), f.clave, req.ip)
     si entrada.ok => dar abrir_sesion(trim(f.usuario))
-    si contains(entrada, "espera_ms") => dar con_estado(web.html(vista_entrada(true, entrada.error)), 429)
-    dar con_estado(web.html(vista_entrada(true, "Usuario o clave incorrectos.")), 401)
+    si contains(entrada, "espera_ms") => dar con_codigo(vista_entrada(verdadero, entrada.error), 429)
+    dar con_codigo(vista_entrada(verdadero, "Usuario o clave incorrectos."), 401)
 }
 
 accion abrir_sesion(usuario: text) =>
-    con_cookie(redirigir("/"), "sesion", session_crear(SESIONES, usuario, "dueño").token)
+    con_cookie(redirigir("/"), "sesion", session_crear(SESIONES, usuario, "dueño").token, segura: CON_HTTPS)
 
-accion salir(req) {
-    session_destruir(SESIONES, req.cookies["sesion"] ?? "")
-    dar redirigir("/entrar")
+accion salir(_req: any, quien: map) {
+    session_destruir(SESIONES, quien.token)
+    dar sin_cookie(redirigir("/entrar"), "sesion")
 }
 
 # --- Productos ---
 
-accion ver_productos(req, usuario: text) {
+accion ver_productos(req: any, quien: map) {
     fijo busqueda = trim(req.query["q"] ?? "")
-    dar web.html(vista_productos(usuario, productos(busqueda), resumen(), busqueda))
+    dar vista_productos(quien, productos(busqueda), resumen(), busqueda)
 }
 
-accion guardar_producto(req, usuario: text) {
-    fijo f = web.form(req.body)
+accion guardar_producto(req: any, quien: map) {
+    fijo f = req.form
     fijo intento = intentar(\() => crear_producto(
         trim(f.nombre),
         int(f.stock) ?? fallar("Las unidades deben ser un número entero."),
         float(f.precio) ?? fallar("El precio debe ser un número."),
-        usuario
+        quien.usuario
     ))
     si intento.ok => dar redirigir("/")
-    dar con_estado(web.html(vista_productos(usuario, productos(), resumen(), "", intento.error)), 422)
+    dar con_codigo(vista_productos(quien, productos(), resumen(), "", intento.error), 422)
 }
 
-accion ver_producto(req, usuario: text) {
+accion ver_producto(req: any, quien: map) {
     fijo p = producto(int(req.params.id) ?? 0)
-    si len(p) == 0 => dar con_estado(web.html(vista_mensaje(usuario, "Ese producto no existe.")), 404)
-    dar web.html(vista_producto(usuario, p[0], movimientos(p[0].id)))
+    si len(p) == 0 => dar con_codigo(vista_mensaje(quien, "Ese producto no existe."), 404)
+    dar vista_producto(quien, p[0], movimientos(p[0].id))
 }
 
-accion mover(req, usuario: text) {
+accion mover(req: any, quien: map) {
     fijo id = int(req.params.id) ?? 0
-    fijo f = web.form(req.body)
+    fijo f = req.form
     fijo intento = intentar(\() => registrar_movimiento(
         id,
         Movimiento[f.tipo],
         int(f.cantidad) ?? fallar("La cantidad debe ser un número entero."),
-        usuario
+        quien.usuario
     ))
     si intento.ok => dar redirigir("/productos/{id}")
     fijo p = producto(id)
-    si len(p) == 0 => dar con_estado(web.html(vista_mensaje(usuario, "Ese producto no existe.")), 404)
-    dar con_estado(web.html(vista_producto(usuario, p[0], movimientos(id), intento.error)), 422)
+    si len(p) == 0 => dar con_codigo(vista_mensaje(quien, "Ese producto no existe."), 404)
+    dar con_codigo(vista_producto(quien, p[0], movimientos(id), intento.error), 422)
 }
 
-accion borrar(req, usuario: text) {
+accion borrar(req: any, _quien: map) {
     borrar_producto(int(req.params.id) ?? 0)
     dar redirigir("/")
 }
 
-accion exportar(req, usuario: text) {
+accion exportar(_req: any, _quien: map) {
     fijo csv_texto = csv_stringify(["id", "nombre", "stock", "precio"], productos())
     fijo respuesta = con_cabecera(web.text(csv_texto), "Content-Type", "text/csv; charset=utf-8")
     dar con_cabecera(respuesta, "Content-Disposition", "attachment; filename=inventario.csv")
@@ -128,12 +128,12 @@ accion exportar(req, usuario: text) {
 
 preparar_datos()
 
-dato rutas = router_nuevo()
+fijo rutas = router_nuevo()
 router_get(rutas, "/", privada(ver_productos))
 router_get(rutas, "/entrar", ver_entrada)
 router_post(rutas, "/entrar", entrar)
 router_post(rutas, "/registro", crear_cuenta)
-router_post(rutas, "/salir", salir)
+router_post(rutas, "/salir", privada(salir))
 router_post(rutas, "/productos", privada(guardar_producto))
 router_get(rutas, "/productos/:id", privada(ver_producto))
 router_post(rutas, "/productos/:id/mover", privada(mover))
@@ -141,5 +141,4 @@ router_post(rutas, "/productos/:id/borrar", privada(borrar))
 router_get(rutas, "/inventario.csv", privada(exportar))
 
 decir "Los datos se guardan en la carpeta '{CARPETA}'."
-# Para publicarlo detrás de un proxy: router_iniciar(rutas, PUERTO, { proxy: verdadero })
-router_iniciar(rutas, PUERTO)
+router_iniciar(rutas, PUERTO, { proxy: CON_HTTPS })

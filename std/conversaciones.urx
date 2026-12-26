@@ -1,0 +1,506 @@
+###
+  std/conversaciones.urx — Preparar conversaciones para ajustar un modelo de lenguaje
+
+    usar "std/conversaciones"
+
+    fijo datos = conversaciones_leer("ejemplos.jsonl")
+    decir conversaciones_revisar(datos).informe()
+    fijo partes = conversaciones_dividir(conversaciones_unicas(datos), validacion: 0.1)
+    conversaciones_guardar("entrenar.jsonl", partes.entrenar)
+    conversaciones_guardar("validar.jsonl", partes.validar)
+
+  Los servicios que ajustan modelos reciben un archivo JSONL: un ejemplo por línea. Este
+  módulo lee las formas más usadas y las convierte entre sí:
+    mensajes      {"messages": [{"role": "user", "content": "..."}, ...]}
+    gemini        {"contents": [{"role": "user", "parts": [{"text": "..."}]}, ...]}
+    pregunta      {"prompt": "...", "completion": "..."}
+    instruccion   {"instruction": "...", "input": "...", "output": "..."}
+    sharegpt      {"conversations": [{"from": "human", "value": "..."}, ...]}
+
+  Por dentro cada ejemplo es una lista de mensajes { rol, texto }, donde el rol es sistema,
+  persona o asistente. Revisa siempre las condiciones y los límites de tu servicio: cambian.
+  Los datos personales se buscan con reglas: ayudan mucho, pero no los encuentran todos.
+###
+
+usar "std/tokens"
+
+# Un ejemplo de un archivo, o el motivo por el que no se pudo leer.
+estructura Conversacion {
+    linea: int
+    formato: text = ""
+    # { rol, texto }, y 'peso' si el archivo lo trae.
+    mensajes: [map] = []
+    # Lo demás que traía la línea, como las herramientas. Se conserva al guardar igual.
+    extra: map = {}
+    error: text = ""
+
+    accion texto(self) -> text => join(map(self.mensajes, \m => m.texto), "\n")
+    accion tokens(self) -> int => reducir(self.mensajes, 3, \n, m => n + 4 + tokens_aproximados(m.texto))
+}
+
+fijo _FORMATOS = ["mensajes", "gemini", "pregunta", "instruccion", "sharegpt"]
+# Como se llama cada uno en los distintos formatos.
+fijo _ROLES = {
+    system: "sistema",
+    developer: "sistema",
+    user: "persona",
+    human: "persona",
+    assistant: "asistente",
+    model: "asistente",
+    gpt: "asistente",
+    tool: "herramienta",
+    function: "herramienta"
+}
+
+# ---------- Leer y guardar ----------
+
+# Lee un archivo JSONL. Las líneas con problemas también vienen, con el motivo en .error
+accion conversaciones_leer(ruta: text) -> [Conversacion] => conversaciones_de_texto(fs.read(ruta))
+
+accion conversaciones_de_texto(contenido: text) -> [Conversacion] {
+    fijo salida: [Conversacion] = []
+    bucle i, linea en split(replace(contenido, "\r\n", "\n"), "\n") {
+        si trim(linea) != "" { push(salida, _leer_linea(linea, i + 1)) }
+    }
+    dar salida
+}
+
+accion _leer_linea(linea: text, numero: int) -> Conversacion {
+    fijo leido = intentar(\() => json.parse(linea))
+    si !leido.ok => dar Conversacion { linea: numero, error: leido.error }
+    si type_of(leido.valor) != "map" => dar Conversacion { linea: numero, error: "cada línea debe ser un objeto entre llaves" }
+    fijo r = intentar(\() => _interpretar(leido.valor, numero))
+    dar si r.ok { r.valor } sino { Conversacion { linea: numero, error: r.error } }
+}
+
+accion _interpretar(d: map, numero: int) -> Conversacion {
+    accion lista(clave: text) -> [any] {
+        si type_of(d[clave]) != "list" || len(d[clave]) == 0 => fallar("'{clave}' debe ser una lista con al menos un mensaje")
+        dar d[clave]
+    }
+    accion hacer(formato: text, usadas: [text], mensajes: [any]) -> Conversacion {
+        fijo extra = {}
+        bucle clave, v en d {
+            si !contains(usadas, clave) { extra[clave] = v }
+        }
+        dar Conversacion { linea: numero, formato: formato, mensajes: mensajes, extra: extra }
+    }
+    si contains(d, "messages") {
+        fijo mensajes = map(lista("messages"), \m => _leer_mensaje(m))
+        # Algunos servicios ponen las instrucciones aparte.
+        si type_of(d?.system) == "text" => dar hacer("mensajes", ["messages", "system"], [{ rol: "sistema", texto: d.system }, ...mensajes])
+        dar hacer("mensajes", ["messages"], mensajes)
+    }
+    si contains(d, "contents") {
+        fijo mensajes = map(lista("contents"), \m => { rol: _rol(m?.role ?? "user"), texto: _partes(m?.parts) })
+        fijo instrucciones = d?.systemInstruction ?? d?.system_instruction
+        fijo antes = si instrucciones == nulo { [] } sino { [{ rol: "sistema", texto: _partes(instrucciones?.parts) }] }
+        dar hacer("gemini", ["contents", "systemInstruction", "system_instruction"], [...antes, ...mensajes])
+    }
+    si contains(d, "conversations") =>
+        dar hacer("sharegpt", ["conversations"], map(lista("conversations"), \m => { rol: _rol(m?.from), texto: _debe_ser_texto(m?.value, "value") }))
+    si contains(d, "instruction") {
+        fijo dato_extra = d?.input ?? ""
+        fijo pedido = _debe_ser_texto(d.instruction, "instruction") + (si dato_extra == "" { "" } sino { "\n\n{dato_extra}" })
+        dar hacer("instruccion", ["instruction", "input", "output"], [{ rol: "persona", texto: pedido }, { rol: "asistente", texto: _debe_ser_texto(d?.output, "output") }])
+    }
+    si contains(d, "prompt") =>
+        dar hacer("pregunta", ["prompt", "completion"], [
+            { rol: "persona", texto: _debe_ser_texto(d.prompt, "prompt") },
+            { rol: "asistente", texto: _debe_ser_texto(d?.completion, "completion") }
+        ])
+    fallar("no se reconoce el formato: tiene {join(claves(d), ", ")} y hace falta 'messages', 'contents', 'prompt', 'instruction' o 'conversations'")
+}
+
+accion _rol(nombre: any) -> text {
+    si type_of(nombre) != "text" || !contains(_ROLES, nombre) => fallar("el rol '{nombre}' no existe: usa system, user o assistant")
+    dar _ROLES[nombre]
+}
+
+accion _debe_ser_texto(v: any, clave: text) -> text {
+    si type_of(v) != "text" => fallar("'{clave}' debe ser un texto")
+    dar v
+}
+
+accion _leer_mensaje(m: any) -> map {
+    si type_of(m) != "map" => fallar("cada mensaje debe ser un objeto con 'role' y 'content'")
+    fijo salida: map = { rol: _rol(m?.role), texto: "" }
+    fijo contenido = m?.content
+    si type_of(contenido) == "text" {
+        salida.texto = contenido
+    } sino si type_of(contenido) == "list" {
+        salida.texto = _partes(contenido)
+    } sino si contenido != nulo || (m?.tool_calls == nulo && m?.function_call == nulo) {
+        fallar("'content' debe ser un texto")
+    }
+    si contains(m, "weight") {
+        si m.weight != 0 && m.weight != 1 => fallar("'weight' solo puede ser 0 o 1")
+        salida.peso = m.weight
+    }
+    fijo otras = {}
+    bucle clave, v en m {
+        si !contains(["role", "content", "weight"], clave) { otras[clave] = v }
+    }
+    si len(otras) > 0 { salida.extra = otras }
+    dar salida
+}
+
+accion _partes(partes: any) -> text {
+    si type_of(partes) != "list" => fallar("'parts' debe ser una lista de textos")
+    dar join(map(partes, \p => p?.text ?? ""), "")
+}
+
+# Convierte preguntas y respuestas tuyas en ejemplos:
+#   conversaciones_crear([{ pregunta: "¿Abren el lunes?", respuesta: "Sí, de 9 a 18." }], "Eres amable.")
+accion conversaciones_crear(pares: [any], sistema: text = "") -> [Conversacion] {
+    fijo antes = si sistema == "" { [] } sino { [{ rol: "sistema", texto: sistema }] }
+    fijo salida: [Conversacion] = []
+    bucle i, par en pares {
+        si type_of(par?.pregunta) != "text" || type_of(par?.respuesta) != "text" => fallar("El ejemplo {i + 1} necesita 'pregunta' y 'respuesta'")
+        push(salida, Conversacion {
+            linea: i + 1,
+            formato: "mensajes",
+            mensajes: [...antes, { rol: "persona", texto: par.pregunta }, { rol: "asistente", texto: par.respuesta }]
+        })
+    }
+    dar salida
+}
+
+# El archivo como texto. Las que tienen error se dejan fuera.
+accion conversaciones_a_texto(ejemplos: [Conversacion], formato: text = "mensajes") -> text {
+    si !contains(_FORMATOS, formato) => fallar("El formato '{formato}' no existe. Hay: {join(_FORMATOS, ", ")}")
+    fijo buenas = filter(ejemplos, \c => c.error == "")
+    dar join(map(buenas, \c => json.stringify(_escribir(c, formato)) + "\n"), "")
+}
+
+# Guarda los ejemplos en un archivo JSONL. Da cuántos guardó.
+accion conversaciones_guardar(ruta: text, ejemplos: [Conversacion], formato: text = "mensajes") -> int {
+    fijo contenido = conversaciones_a_texto(ejemplos, formato)
+    fs.replace(ruta, contenido)
+    dar len(split(contenido, "\n")) - 1
+}
+
+accion _escribir(c: Conversacion, formato: text) -> map {
+    fijo extra = si c.formato == formato { c.extra } sino { {} }
+    si formato == "mensajes" {
+        fijo nombres = { sistema: "system", persona: "user", asistente: "assistant", herramienta: "tool" }
+        fijo mensajes = map(c.mensajes, \m {
+            fijo salida = { role: nombres[m.rol], content: m.texto, ...(m?.extra ?? {}) }
+            si contains(m, "peso") { salida.weight = m.peso }
+            dar salida
+        })
+        dar { messages: mensajes, ...extra }
+    }
+    fijo sistema = join(map(filter(c.mensajes, \m => m.rol == "sistema"), \m => m.texto), "\n")
+    fijo charla = filter(c.mensajes, \m => m.rol != "sistema")
+    si len(filter(charla, \m => m.rol == "herramienta")) > 0 => fallar("El ejemplo de la línea {c.linea} usa herramientas, y el formato '{formato}' no las admite")
+    si formato == "gemini" {
+        fijo salida = { contents: map(charla, \m => { role: si m.rol == "asistente" { "model" } sino { "user" }, parts: [{ text: m.texto }] }), ...extra }
+        si sistema != "" { salida.systemInstruction = { parts: [{ text: sistema }] } }
+        dar salida
+    }
+    si formato == "sharegpt" {
+        fijo nombres = { sistema: "system", persona: "human", asistente: "gpt" }
+        dar { conversations: map(c.mensajes, \m => { from: nombres[m.rol], value: m.texto }), ...extra }
+    }
+    si len(charla) != 2 || charla[0].rol != "persona" || charla[1].rol != "asistente" => fallar("El ejemplo de la línea {c.linea} tiene {len(charla)} mensajes, y el formato '{formato}' solo admite una pregunta y una respuesta")
+    fijo pedido = si sistema == "" { charla[0].texto } sino { "{sistema}\n\n{charla[0].texto}" }
+    si formato == "pregunta" => dar { prompt: pedido, completion: charla[1].texto, ...extra }
+    dar { instruction: pedido, input: "", output: charla[1].texto, ...extra }
+}
+
+# ---------- Revisar ----------
+
+estructura RevisionConversaciones {
+    ejemplos: int
+    # { linea, problema }: con estos el servicio rechazaría el archivo.
+    errores: [map]
+    # { linea, problema }: conviene mirarlos.
+    avisos: [map]
+    # Listas de líneas que dicen lo mismo.
+    repetidas: [any]
+    # { linea, tipo, texto }, con el texto a medio tapar.
+    personales: [map]
+    # { total, promedio, mayor, linea_mayor }, aproximados.
+    tokens: map
+
+    accion sirve(self) -> bool => len(self.errores) == 0
+
+    # Un resumen para leer. Muestra hasta 10 casos de cada cosa.
+    accion informe(self) -> text {
+        fijo lineas = ["{self.ejemplos} ejemplos, unos {self.tokens.total:miles} tokens (promedio {self.tokens.promedio}, el más largo {self.tokens.mayor} en la línea {self.tokens.linea_mayor})"]
+        accion casos(titulo: text, lista: [any], escribir: accion) {
+            si len(lista) > 0 {
+                push(lineas, "{titulo}: {len(lista)}")
+                bucle x en cortar(lista, 0, 10) { push(lineas, "  - {escribir(x)}") }
+                si len(lista) > 10 { push(lineas, "  ... y {len(lista) - 10} más") }
+            }
+        }
+        casos("Errores", self.errores, \e => si e.linea == 0 { e.problema } sino { "línea {e.linea}: {e.problema}" })
+        casos("Avisos", self.avisos, \e => "línea {e.linea}: {e.problema}")
+        casos("Ejemplos repetidos", self.repetidas, \r => "líneas {join(r, ", ")}")
+        casos("Posibles datos personales", self.personales, \p => "línea {p.linea}: {p.tipo} {p.texto}")
+        push(lineas, si self.sirve() { "El formato está bien." } sino { "Hay que corregir los errores antes de enviarlo." })
+        dar join(lineas, "\n")
+    }
+}
+
+# Busca lo que haría fallar o empeoraría un ajuste. Opciones:
+#   minimo: 10        ejemplos que pide el servicio como mínimo
+#   max_tokens: 0     tokens que admite por ejemplo (0 no lo revisa)
+#   personales: verdadero   busca correos, teléfonos, documentos de identidad y tarjetas
+accion conversaciones_revisar(ejemplos: [Conversacion], opciones: map = {}) -> RevisionConversaciones {
+    bucle nombre en opciones {
+        si !contains(["minimo", "max_tokens", "personales"], nombre) => fallar("La opción '{nombre}' no existe. Hay: minimo, max_tokens, personales")
+    }
+    fijo minimo = opciones?.minimo ?? 10
+    fijo maximo = opciones?.max_tokens ?? 0
+    fijo errores: [map] = []
+    fijo avisos: [map] = []
+    fijo personales: [map] = []
+    fijo tokens = { total: 0, promedio: 0, mayor: 0, linea_mayor: 0 }
+    fijo formatos = {}
+    bucle c en ejemplos {
+        accion error(problema: text) { push(errores, { linea: c.linea, problema: problema }) }
+        accion aviso(problema: text) { push(avisos, { linea: c.linea, problema: problema }) }
+        si c.error != "" {
+            error(c.error)
+        } sino {
+            formatos[c.formato] = c.linea
+            _revisar_mensajes(c, error, aviso)
+            fijo n = c.tokens()
+            tokens.total += n
+            si n > tokens.mayor {
+                tokens.mayor = n
+                tokens.linea_mayor = c.linea
+            }
+            si maximo > 0 && n > maximo { error("tiene unos {n} tokens y el máximo es {maximo}") }
+            si opciones?.personales ?? verdadero {
+                bucle p en personales_buscar(c.texto() + "\n" + _otros_textos([c.extra, map(c.mensajes, \m => m?.extra)])) { push(personales, { linea: c.linea, tipo: p.tipo, texto: _tapar(p.texto) }) }
+            }
+        }
+    }
+    si len(formatos) > 1 { push(errores, { linea: 0, problema: "el archivo mezcla formatos ({join(claves(formatos), ", ")}): guárdalo con uno solo" }) }
+    si len(ejemplos) < minimo { push(errores, { linea: 0, problema: "hay {len(ejemplos)} ejemplos y hacen falta al menos {minimo}" }) }
+    fijo leidos = len(filter(ejemplos, \c => c.error == ""))
+    si leidos > 0 { tokens.promedio = tokens.total / leidos }
+    dar RevisionConversaciones {
+        ejemplos: len(ejemplos),
+        errores: errores,
+        avisos: avisos,
+        repetidas: filter(valores(_por_contenido(ejemplos)), \lineas => len(lineas) > 1),
+        personales: personales,
+        tokens: tokens
+    }
+}
+
+# Los textos y números que hay dentro de un valor, uno por línea.
+accion _otros_textos(v: any) -> text => segun type_of(v) {
+    "text" | "int" => "{v}\n"
+    "list" => join(map(v, _otros_textos), "")
+    "map" => join(map(valores(v), _otros_textos), "")
+    _ => ""
+}
+
+accion _revisar_mensajes(c: Conversacion, error: accion, aviso: accion) {
+    dato anterior = ""
+    dato respuestas = 0
+    bucle i, m en c.mensajes {
+        fijo con_herramientas = contains(m?.extra ?? {}, "tool_calls") || contains(m?.extra ?? {}, "function_call")
+        si trim(m.texto) == "" && !con_herramientas { error("el mensaje {i + 1} está vacío") }
+        si m.rol == "sistema" && i > 0 { aviso("las instrucciones del sistema deberían ir primero, y están en el mensaje {i + 1}") }
+        si contains(m, "peso") && m.rol != "asistente" { error("solo los mensajes de 'assistant' pueden llevar 'weight'") }
+        si m.rol == anterior && m.rol != "herramienta" { aviso("hay dos mensajes seguidos de '{m.rol}'") }
+        si m.rol == "asistente" && (m?.peso ?? 1) == 1 { respuestas += 1 }
+        anterior = m.rol
+    }
+    si respuestas == 0 { error("no hay ninguna respuesta de 'assistant' de la que aprender") } sino si anterior != "asistente" { aviso("el último mensaje no es del asistente: lo que sigue a su última respuesta no le enseña nada") }
+}
+
+# ---------- Repetidas y partes ----------
+
+# Lo mismo aunque cambien mayúsculas, espacios o signos.
+accion _huella(c: Conversacion) -> text => crypto.sha256(join(map(c.mensajes, \m =>
+        "{m.rol}:{trim(lower(regex.replace("[^\\w]+", " ", m.texto)))}{json.stringify(m?.extra ?? "")}"), "\n"))
+
+accion _por_contenido(ejemplos: [Conversacion]) -> map {
+    fijo grupos = {}
+    bucle c en ejemplos {
+        si c.error == "" {
+            fijo clave = _huella(c)
+            si !contains(grupos, clave) { grupos[clave] = [] }
+            push(grupos[clave], c.linea)
+        }
+    }
+    dar grupos
+}
+
+# Quita las repetidas y las que no se pudieron leer. Queda la primera de cada una.
+accion conversaciones_unicas(ejemplos: [Conversacion]) -> [Conversacion] {
+    fijo vistas = {}
+    dar filter(ejemplos, \c {
+        si c.error != "" => dar falso
+        fijo clave = _huella(c)
+        fijo nueva = !contains(vistas, clave)
+        vistas[clave] = verdadero
+        dar nueva
+    })
+}
+
+# Aparta una parte al azar para medir el ajuste: { entrenar, validar }. Las repetidas quedan
+# del mismo lado: si no, el modelo ya habría visto las respuestas de la prueba.
+accion conversaciones_dividir(ejemplos: [Conversacion], validacion: any = 0.1, semilla: int = 0) -> map {
+    fijo parte = float(validacion)
+    si !(parte > 0.0 && parte < 1.0) => fallar("'validacion' es la parte que se aparta, entre 0 y 1, no {validacion}")
+    fijo grupos = {}
+    bucle c en filter(ejemplos, \e => e.error == "") {
+        fijo clave = _huella(c)
+        si !contains(grupos, clave) { grupos[clave] = [] }
+        push(grupos[clave], c)
+    }
+    fijo juntos = valores(grupos)
+    fijo total = reducir(juntos, 0, \n, g => n + len(g))
+    fijo cuantos = int(math.round(parte * float(total)))
+    si len(juntos) < 2 || cuantos == 0 || cuantos >= total => fallar("Con {total} ejemplos no se puede apartar {validacion}: una parte quedaría vacía")
+    fijo validar = []
+    fijo entrenar = []
+    bucle i en tensor.enteros(tensor.permutacion(len(juntos), semilla)) {
+        fijo destino = si len(validar) < cuantos && len(validar) + len(juntos[i]) < total { validar } sino { entrenar }
+        bucle c en juntos[i] { push(destino, c) }
+    }
+    dar { entrenar: entrenar, validar: validar }
+}
+
+# ---------- Datos personales ----------
+
+# Cada tipo con su patrón. Donde existe un dígito verificador se comprueba, para no
+# confundir cualquier número largo con un documento.
+fijo _PERSONALES = [
+    { tipo: "correo", patron: "[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+", vale: \_t => verdadero },
+    { tipo: "tarjeta", patron: "\\b\\d([ -]?\\d)\{12,18}\\b", vale: \t => _es_tarjeta(_digitos(t)) },
+    { tipo: "RUT", patron: "\\b\\d\{1,2}\\.?\\d\{3}\\.?\\d\{3}-?[\\dkK]\\b", vale: \t => _es_rut(t) },
+    { tipo: "DNI", patron: "\\b[XYZxyz]?-?\\d\{7,8}-?[A-Za-z]\\b", vale: \t => _es_dni(t) },
+    { tipo: "CURP", patron: "\\b[A-Z]\{4}\\d\{6}[HMX][A-Z]\{5}[A-Z\\d]\\d\\b", vale: \_t => verdadero },
+    { tipo: "CPF", patron: "\\b\\d\{3}\\.?\\d\{3}\\.?\\d\{3}-?\\d\{2}\\b", vale: \t => _es_cpf(_digitos(t)) },
+    { tipo: "CUIT", patron: "\\b(20|23|24|25|26|27|30|33|34)-?\\d\{8}-?\\d\\b", vale: \t => _es_cuit(_digitos(t)) },
+    { tipo: "teléfono", patron: "(\\+\\d\{1,3}[ .-]?)?(\\(\\d\{1,4}\\)[ .-]?)?\\d\{1,4}([ .-]?\\d\{2,4})\{2,4}\\b", vale: \t => _es_telefono(t) }
+]
+
+# Los datos personales de un texto: { tipo, texto, desde }. El número cumple las reglas de su
+# tipo, pero puede ser otra cosa; y un nombre o una dirección no los encuentra.
+accion personales_buscar(texto: text) -> [map] {
+    fijo encontrados: [map] = []
+    dato resto = texto
+    bucle regla en _PERSONALES {
+        bucle m en regex.matches(regla.patron, resto) {
+            fijo suelto = _suelto(resto, m.inicio, m.fin)
+            si suelto && regla.vale(m.texto) { push(encontrados, { tipo: regla.tipo, texto: m.texto, desde: m.inicio }) }
+        }
+        # Lo que ya se reconoció no se vuelve a contar como otra cosa.
+        bucle e en encontrados { resto = cortar(resto, 0, e.desde) + _relleno(len(e.texto)) + cortar(resto, e.desde + len(e.texto)) }
+    }
+    dar ordenar_por(encontrados, \e => e.desde)
+}
+
+accion _relleno(n: int) -> text => join(map(0..n, \_i => "\n"), "")
+
+# Que no sea un trozo de un número o de una palabra más larga.
+accion _suelto(texto: text, desde: int, hasta: int) -> bool {
+    fijo antes = si desde > 0 { cortar(texto, desde - 1, desde) } sino { " " }
+    fijo despues = cortar(texto, hasta, hasta + 1)
+    dar !regex.is_match("[\\w.,/-]", antes) && !regex.is_match("^\\w", despues)
+}
+
+# El mismo texto con [CORREO], [RUT]... en lugar de cada dato.
+accion personales_ocultar(texto: text) -> text {
+    dato salida = ""
+    dato leido = 0
+    bucle e en personales_buscar(texto) {
+        salida += cortar(texto, leido, e.desde) + "[{upper(e.tipo)}]"
+        leido = e.desde + len(e.texto)
+    }
+    dar salida + cortar(texto, leido)
+}
+
+# Copia los ejemplos con los datos personales ocultos.
+accion conversaciones_ocultar(ejemplos: [Conversacion]) -> [Conversacion] => map(ejemplos, \c => Conversacion {
+    linea: c.linea,
+    formato: c.formato,
+    mensajes: map(c.mensajes, \m => _ocultar_dentro(m)),
+    extra: _ocultar_dentro(c.extra),
+    error: c.error
+})
+
+# También en lo que traen las llamadas a herramientas.
+accion _ocultar_dentro(v: any) -> any => segun type_of(v) {
+    "text" => personales_ocultar(v)
+    "int" => si len(personales_buscar(text(v))) > 0 { personales_ocultar(text(v)) } sino { v }
+    "list" => map(v, \x => _ocultar_dentro(x))
+    "map" => _ocultar_mapa(v)
+    _ => v
+}
+
+accion _ocultar_mapa(m: map) -> map {
+    fijo salida = {}
+    bucle clave, v en m { salida[clave] = _ocultar_dentro(v) }
+    dar salida
+}
+
+accion _tapar(t: text) -> text => si len(t) <= 4 { "****" } sino { cortar(t, 0, 2) + "…" + cortar(t, -2) }
+
+accion _digitos(t: text) -> [int] => map(regex.find_all("\\d", t), \d => int(d))
+
+accion _todos_iguales(d: [int]) -> bool => len(filter(d, \x => x != d[0])) == 0
+
+# Luhn: el control que traen las tarjetas.
+accion _es_tarjeta(d: [int]) -> bool {
+    dato suma = 0
+    bucle i, x en reverse(d) {
+        fijo doble = si i % 2 == 1 { x * 2 } sino { x }
+        suma += si doble > 9 { doble - 9 } sino { doble }
+    }
+    dar len(d) >= 13 && suma % 10 == 0 && !_todos_iguales(d)
+}
+
+accion _es_rut(t: text) -> bool {
+    fijo limpio = upper(regex.replace("[^\\dkK]", "", t))
+    fijo cuerpo = _digitos(cortar(limpio, 0, -1))
+    si len(cuerpo) < 7 || _todos_iguales(cuerpo) => dar falso
+    dato suma = 0
+    bucle i, x en reverse(cuerpo) { suma += x * (2 + i % 6) }
+    fijo resto = (11 - suma % 11) % 11
+    dar cortar(limpio, -1) == (si resto == 10 { "K" } sino { text(resto) })
+}
+
+accion _es_dni(t: text) -> bool {
+    fijo limpio = upper(replace(t, "-", ""))
+    fijo prefijo = posicion("XYZ", cortar(limpio, 0, 1))
+    fijo numeros = si prefijo >= 0 { text(prefijo) + cortar(limpio, 1, -1) } sino { cortar(limpio, 0, -1) }
+    dar len(numeros) == 8 && cortar("TRWAGMYFPDXBNJZSQVHLCKE", int(numeros) % 23, int(numeros) % 23 + 1) == cortar(limpio, -1)
+}
+
+accion _es_cpf(d: [int]) -> bool {
+    si len(d) != 11 || _todos_iguales(d) => dar falso
+    accion control(n: int) -> int {
+        fijo suma = reducir(0..n, 0, \s, i => s + d[i] * (n + 1 - i))
+        dar suma * 10 % 11 % 10
+    }
+    dar control(9) == d[9] && control(10) == d[10]
+}
+
+accion _es_cuit(d: [int]) -> bool {
+    fijo pesos = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2]
+    fijo suma = reducir(0..10, 0, \s, i => s + d[i] * pesos[i])
+    fijo control = (11 - suma % 11) % 11
+    dar control < 10 && control == d[10]
+}
+
+# Entre 8 y 15 cifras escritas como un teléfono: con +, paréntesis o separadas. Las fechas
+# y los números corridos no cuentan.
+accion _es_telefono(t: text) -> bool {
+    fijo n = len(_digitos(t))
+    # 1.234.567 es una cantidad, y 192.168.0.1 un equipo.
+    si regex.is_match("^\\d\{1,3}(\\.\\d\{3})+$", t) || regex.is_match("^\\d\{1,3}(\\.\\d\{1,3})\{3}$", t) => dar falso
+    si n < 8 || n > 15 || regex.is_match("^\\d\{4}[-.]\\d\{2}[-.]\\d\{2}", t) || regex.is_match("^\\d\{1,2}[-.]\\d\{1,2}[-.]\\d\{4}$", t) => dar falso
+    dar starts_with(t, "+") || contains(t, "(") || regex.is_match("\\d[ .-]\\d", t) || (n == 9 && starts_with(t, "9"))
+}

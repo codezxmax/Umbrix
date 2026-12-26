@@ -1,0 +1,145 @@
+# Dónde vive cada variable: las que comparten las acciones, las que se tapan, las de cada vuelta y
+# las copias de las tareas. Cada motor las guarda a su manera y todos deben dar lo mismo.
+
+# Nombres con tildes, y con palabras que son de otros lenguajes.
+fijo ñandú = 1
+fijo función = 2
+dato class = 3
+class += ñandú + función
+decir [ñandú, función, class]
+
+# Un bloque de adentro puede tapar un nombre, y su valor inicial todavía es el de afuera.
+fijo x = 1
+si verdadero {
+    fijo x = x + 10
+    decir x
+    bucle 1 {
+        dato x = x * 2
+        x += 1
+        decir x
+    }
+}
+decir x
+
+# Una acción ve las variables que se declaran después, y comparte sus cambios.
+accion mostrar() => "{total} de {limite}"
+dato total = 0
+fijo limite = 5
+accion sumar(n: int) { total += n }
+sumar(2)
+sumar(ñandú)
+decir [mostrar(), limite - total]
+
+# Dos acciones que se llaman entre sí, dentro de otra.
+accion paridad(n: int) -> text {
+    accion par(n: int) -> bool => si n == 0 { verdadero } sino { impar(n - 1) }
+    accion impar(n: int) -> bool => si n == 0 { falso } sino { par(n - 1) }
+    dar si par(n) { "par" } sino { "impar" }
+}
+decir paridad(10)
+decir paridad(7)
+
+# Cada vuelta tiene las suyas.
+fijo acciones = []
+bucle i en 0..3 {
+    dato veces = i * 10
+    push(acciones, \() {
+        veces += 1
+        dar [i, veces]
+    })
+}
+bucle clave, valor en { a: 1, b: 2 } { push(acciones, \() => [clave, valor]) }
+bucle mientras len(acciones) < 7 {
+    fijo largo = len(acciones)
+    push(acciones, \() => largo)
+}
+acciones[1]()
+decir map(acciones, \f => f())
+
+# Varios niveles de acciones, y varias que comparten lo mismo.
+accion cuenta(nombre: text, saldo: int = len(nombre) * 100) {
+    dato saldo_actual = saldo
+    accion mover(monto: int) -> accion() -> int {
+        dar \() {
+            saldo_actual += monto
+            dar saldo_actual
+        }
+    }
+    dar { depositar: mover(50), retirar: mover(-30), ver: \() => "{nombre}: {saldo_actual}" }
+}
+fijo ana = cuenta("Ana")
+fijo leo = cuenta("Leo", 0)
+ana.depositar()
+ana.depositar()
+ana.retirar()
+leo.retirar()
+decir ana.ver()
+decir leo.ver()
+
+# Los nombres que da un patrón también se pueden compartir.
+opciones Forma { Punto, Circulo(radio: int), Marco(dentro: Forma, borde: int = 1) }
+accion describir(f: Forma) -> accion() -> text => segun f {
+    Forma.Circulo(r) si r > 5 => \() => "grande de {r}"
+    Forma.Circulo(r) => \() => "chico de {r}"
+    Forma.Marco(Forma.Circulo(r), b) => \() => "marco {b} con {r}"
+    Forma.Marco(_, borde) => \() => "marco {borde}"
+    Forma.Punto => \() => "punto"
+}
+decir map([Forma.Punto, Forma.Circulo(9), Forma.Circulo(2), Forma.Marco(Forma.Circulo(4), 3), Forma.Marco(Forma.Punto)],
+    \f => describir(f)())
+
+# Un objeto puede ganar campos, y un campo tapa a la acción con su nombre.
+estructura Ficha {
+    título: text
+    puntos: int = 7
+    accion subir(self, n: int = 1) -> int {
+        self.puntos += n
+        dar self.puntos
+    }
+    accion resumen(self) -> text => "{self.título} con {self.puntos}"
+}
+fijo ficha = Ficha { título: "Año nuevo" }
+fijo suelta: any = Ficha { puntos: 1, título: "suelta" }
+ficha.subir()
+ficha.subir(n: 3)
+fijo subir = ficha.subir
+subir(10)
+suelta["extra"] = [1]
+decir [ficha.resumen(), ficha.puntos, suelta]
+suelta["resumen"] = 5
+decir suelta.resumen
+decir ficha.resumen()
+decir ficha == Ficha { puntos: 21, título: "Año nuevo" }
+
+# Una tarea trabaja con copias, también de lo que usan las acciones que llama.
+dato compartido = 1
+fijo lista = [1, 2]
+accion cambiar() -> int {
+    compartido += 1
+    push(lista, compartido)
+    dar compartido
+}
+fijo tarea = paralelo {
+    cambiar()
+    cambiar()
+    accion adentro() => len(lista) + compartido
+    dar [adentro(), lista, compartido]
+}
+compartido = 100
+decir esperar(tarea)
+decir [cambiar(), lista]
+
+# Lo que falla a medio camino deja las variables como estaban en ese momento.
+dato pasos = 0
+intentar {
+    bucle n en [3, 2, 1, 0] {
+        pasos += 1
+        decir 6 / n
+    }
+} si_falla motivo {
+    fijo ver = \() => "{motivo} en el paso {pasos}"
+    decir ver()
+}
+fijo { título, ...otros } = { título: 1, b: 2, c: 3 }
+fijo [primero, ...resto] = "a b c" |> split(" ")
+decir [título, otros, primero, resto, (\() => [título, resto])()]

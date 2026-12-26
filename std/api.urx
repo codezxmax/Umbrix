@@ -1,0 +1,244 @@
+###
+  std/api.urx — Usar cualquier API de internet
+
+    usar "std/api"
+    fijo clima = api("https://api.open-meteo.com/v1")
+    decir clima.get("/forecast", { latitude: -35.4, longitude: -71.6, current: "temperature_2m" })
+
+    fijo gh = api("https://api.github.com", { clave_de: "GITHUB_TOKEN" })
+    bucle issue en gh.todas("/repos/mi/proyecto/issues", maximo: 200) { decir issue.title }
+    gh.post("/repos/mi/proyecto/issues", { title: "Algo falla" })
+
+  Lo que manda y recibe son datos de Umbrix: el JSON se arma y se lee solo. Si el servicio
+  responde un error, el programa se detiene diciendo cuál fue; con intentar(…) lo atiendes tú.
+
+  Opciones de api(), en un mapa:
+    clave_de      variable de entorno donde está la clave. Nunca se escribe en el programa
+    clave_en      cómo se manda: "Authorization: Bearer" (lo normal), el nombre de otra
+                  cabecera, como "X-Api-Key", o "consulta:nombre" si va en la dirección
+    cabeceras     otras cabeceras para todos los pedidos
+    espera        segundos que se espera una respuesta (30)
+    reintentos    cuántas veces insistir si el servicio está ocupado (3), cada vez más tarde
+
+  La clave se lee al usarla, solo viaja por https (o dentro de tu equipo), solo a la dirección
+  de esta API y no aparece en los errores.
+
+  Para lo que viene de una persona, arma la ruta con api_ruta: así "../otra" no cambia de lugar.
+    gh.get(api_ruta("/repos/{dueño}/{nombre}", { dueño: quien, nombre: cual }))
+###
+
+# Lo que se conoce como "ocupado, prueba después".
+fijo _PASAJEROS = [408, 425, 429, 500, 502, 503, 504]
+# Los que se pueden repetir sin que pase dos veces.
+fijo _REPETIBLES = ["GET", "HEAD", "PUT", "DELETE"]
+fijo _ESPERA_MAXIMA_MS = 60000
+
+# Una respuesta completa. 'datos' es el JSON ya leído, o el texto si no era JSON.
+estructura RespuestaApi {
+    codigo: int
+    ok: bool
+    datos: any
+    texto: text
+    cabeceras: map
+}
+
+# La conexión con una API. Se crea con api().
+estructura Api {
+    url: text
+    clave_de: text = ""
+    clave_en: text = "Authorization: Bearer"
+    cabeceras: map = {}
+    espera: int = 30
+    reintentos: int = 3
+    # Los cambian las pruebas: cómo se hace un pedido y cómo se espera.
+    transporte: accion(any, any, any) = \metodo, url, opciones => http.request(metodo, url, opciones)
+    dormir: accion(int) = \ms => time.sleep(ms)
+
+    accion get(self, ruta: text, consulta: map = {}) => self.pedir("GET", ruta, { consulta }).datos
+    accion post(self, ruta: text, datos: any = nulo, consulta: map = {}) => self.pedir("POST", ruta, { datos, consulta }).datos
+    accion put(self, ruta: text, datos: any = nulo, consulta: map = {}) => self.pedir("PUT", ruta, { datos, consulta }).datos
+    accion patch(self, ruta: text, datos: any = nulo, consulta: map = {}) => self.pedir("PATCH", ruta, { datos, consulta }).datos
+    accion borrar(self, ruta: text, consulta: map = {}) => self.pedir("DELETE", ruta, { consulta }).datos
+
+    # El pedido con todo: opciones consulta, datos y cabeceras. Falla si la respuesta es un error,
+    # salvo con { aunque_falle: verdadero }.
+    accion pedir(self, metodo: text, ruta: text, opciones: map = {}) -> RespuestaApi {
+        fijo r = _hablar(self, upper(metodo), _direccion(self, ruta, opciones["consulta"] ?? {}), opciones)
+        si !r.ok && !(opciones["aunque_falle"] ?? falso) { fallar(_explicar(self, upper(metodo), ruta, r)) }
+        dar r
+    }
+
+    # Todos los elementos de una lista que el servicio entrega por páginas. 'lista_en' es el campo
+    # donde vienen, si la respuesta no es la lista misma, y 'maximo' es cuántos traer.
+    accion todas(self, ruta: text, consulta: map = {}, lista_en: text = "", maximo: int = 1000) -> [any] {
+        fijo juntos: [any] = []
+        dato direccion: any = _direccion(self, ruta, consulta)
+        bucle mientras direccion != nulo && len(juntos) < maximo {
+            fijo r = _hablar(self, "GET", direccion, {})
+            si !r.ok { fallar(_explicar(self, "GET", ruta, r)) }
+            fijo pagina = si lista_en != "" { r.datos[lista_en] ?? nulo } sino { r.datos }
+            si type_of(pagina) != "list" {
+                fallar("{ruta} no respondió una lista{si lista_en == "" { ". Si viene en un campo, dilo con lista_en" } sino { " en '{lista_en}'" }}")
+            }
+            bucle uno en pagina { push(juntos, uno) }
+            fijo siguiente = _siguiente(r)
+            # Una página vacía que promete otra podría no terminar nunca.
+            direccion = si siguiente == nulo || len(pagina) == 0 { nulo } sino { _misma_api(self, siguiente) }
+        }
+        dar cortar(juntos, 0, maximo)
+    }
+}
+
+accion api(url: text, opciones: map = {}) -> Api {
+    fijo conocidas = ["clave_de", "clave_en", "cabeceras", "espera", "reintentos", "transporte", "dormir"]
+    bucle nombre en claves(opciones) {
+        si !contains(conocidas, nombre) { fallar("api() no tiene la opción '{nombre}'. Tiene: {join(cortar(conocidas, 0, 5), ", ")}") }
+    }
+    si !regex.is_match("^https?://[^/\\s]+", url) { fallar("'{url}' no es la dirección de una API: empieza con https://") }
+    fijo nueva = Api { url: regex.replace("/+$", "", url) }
+    nueva.clave_de = opciones["clave_de"] ?? ""
+    nueva.clave_en = opciones["clave_en"] ?? nueva.clave_en
+    nueva.cabeceras = opciones["cabeceras"] ?? {}
+    nueva.espera = opciones["espera"] ?? nueva.espera
+    nueva.reintentos = opciones["reintentos"] ?? nueva.reintentos
+    nueva.transporte = opciones["transporte"] ?? nueva.transporte
+    nueva.dormir = opciones["dormir"] ?? nueva.dormir
+    dar nueva
+}
+
+# "/usuarios/{id}" con sus valores puestos de forma segura.
+accion api_ruta(modelo: text, valores: map) -> text {
+    fijo partes: [text] = []
+    dato lugar = 0
+    bucle hueco en regex.matches("\\\{([^\{\}]+)\\\}", modelo) {
+        fijo nombre = hueco.grupos[0]
+        fijo valor = text(valores[nombre] ?? fallar("Falta '{nombre}' para la ruta {modelo}"))
+        si valor == "" || valor == "." || valor == ".." { fallar("'{valor}' no sirve como '{nombre}' en la ruta {modelo}") }
+        push(partes, cortar(modelo, lugar, hueco.inicio) + api_escapar(valor))
+        lugar = hueco.fin
+    }
+    dar join(partes, "") + cortar(modelo, lugar)
+}
+
+# Un texto como va dentro de una dirección: "a b/ñ" es "a%20b%2F%C3%B1".
+accion api_escapar(texto: text) -> text {
+    fijo salida: [text] = []
+    bucle valor en bytes.a_lista(bytes.de_texto(texto)) {
+        fijo es_simple = valor >= 48 && valor <= 57 || valor >= 65 && valor <= 90 || valor >= 97 && valor <= 122 || contains([45, 46, 95, 126], valor)
+        push(salida, si es_simple { caracter(valor) } sino { "%" + _HEX[valor / 16] + _HEX[valor % 16] })
+    }
+    dar join(salida, "")
+}
+
+fijo _HEX = split("0123456789ABCDEF", "")
+
+# { pagina: 2, tag: ["a", "b"] } como "pagina=2&tag=a&tag=b". Lo nulo no va.
+accion api_consulta(valores: map) -> text {
+    fijo partes: [text] = []
+    bucle nombre, valor en valores {
+        bucle uno en si type_of(valor) == "list" { valor } sino { [valor] } {
+            si uno == nulo { seguir }
+            fijo escrito = si type_of(uno) == "bool" { si uno { "true" } sino { "false" } } sino { text(uno) }
+            push(partes, "{api_escapar(nombre)}={api_escapar(escrito)}")
+        }
+    }
+    dar join(partes, "&")
+}
+
+# ---------- Por dentro ----------
+
+accion _es_local(url: text) -> bool => regex.is_match("^http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?(/|$)", url)
+
+accion _origen(url: text) -> text => lower((regex.search("^https?://[^/?#]+", url) ?? { texto: "" }).texto)
+
+accion _direccion(a: Api, ruta: text, consulta: map) -> text {
+    fijo base = si regex.is_match("^https?://", ruta) { _misma_api(a, ruta) } sino { "{a.url}/{regex.replace("^/+", "", ruta)}" }
+    fijo escrita = api_consulta(consulta)
+    dar si escrita == "" { base } sino { "{base}{si contains(base, "?") { "&" } sino { "?" }}{escrita}" }
+}
+
+# Una dirección completa solo sirve si es de esta misma API: a otra no se le manda la clave.
+accion _misma_api(a: Api, url: text) -> text {
+    si starts_with(url, "/") { dar _origen(a.url) + url }
+    si _origen(url) != _origen(a.url) { fallar("{url} no es de {_origen(a.url)}: crea otra api() para usarla") }
+    dar url
+}
+
+accion _clave(a: Api) -> text {
+    si a.clave_de == "" { dar "" }
+    fijo clave = trim(os.env(a.clave_de) ?? "")
+    si clave == "" { fallar("Falta la clave: guárdala en la variable de entorno {a.clave_de}") }
+    si len(filter(split(clave, ""), \l => codigo(l) < 32)) > 0 { fallar("La clave de {a.clave_de} tiene un salto de línea") }
+    dar clave
+}
+
+accion _hablar(a: Api, metodo: text, direccion: text, opciones: map) -> RespuestaApi {
+    fijo clave = _clave(a)
+    dato url = direccion
+    fijo cabeceras = { "Accept": "application/json", "User-Agent": "Umbrix", ...a.cabeceras, ...(opciones["cabeceras"] ?? {}) }
+    si clave != "" {
+        si !starts_with(lower(url), "https://") && !_es_local(url) { fallar("La clave solo se envía por https, y {_origen(url)} no lo es") }
+        si starts_with(a.clave_en, "consulta:") {
+            url += "{si contains(url, "?") { "&" } sino { "?" }}{api_escapar(cortar(a.clave_en, 9))}={api_escapar(clave)}"
+        } sino {
+            # "Authorization: Bearer" o "X-Api-Key"
+            fijo corte = posicion(a.clave_en, ":")
+            fijo nombre = si corte < 0 { a.clave_en } sino { cortar(a.clave_en, 0, corte) }
+            fijo antes = si corte < 0 { "" } sino { trim(cortar(a.clave_en, corte + 1)) }
+            cabeceras[nombre] = si antes == "" { clave } sino { "{antes} {clave}" }
+        }
+    }
+    fijo pedido = { headers: cabeceras, timeout: a.espera }
+    fijo datos = opciones["datos"] ?? nulo
+    si datos != nulo { pedido["body"] = datos }
+    dato intento = 0
+    bucle mientras verdadero {
+        fijo r = intentar(\() => a.transporte(metodo, url, pedido))
+        fijo codigo = si r.ok { r.valor.status } sino { 0 }
+        # Un pedido que crea algo solo se repite si el servicio dijo que no lo atendió.
+        fijo se_puede = si contains(_REPETIBLES, metodo) { !r.ok || contains(_PASAJEROS, codigo) } sino { codigo == 429 }
+        si !se_puede || intento >= a.reintentos {
+            si !r.ok { fallar("No se pudo hablar con {_origen(url)}. {_sin_clave(r.error, clave)}") }
+            fijo leido = si r.valor.body == "" { nulo } sino { json.parse(r.valor.body) ?? r.valor.body }
+            dar RespuestaApi { codigo: codigo, ok: codigo >= 200 && codigo < 300, datos: leido, texto: r.valor.body, cabeceras: r.valor.headers }
+        }
+        fijo pide = si r.ok { (int(r.valor.headers["retry-after"]) ?? -1) * 1000 } sino { -1 }
+        fijo creciente = int(1000.0 * math.pow(2, math.min(intento, 10)) * (0.5 + math.random() / 2))
+        a.dormir(int(math.min(_ESPERA_MAXIMA_MS, si pide >= 0 { pide } sino { creciente })))
+        intento += 1
+    }
+}
+
+accion _sin_clave(mensaje: any, clave: text) -> text {
+    dato texto = text(mensaje)
+    si clave != "" {
+        texto = replace(texto, clave, "***")
+        texto = replace(texto, api_escapar(clave), "***")
+    }
+    dar texto
+}
+
+accion _explicar(a: Api, metodo: text, ruta: text, r: RespuestaApi) -> text {
+    fijo d = r.datos
+    fijo detalle = si type_of(d) == "map" { d["message"] ?? d["error"]["message"] ?? d["error_description"] ?? d["detail"] ?? d["description"] ?? d["error"] ?? "" } sino { cortar(r.texto, 0, 200) }
+    fijo motivo = segun r.codigo {
+        400 | 422 => "no aceptó los datos"
+        401 | 403 => "no aceptó la clave{si a.clave_de != "" { " de {a.clave_de}" } sino { "" }}"
+        404 => "no conoce esa dirección"
+        429 => "recibió demasiados pedidos"
+        _ => "respondió con un error"
+    }
+    fijo dicho = _sin_clave(detalle, si a.clave_de == "" { "" } sino { os.env(a.clave_de) ?? "" })
+    dar "{metodo} {ruta}: {_origen(a.url)} {motivo} ({r.codigo}){si dicho == "" { "" } sino { ". " + cortar(dicho, 0, 500) }}"
+}
+
+# La dirección de la página que sigue: en la cabecera Link, o en un campo con un nombre conocido.
+accion _siguiente(r: RespuestaApi) -> text? {
+    fijo enlace = r.cabeceras["link"] ?? ""
+    bucle parte en regex.matches("<([^>]*)>\\s*;([^,<]*)", enlace) {
+        si regex.is_match("rel=\"?next\"?", parte.grupos[1] ?? "") { dar parte.grupos[0] }
+    }
+    si type_of(r.datos) != "map" { dar nulo }
+    fijo campo = r.datos["next"] ?? r.datos["next_page_url"] ?? r.datos["links"]["next"] ?? r.datos["@odata.nextLink"] ?? nulo
+    dar si type_of(campo) == "text" && regex.is_match("^(https?:/)?/", campo) { campo } sino { nulo }
+}

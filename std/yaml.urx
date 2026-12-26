@@ -1,0 +1,778 @@
+###
+  std/yaml.urx — Leer y escribir YAML, el formato de muchos archivos de configuración
+
+    usar "std/yaml"
+    fijo c = yaml_leer(fs.read("config.yaml"))
+    decir c.servidor.puerto
+    fs.write("salida.yaml", yaml_escribir({ nombre: "Ana", notas: [6.5, 7] }))
+
+  Entiende lo que se usa de verdad: mapas, listas, textos de varias líneas con | y >, comillas,
+  comentarios, la forma corta [a, b] y { a: 1 }, varios documentos separados por --- (con
+  yaml_leer_todos) y las referencias &nombre, *nombre y <<.
+
+  Nada de lo que diga el archivo se ejecuta: las etiquetas como !!python/object son un error. Solo
+  se aceptan !!str, !!int, !!float, !!bool, !!null, !!map y !!seq. Las claves son siempre textos y
+  una repetida es un error. Como en YAML 1.2, yes, no, on y off son textos; las fechas también.
+  No admite listas ni mapas como claves, ni directivas distintas de %YAML.
+###
+
+fijo _MEZCLA = "\0<<"
+fijo _MAX_NIVEL = 200
+# Los valores que se pueden repetir con referencias: unas pocas líneas podrían pedir millones.
+fijo _MAX_REPETIDOS = 1_000_000
+
+accion yaml_leer(contenido: text) {
+    fijo todos = yaml_leer_todos(contenido)
+    si len(todos) > 1 => fallar("El YAML tiene {len(todos)} documentos separados por '---': usa yaml_leer_todos()")
+    dar si len(todos) == 0 { nulo } sino { todos[0] }
+}
+
+# Cada documento del texto, separados por "---".
+accion yaml_leer_todos(contenido: text) -> [any] {
+    fijo limpio = replace(replace(si starts_with(contenido, caracter(0xFEFF)) { cortar(contenido, 1) } sino { contenido }, "\r\n", "\n"), "\r", "\n")
+    fijo l = _LectorYaml { lineas: split(limpio, "\n") }
+    fijo hechos = []
+    dato abierto = falso
+    bucle mientras verdadero {
+        l._saltar()
+        si l.i >= len(l.lineas) => parar
+        fijo t = l.lineas[l.i]
+        si starts_with(t, "%") && !abierto {
+            si !starts_with(t, "%YAML") => l.error("no se admite la directiva '{t}'")
+            l.i += 1
+            seguir
+        }
+        si t == "..." || starts_with(t, "... ") {
+            l.i += 1
+            abierto = falso
+            seguir
+        }
+        si t == "---" || starts_with(t, "--- ") {
+            # Dos marcas seguidas son un documento vacío.
+            si abierto => push(hechos, nulo)
+            abierto = verdadero
+            fijo resto = trim(cortar(t, 3))
+            si resto == "" || starts_with(resto, "#") {
+                l.i += 1
+                seguir
+            }
+            # "--- valor": lo que sigue es parte del documento.
+            l.lineas[l.i] = "    " + resto
+        }
+        l.referencias = {}
+        push(hechos, l.bloque(0, 0))
+        abierto = falso
+        l._saltar()
+        si l.i < len(l.lineas) && !l._es_marca(l.lineas[l.i]) => l.error("esto no calza con lo anterior: revisa la sangría")
+    }
+    si abierto => push(hechos, nulo)
+    dar hechos
+}
+
+estructura _LectorYaml {
+    lineas: [text]
+    i: int = 0
+    referencias: map = {}
+    repetidos: int = 0
+
+    accion error(self, que: text) => fallar("YAML inválido en la línea {self.i + 1}: {que}")
+
+    accion _es_marca(self, t: text) -> bool => starts_with(t, "---") && (len(t) == 3 || t[3] == " ") || starts_with(t, "...") && (len(t) == 3 || t[3] == " ")
+
+    # Pasa las líneas vacías y los comentarios.
+    accion _saltar(self) {
+        bucle mientras self.i < len(self.lineas) {
+            fijo t = trim(self.lineas[self.i])
+            si t != "" && t[0] != "#" => parar
+            self.i += 1
+        }
+    }
+
+    accion _sangria(self, t: text) -> int {
+        fijo n = len(t) - len(_sin_espacios(t))
+        si n < len(t) && t[n] == "\t" => self.error("la sangría lleva espacios, no tabulaciones")
+        dar n
+    }
+
+    # Un valor cuyas líneas empiezan al menos en esa columna.
+    accion bloque(self, minimo: int, nivel: int) {
+        si nivel > _MAX_NIVEL => self.error("demasiados niveles")
+        self._saltar()
+        si self.i >= len(self.lineas) => dar nulo
+        fijo t = self.lineas[self.i]
+        fijo n = self._sangria(t)
+        si n < minimo || (n == 0 && self._es_marca(t)) => dar nulo
+        fijo cuerpo = cortar(t, n)
+        si cuerpo == "-" || starts_with(cuerpo, "- ") => dar self._lista(n, nivel)
+        si starts_with(cuerpo, "? ") || self._clave(cuerpo) != nulo => dar self._mapa(n, nivel)
+        dar self._valor(cuerpo, minimo - 1, nivel)
+    }
+
+    accion _lista(self, n: int, nivel: int) -> [any] {
+        fijo r = []
+        bucle mientras verdadero {
+            self._saltar()
+            si self.i >= len(self.lineas) => dar r
+            fijo t = self.lineas[self.i]
+            fijo suya = self._sangria(t)
+            si suya < n || !(cortar(t, suya) == "-" || starts_with(cortar(t, suya), "- ")) || self._es_marca(t) => dar r
+            si suya > n => self.error("esta línea tiene más sangría que las anteriores de la lista")
+            fijo resto = cortar(t, n + 1)
+            fijo adentro = _sin_espacios(resto)
+            si adentro == "" || adentro[0] == "#" {
+                self.i += 1
+                push(r, self.bloque(n + 1, nivel + 1))
+            } sino si starts_with(adentro, "- ") || starts_with(adentro, "? ") || adentro == "-" || self._clave(adentro) != nulo {
+                # "- a: 1" abre un mapa: se lee como si el guion fuera un espacio.
+                self.lineas[self.i] = _espacios(len(t) - len(adentro)) + adentro
+                push(r, self.bloque(n + 1, nivel + 1))
+            } sino {
+                push(r, self._valor(adentro, n, nivel + 1))
+            }
+        }
+    }
+
+    accion _mapa(self, n: int, nivel: int) -> map {
+        fijo r = {}
+        fijo mezclas = []
+        bucle mientras verdadero {
+            self._saltar()
+            si self.i >= len(self.lineas) => parar
+            fijo t = self.lineas[self.i]
+            fijo suya = self._sangria(t)
+            si suya < n || (suya == 0 && self._es_marca(t)) => parar
+            si suya > n => self.error("esta línea tiene más sangría que las anteriores del mapa")
+            fijo cuerpo = cortar(t, n)
+            fijo hallada = si starts_with(cuerpo, "? ") { self._clave_aparte(n) } sino { self._clave(cuerpo) }
+            si hallada == nulo => self.error("se esperaba 'clave: valor'")
+            fijo [clave, fin] = hallada
+            si contains(r, clave) => self.error("la clave '{clave}' está dos veces")
+            fijo resto = _sin_espacios(cortar(self.lineas[self.i], n + fin))
+            dato valor: any = nulo
+            si resto == "" || resto[0] == "#" {
+                self.i += 1
+                valor = self._debajo(n, nivel)
+            } sino si starts_with(cuerpo, "? ") {
+                # Tras ": " puede empezar otro mapa o una lista, como tras un guion.
+                self.lineas[self.i] = _espacios(n + 1) + cortar(self.lineas[self.i], n + 1)
+                valor = self.bloque(n + 1, nivel + 1)
+            } sino {
+                valor = self._valor(resto, n, nivel + 1)
+            }
+            si clave == _MEZCLA {
+                push(mezclas, valor)
+            } sino {
+                r[clave] = valor
+            }
+        }
+        dar si len(mezclas) == 0 { r } sino { self._mezclar(r, mezclas) }
+    }
+
+    # "? clave" y, en otra línea, ": valor". Da la clave y dónde sigue el valor.
+    accion _clave_aparte(self, n: int) {
+        fijo t = _sin_espacios(cortar(self.lineas[self.i], n + 1))
+        fijo clave = self._valor(t, n, 1)
+        si contains(["list", "map"], type_of(clave)) => self.error("una clave es un texto o un número")
+        self._saltar()
+        fijo sigue = si self.i < len(self.lineas) { self.lineas[self.i] } sino { "" }
+        si !(cortar(sigue, n) == ":" || starts_with(cortar(sigue, n), ": ")) || self._sangria(sigue) != n {
+            # Sin valor: se agrega una línea que lo dice.
+            self.lineas = [...cortar(self.lineas, 0, self.i), _espacios(n) + ":", ...cortar(self.lineas, self.i)]
+        }
+        dar [_a_clave(clave), 1]
+    }
+
+    # "<<: *base" agrega las claves de otro mapa que no estén en este.
+    accion _mezclar(self, propio: map, mezclas: [any]) -> map {
+        fijo r = {}
+        bucle m en mezclas {
+            bucle otro en si type_of(m) == "list" { reverse(m) } sino { [m] } {
+                si type_of(otro) != "map" => self.error("'<<' necesita un mapa")
+                bucle k, v en otro { r[k] = v }
+            }
+        }
+        bucle k, v en propio { r[k] = v }
+        dar r
+    }
+
+    # Lo que va debajo de "clave:". Una lista puede ir en la misma columna que la clave.
+    accion _debajo(self, n: int, nivel: int) {
+        self._saltar()
+        si self.i >= len(self.lineas) => dar nulo
+        fijo t = self.lineas[self.i]
+        fijo suya = self._sangria(t)
+        si suya == n && (cortar(t, n) == "-" || starts_with(cortar(t, n), "- ")) && !self._es_marca(t) => dar self._lista(n, nivel + 1)
+        dar si suya > n { self.bloque(n + 1, nivel + 1) } sino { nulo }
+    }
+
+    # Si el texto empieza con "clave:", la clave y dónde sigue el valor.
+    accion _clave(self, t: text) {
+        dato texto = t
+        dato antes = 0
+        dato nombre = ""
+        si texto != "" && texto[0] == "&" && contains(texto, " ") {
+            nombre = cortar(texto, 1, posicion(texto, " "))
+            texto = _sin_espacios(cortar(texto, posicion(texto, " ")))
+            antes = len(t) - len(texto)
+        }
+        si texto == "" => dar nulo
+        si texto[0] == "\"" || texto[0] == "'" {
+            fijo fin = _fin_comillas(texto)
+            si fin < 0 => dar nulo
+            fijo despues = cortar(texto, fin)
+            fijo salto = len(despues) - len(_sin_espacios(despues))
+            si !(starts_with(cortar(despues, salto), ": ") || cortar(despues, salto) == ":") => dar nulo
+            dar [_con_comillas(cortar(texto, 0, fin), self), antes + fin + salto + 1]
+        }
+        si !contains(texto, ":") || contains("[\{|>*!%@`#,]\}", texto[0]) => dar nulo
+        fijo m = regex.search("^(.*?):(?: |\t|$)", texto)
+        si m == nulo || contains(m.grupos[0], " #") => dar nulo
+        fijo clave = trim(m.grupos[0])
+        si nombre != "" { self.referencias[nombre] = clave }
+        # Entre comillas, "<<" es una clave como cualquier otra.
+        dar [si clave == "<<" { _MEZCLA } sino { clave }, antes + len(m.grupos[0]) + 1]
+    }
+
+    # Un valor que empieza en lo que queda de esta línea. 'n' es la sangría de lo que lo contiene:
+    # las líneas que siguen son parte de él si tienen más.
+    accion _valor(self, resto: text, n: int, nivel: int) {
+        dato t = resto
+        dato [nombre, etiqueta] = ["", ""]
+        bucle mientras t != "" && (t[0] == "&" || t[0] == "!") {
+            fijo palabra = split(t, " ")[0]
+            si t[0] == "&" { nombre = cortar(palabra, 1) } sino { etiqueta = palabra }
+            t = _sin_espacios(cortar(t, len(palabra)))
+        }
+        si etiqueta != "" => self._revisar_etiqueta(etiqueta)
+        si (nombre != "" || etiqueta != "") && (t == "" || t[0] == "#") {
+            self.i += 1
+            dar self._anotar(nombre, _con_etiqueta(self._debajo(n, nivel), etiqueta, self))
+        }
+        dar self._anotar(nombre, self._valor_simple(t, n, nivel, etiqueta))
+    }
+
+    accion _revisar_etiqueta(self, etiqueta: text) {
+        si !contains(["!!str", "!!int", "!!float", "!!bool", "!!null", "!!map", "!!seq", "!"], etiqueta) {
+            self.error("no se admite la etiqueta '{etiqueta}': un archivo de datos no puede pedir que se ejecute algo")
+        }
+    }
+
+    accion _etiquetar(self, valor: any, etiqueta: text) {
+        self._revisar_etiqueta(etiqueta)
+        dar _con_etiqueta(valor, etiqueta, self)
+    }
+
+    accion _anotar(self, nombre: text, valor: any) {
+        si nombre != "" { self.referencias[nombre] = valor }
+        dar valor
+    }
+
+    accion referir(self, nombre: text) {
+        si !contains(self.referencias, nombre) => self.error("no existe la referencia '*{nombre}'")
+        fijo v = self.referencias[nombre]
+        self.repetidos += _contar(v)
+        si self.repetidos > _MAX_REPETIDOS => self.error("las referencias repiten demasiados valores")
+        dar v
+    }
+
+    accion _valor_simple(self, t: text, n: int, nivel: int, etiqueta: text) {
+        fijo c = t[0]
+        si c == "|" || c == ">" {
+            fijo largo = self._texto_largo(t, n)
+            dar si etiqueta == "" { largo } sino { _con_etiqueta(largo, etiqueta, self) }
+        }
+        si c == "\"" || c == "'" || c == "[" || c == "\{" {
+            fijo r = self._corto(t, nivel)
+            dar si etiqueta == "" { r } sino { _con_etiqueta(r, etiqueta, self) }
+        }
+        si c == "*" {
+            fijo nombre = trim(split(cortar(t, 1), " #")[0])
+            self.i += 1
+            dar self.referir(nombre)
+        }
+        si contains("%@`]\},", c) || starts_with(t, "- ") => self.error("un valor no puede empezar con '{c}': ponlo entre comillas")
+        # Un texto sin comillas sigue en las líneas de más sangría; una vacía es un salto.
+        fijo partes = [trim(_sin_comentario(t))]
+        si contains(partes[0], ": ") || ends_with(partes[0], ":") => self.error("un valor con ': ' va entre comillas")
+        dato cortado = _sin_comentario(t) != t
+        self.i += 1
+        dato vacias = 0
+        bucle mientras self.i < len(self.lineas) && !cortado {
+            fijo linea = self.lineas[self.i]
+            fijo dentro = trim(linea)
+            si dentro == "" {
+                vacias += 1
+            } sino {
+                si self._sangria(linea) <= n || dentro[0] == "#" || self._es_marca(linea) => parar
+                si self._clave(dentro) != nulo => self.error("un valor de varias líneas no puede tener ': '. Ponlo entre comillas, o revisa la sangría")
+                push(partes, si vacias > 0 { _repetir("\n", vacias) } sino { " " })
+                push(partes, trim(_sin_comentario(dentro)))
+                cortado = _sin_comentario(dentro) != dentro
+                vacias = 0
+            }
+            self.i += 1
+        }
+        fijo todo = join(partes, "")
+        dar si etiqueta != "" { _con_etiqueta(todo, etiqueta, self) } sino { yaml_valor(todo) }
+    }
+
+    # Los textos de | (tal cual) y > (cada párrafo en una línea).
+    accion _texto_largo(self, t: text, n: int) -> text {
+        fijo m = regex.search("^([|>])([0-9]?)([+-]?)([0-9]?)(?: +#.*)?\\s*$", t)
+        si m == nulo => self.error("después de '{t[0]}' solo va un número, '+' o '-'")
+        fijo [clase, a, cola, b] = m.grupos
+        self.i += 1
+        fijo pedida = int(a + b) ?? 0
+        dato sangria = si pedida > 0 { math.max(n, 0) + pedida } sino { -1 }
+        fijo lineas = []
+        bucle mientras self.i < len(self.lineas) {
+            fijo linea = self.lineas[self.i]
+            si trim(linea) == "" {
+                push(lineas, si sangria >= 0 { cortar(linea, sangria) } sino { "" })
+            } sino {
+                fijo suya = len(linea) - len(_sin_espacios(linea))
+                si sangria < 0 && suya > n { sangria = suya }
+                si sangria < 0 || suya < sangria || (suya == 0 && self._es_marca(linea)) => parar
+                push(lineas, cortar(linea, sangria))
+            }
+            self.i += 1
+        }
+        dato finales = 0
+        bucle mientras len(lineas) > 0 && lineas[len(lineas) - 1] == "" {
+            pop(lineas)
+            finales += 1
+        }
+        # La última línea vacía es solo el salto con que termina el archivo.
+        si self.i >= len(self.lineas) && finales > 0 { finales -= 1 }
+        fijo cuerpo = si clase == "|" { join(lineas, "\n") } sino { _doblar(lineas) }
+        dar cuerpo + (segun cola { "-" => "", "+" => _repetir("\n", finales + (si len(lineas) > 0 { 1 } sino { 0 })), _ => si len(lineas) > 0 { "\n" } sino { "" } })
+    }
+
+    # Un texto entre comillas, una lista [a, b] o un mapa \{ a: 1 \}, que pueden seguir en varias
+    # líneas.
+    accion _corto(self, t: text, nivel: int) {
+        fijo primera = self.i
+        fijo letras = split(t, "")
+        dato comilla = ""
+        dato abiertos = 0
+        # La primera letra del valor en curso: unas comillas en medio de un texto no abren nada.
+        dato antes = ""
+        dato k = 0
+        dato listo = falso
+        bucle mientras !listo {
+            bucle mientras k < len(letras) && !listo {
+                fijo c = letras[k]
+                si comilla == "\"" && c == "\\" {
+                    k += 1
+                } sino si comilla != "" {
+                    si c == comilla {
+                        si comilla == "'" && k + 1 < len(letras) && letras[k + 1] == "'" { k += 1 } sino {
+                            comilla = ""
+                            listo = abiertos == 0
+                        }
+                    }
+                    si antes == "" { antes = c }
+                } sino si (c == "\"" || c == "'") && (antes == "" || (contains("!&?", antes) && trim(letras[k - 1]) == "")) {
+                    comilla = c
+                } sino si c == "[" || c == "\{" {
+                    abiertos += 1
+                    antes = ""
+                } sino si c == "]" || c == "\}" {
+                    abiertos -= 1
+                    listo = abiertos == 0
+                    antes = c
+                } sino si c == "," || (c == ":" && (contains("\"'", antes) || k + 1 >= len(letras) || trim(letras[k + 1]) == "")) {
+                    antes = ""
+                } sino si c == "#" && (k == 0 || trim(letras[k - 1]) == "") {
+                    # Un comentario en medio: se borra.
+                    bucle mientras k < len(letras) && letras[k] != "\n" {
+                        letras[k] = " "
+                        k += 1
+                    }
+                    k -= 1
+                } sino si antes == "" && trim(c) != "" {
+                    antes = c
+                }
+                k += 1
+            }
+            si !listo {
+                self.i += 1
+                si self.i >= len(self.lineas) || self._es_marca(self.lineas[self.i]) {
+                    self.i = primera
+                    self.error("falta cerrar {si comilla != "" { "las comillas" } sino { "un corchete o una llave" }}")
+                }
+                push(letras, "\n")
+                bucle c en self.lineas[self.i] { push(letras, c) }
+            }
+        }
+        fijo sobra = trim(join(cortar(letras, k), ""))
+        si sobra != "" && sobra[0] != "#" => self.error("sobra '{sobra}'")
+        fijo ultima = self.i
+        self.i = primera
+        fijo l = _Corto { letras: cortar(letras, 0, k), lector: self }
+        fijo v = l.valor(nivel)
+        self.i = ultima + 1
+        dar v
+    }
+}
+
+# La forma corta, letra por letra.
+estructura _Corto {
+    letras: [text]
+    lector: any
+    p: int = 0
+
+    accion _pasar(self) { bucle mientras self.p < len(self.letras) && trim(self.letras[self.p]) == "" { self.p += 1 } }
+    accion _ver(self) -> text => si self.p < len(self.letras) { self.letras[self.p] } sino { "" }
+
+    accion _comillas(self) -> text {
+        fijo inicio = self.p
+        fijo c = self.letras[inicio]
+        dato k = inicio + 1
+        bucle mientras k < len(self.letras) {
+            si self.letras[k] == "\\" && c == "\"" {
+                k += 1
+            } sino si self.letras[k] == c {
+                si c == "'" && k + 1 < len(self.letras) && self.letras[k + 1] == "'" { k += 1 } sino { parar }
+            }
+            k += 1
+        }
+        self.p = k + 1
+        dar _con_comillas(join(cortar(self.letras, inicio, k + 1), ""), self.lector)
+    }
+
+    accion valor(self, nivel: int) {
+        si nivel > _MAX_NIVEL => self.lector.error("demasiados niveles")
+        self._pasar()
+        fijo c = self._ver()
+        si c == "&" || c == "!" {
+            fijo inicio = self.p
+            bucle mientras self.p < len(self.letras) && trim(self.letras[self.p]) != "" && !contains(",[]\{\}", self.letras[self.p]) { self.p += 1 }
+            fijo palabra = join(cortar(self.letras, inicio, self.p), "")
+            self._pasar()
+            fijo v = si contains(",]\}:", self._ver()) { nulo } sino { self.valor(nivel + 1) }
+            dar si c == "&" { self.lector._anotar(cortar(palabra, 1), v) } sino { self.lector._etiquetar(v, palabra) }
+        }
+        si c == "\"" || c == "'" => dar self._comillas()
+        si c == "[" {
+            fijo r = []
+            self.p += 1
+            bucle mientras verdadero {
+                self._pasar()
+                si self._ver() == "]" => parar
+                fijo v = self.valor(nivel + 1)
+                self._pasar()
+                # [a: 1] es una lista con un mapa de una clave.
+                si self._ver() == ":" {
+                    self.p += 1
+                    push(r, _mapa_de(_a_clave(v), self._despues_de_dos_puntos(nivel)))
+                } sino {
+                    push(r, v)
+                }
+                self._separar("]")
+            }
+            self.p += 1
+            dar r
+        }
+        si c == "\{" {
+            fijo r = {}
+            self.p += 1
+            bucle mientras verdadero {
+                self._pasar()
+                si self._ver() == "\}" => parar
+                si self._ver() == "?" && self.p + 1 < len(self.letras) && trim(self.letras[self.p + 1]) == "" {
+                    self.p += 1
+                    self._pasar()
+                }
+                fijo es_mezcla = self._ver() == "<"
+                fijo leida = _a_clave(self.valor(nivel + 1))
+                fijo clave = si es_mezcla && leida == "<<" { _MEZCLA } sino { leida }
+                self._pasar()
+                dato v: any = nulo
+                si self._ver() == ":" {
+                    self.p += 1
+                    v = self._despues_de_dos_puntos(nivel)
+                }
+                si contains(r, clave) => self.lector.error("la clave '{clave}' está dos veces")
+                r[clave] = v
+                self._separar("\}")
+            }
+            self.p += 1
+            si contains(r, _MEZCLA) {
+                fijo mezcla = quitar(r, _MEZCLA)
+                dar self.lector._mezclar(r, [mezcla])
+            }
+            dar r
+        }
+        # Un valor sin comillas termina en una coma, un cierre o ": ".
+        fijo inicio = self.p
+        bucle mientras self.p < len(self.letras) {
+            fijo x = self.letras[self.p]
+            si contains(",[]\{\}", x) => parar
+            si x == ":" && (self.p + 1 >= len(self.letras) || trim(self.letras[self.p + 1]) == "" || contains(",[]\{\}", self.letras[self.p + 1])) => parar
+            self.p += 1
+        }
+        fijo t = trim(regex.replace("\\s*\n\\s*", " ", join(cortar(self.letras, inicio, self.p), "")))
+        si t == "" && self._ver() != ":" => self.lector.error("falta un valor")
+        si starts_with(t, "*") => dar self.lector.referir(cortar(t, 1))
+        dar yaml_valor(t)
+    }
+
+    accion _despues_de_dos_puntos(self, nivel: int) {
+        self._pasar()
+        dar si contains(",]\}", self._ver()) { nulo } sino { self.valor(nivel + 1) }
+    }
+
+    accion _separar(self, cierre: text) {
+        self._pasar()
+        fijo c = self._ver()
+        si c == "," { self.p += 1 } sino si c != cierre { self.lector.error("se esperaba ',' o '{cierre}', no '{c}'") }
+    }
+}
+
+accion _mapa_de(clave: text, valor: any) -> map {
+    fijo m = {}
+    m[clave] = valor
+    dar m
+}
+
+accion _a_clave(v: any) -> text => si v == nulo { "null" } sino { text(v) }
+
+# ---------- Textos ----------
+
+accion _sin_espacios(t: text) -> text {
+    si t == "" || t[0] != " " => dar t
+    dato n = 0
+    fijo largo = len(t)
+    bucle mientras n < largo && t[n] == " " { n += 1 }
+    dar cortar(t, n)
+}
+
+accion _espacios(n: int) -> text => _repetir(" ", n)
+accion _repetir(t: text, n: int) -> text => join(map(0..math.max(0, n), \_i => t), "")
+
+accion _sin_comentario(t: text) -> text => si contains(t, " #") { split(t, " #")[0] } sino { t }
+
+accion _contar(v: any) -> int => segun type_of(v) {
+    "list" => reducir(v, 1, \n, x => n + _contar(x))
+    "map" => reducir(valores(v), 1, \n, x => n + _contar(x))
+    _ => 1
+}
+
+# Dónde termina un texto entre comillas de una línea, o -1.
+accion _fin_comillas(t: text) -> int {
+    fijo c = t[0]
+    fijo letras = split(t, "")
+    dato k = 1
+    bucle mientras k < len(letras) {
+        si letras[k] == "\\" && c == "\"" {
+            k += 1
+        } sino si letras[k] == c {
+            si c == "'" && k + 1 < len(letras) && letras[k + 1] == "'" { k += 1 } sino { dar k + 1 }
+        }
+        k += 1
+    }
+    dar -1
+}
+
+# En las comillas y en > un salto de línea es un espacio, y dos son un salto.
+accion _doblar(lineas: [text]) -> text {
+    fijo r = []
+    dato vacias = 0
+    dato antes = ""
+    bucle i, l en lineas {
+        si l == "" {
+            vacias += 1
+        } sino {
+            # Las líneas con más sangría se dejan como están.
+            fijo aparte = l[0] == " " || l[0] == "\t" || (antes != "" && (antes[0] == " " || antes[0] == "\t"))
+            si i > 0 && antes == "" { push(r, _repetir("\n", vacias)) } sino si i > 0 { push(r, si vacias > 0 { _repetir("\n", vacias + (si aparte { 1 } sino { 0 })) } sino si aparte { "\n" } sino { " " }) }
+            push(r, l)
+            antes = l
+            vacias = 0
+        }
+    }
+    dar join(r, "")
+}
+
+fijo _ESCAPES = { n: "\n", t: "\t", r: "\r", "0": "\0", "\"": "\"", "\\": "\\", "/": "/", b: caracter(8), f: caracter(12), a: caracter(7), v: caracter(11), e: caracter(27), " ": " ", N: caracter(0x85), "_": caracter(0xA0), L: caracter(0x2028), P: caracter(0x2029) }
+
+# Lo que dice un texto entre comillas, con ellas incluidas.
+accion _con_comillas(t: text, lector: any) -> text {
+    dato dentro = cortar(t, 1, -1)
+    si contains(dentro, "\n") {
+        fijo lineas = split(dentro, "\n")
+        fijo n = len(lineas) - 1
+        # Los espacios de los cortes no cuentan. Una "\" al final une las líneas sin espacio.
+        fijo limpias = map(0..=n, \i => segun i { 0 => _sin_final(lineas[0]), _ => si i == n { _sin_espacios(lineas[i]) } sino { trim(lineas[i]) } })
+        dato junto = limpias[0]
+        dato vacias = 0
+        bucle i en 1..=n {
+            si limpias[i] == "" && i < n {
+                vacias += 1
+            } sino {
+                si t[0] == "\"" && _barras_del_final(junto) % 2 == 1 { junto = cortar(junto, 0, -1) + limpias[i] } sino { junto = junto + (si vacias > 0 { _repetir("\n", vacias) } sino { " " }) + limpias[i] }
+                vacias = 0
+            }
+        }
+        dentro = junto
+    }
+    si t[0] == "'" => dar replace(dentro, "''", "'")
+    si !contains(dentro, "\\") => dar dentro
+    fijo r = []
+    fijo letras = split(dentro, "")
+    dato k = 0
+    bucle mientras k < len(letras) {
+        si letras[k] != "\\" {
+            push(r, letras[k])
+        } sino {
+            k += 1
+            fijo e = si k < len(letras) { letras[k] } sino { "" }
+            fijo cifras = { x: 2, u: 4, U: 8 }[e] ?? 0
+            si cifras > 0 {
+                dato n = _hexa(join(cortar(letras, k + 1, k + 1 + cifras), ""), cifras, lector)
+                k += cifras
+                # Como en JSON, un emoji puede venir en dos mitades.
+                si n >= 0xD800 && n < 0xDC00 && k + 2 < len(letras) && letras[k + 1] == "\\" && letras[k + 2] == "u" {
+                    n = 0x10000 + (n - 0xD800) * 1024 + _hexa(join(cortar(letras, k + 3, k + 7), ""), 4, lector) - 0xDC00
+                    k += 6
+                }
+                push(r, caracter(n) si_falla lector.error("'{e}' no lleva el código de una letra"))
+            } sino {
+                si !contains(_ESCAPES, e) => lector.error("escape desconocido '\\{e}'")
+                push(r, _ESCAPES[e])
+            }
+        }
+        k += 1
+    }
+    dar join(r, "")
+}
+
+accion _barras_del_final(t: text) -> int {
+    dato n = 0
+    bucle mientras n < len(t) && t[len(t) - 1 - n] == "\\" { n += 1 }
+    dar n
+}
+
+accion _sin_final(t: text) -> text => cortar(trim("." + t), 1)
+
+accion _hexa(cifras: text, cuantas: int, lector: any) -> int {
+    si len(cifras) != cuantas || !regex.is_match("^[0-9a-fA-F]+$", cifras) => lector.error("faltan cifras en un código de letra")
+    dar reducir(split(lower(cifras), ""), 0, \n, c => n * 16 + posicion("0123456789abcdef", c))
+}
+
+# Lo que significa un valor sin comillas: un número, verdadero, falso, nulo o un texto.
+accion yaml_valor(t: text) {
+    si contains(["", "~", "null", "Null", "NULL"], t) => dar nulo
+    si contains(["true", "True", "TRUE"], t) => dar verdadero
+    si contains(["false", "False", "FALSE"], t) => dar falso
+    si !contains("0123456789+-.", t[0]) => dar t
+    si regex.is_match("^[-+]?[0-9]+$", t) => dar int(t) ?? float(t)
+    si regex.is_match("^[-+]?([.][0-9]+|[0-9]+([.][0-9]*)?)([eE][-+]?[0-9]+)?$", t) => dar float(t)
+    si regex.is_match("^0x[0-9a-fA-F]\{1,15\}$", t) => dar reducir(split(lower(cortar(t, 2)), ""), 0, \n, c => n * 16 + posicion("0123456789abcdef", c))
+    si regex.is_match("^0o[0-7]\{1,20\}$", t) => dar reducir(split(cortar(t, 2), ""), 0, \n, c => n * 8 + int(c))
+    si regex.is_match("^[-+]?[.](inf|Inf|INF)$", t) => dar float(si t[0] == "-" { "-inf" } sino { "inf" })
+    si contains([".nan", ".NaN", ".NAN"], t) => dar float("nan")
+    dar t
+}
+
+accion _con_etiqueta(v: any, etiqueta: text, lector: any) {
+    fijo mal = \que => lector.error("esto no es {que}, como dice su etiqueta")
+    dar segun etiqueta {
+        "!!str" | "!" => si v == nulo { "" } sino si contains(["list", "map"], type_of(v)) { mal("un texto") } sino { text(v) }
+        "!!int" => int(text(yaml_valor(text(v)))) si_falla mal("un entero")
+        "!!float" => float(yaml_valor(text(v))) si_falla mal("un número")
+        "!!bool" => si type_of(yaml_valor(text(v))) == "bool" { yaml_valor(text(v)) } sino { mal("verdadero ni falso") }
+        "!!null" => nulo
+        "!!map" => si v == nulo { {} } sino si type_of(v) == "map" { v } sino { mal("un mapa") }
+        "!!seq" => si v == nulo { [] } sino si type_of(v) == "list" { v } sino { mal("una lista") }
+        _ => v
+    }
+}
+
+# ---------- Escribir ----------
+
+# Un valor como YAML: mapas, listas, estructuras, números y textos. Lo que se escribe se lee
+# igual con yaml_leer.
+accion yaml_escribir(valor: any) -> text {
+    fijo partes = []
+    fijo clase = type_of(valor)
+    si _tiene_dentro(valor) {
+        _escribir(valor, 0, partes)
+    } sino {
+        push(partes, _escribir_simple(valor, 0, clase) + "\n")
+    }
+    dar join(partes, "")
+}
+
+accion _campos(v: any) -> any => si type_of(v) == "list" || type_of(v) == "bytes" { nulo } sino { claves(v) si_falla nulo }
+
+accion _tiene_dentro(v: any) -> bool {
+    si contains(["int", "float", "text", "bool", "void", "bytes", "Decimal"], type_of(v)) => dar falso
+    dar (len(v) ?? 0) > 0 && (type_of(v) == "list" || _campos(v) != nulo)
+}
+
+accion _escribir(v: any, n: int, partes: [text]) {
+    si n > 2 * _MAX_NIVEL => fallar("El valor tiene demasiados niveles, o se contiene a sí mismo")
+    fijo margen = _espacios(n)
+    si type_of(v) == "list" {
+        bucle x en v {
+            si _tiene_dentro(x) {
+                # El primer elemento de adentro va en la misma línea que el guion.
+                fijo suyas = []
+                _escribir(x, n + 2, suyas)
+                suyas[0] = "{margen}- " + cortar(suyas[0], n + 2)
+                bucle s en suyas { push(partes, s) }
+            } sino {
+                push(partes, "{margen}- {_escribir_simple(x, n, type_of(x))}\n")
+            }
+        }
+        dar nulo
+    }
+    bucle k en _campos(v) {
+        fijo x = v[k]
+        fijo clave = _escribir_simple(k, -1, "text")
+        si _tiene_dentro(x) {
+            push(partes, "{margen}{clave}:\n")
+            _escribir(x, n + 2, partes)
+        } sino {
+            push(partes, "{margen}{clave}: {_escribir_simple(x, n, type_of(x))}\n")
+        }
+    }
+}
+
+# Con n = -1 es una clave, que va siempre en una línea.
+accion _escribir_simple(v: any, n: int, clase: text) -> text {
+    si clase == "void" => dar "null"
+    si clase == "bool" || clase == "int" => dar text(v)
+    si clase == "float" {
+        si v != v => dar ".nan"
+        si v - v != 0.0 => dar si v > 0.0 { ".inf" } sino { "-.inf" }
+        fijo t = text(v)
+        dar si contains(t, ".") { t } sino { t + ".0" }
+    }
+    si clase == "Decimal" => dar text(v)
+    si clase == "list" || clase == "bytes" => dar _vacio(v)
+    si clase != "text" => dar si _campos(v) != nulo { "\{\}" } sino { _escribir_simple(text(v), n, "text") }
+    # Un texto de varias líneas se lee mejor con |.
+    si n >= 0 && contains(v, "\n") && !regex.is_match("^[ \n]|[ \t]\n|[^\n -~]", regex.replace("[áéíóúüñÁÉÍÓÚÜÑ¿¡«»€°–—“”‘’…]", "a", v)) && trim(v) != "" {
+        fijo finales = len(v) - len(_sin_saltos(v))
+        fijo cuerpo = split(_sin_saltos(v), "\n")
+        dar "|{segun finales { 0 => "-", 1 => "", _ => "+" }}" + join(map([...cuerpo, ...map(1..math.max(1, finales), \_i => "")], \l => "\n" + (si l == "" { "" } sino { _espacios(n + 2) + l })), "")
+    }
+    fijo simple = regex.is_match("^[A-Za-zÁÉÍÓÚÑÜáéíóúñü_/][^\n\t:#,\\[\\]\{\}\"'&*!|>%@`\\\\]*$", v) && trim(v) == v && !contains(["null", "Null", "NULL", "true", "True", "TRUE", "false", "False", "FALSE", "yes", "no", "on", "off", "y", "n", "Yes", "No", "On", "Off", "YES", "NO", "ON", "OFF", "Y", "N"], v)
+    si simple && !regex.is_match("[^ -~]", regex.replace("[áéíóúüñÁÉÍÓÚÜÑ¿¡«»€°–—“”‘’…]", "a", v)) => dar v
+    # Las comillas de JSON también son YAML, salvo por unas pocas letras invisibles.
+    fijo t = json.stringify(v)
+    dar si regex.is_match(_INVISIBLES, t) { join(map(split(t, ""), \c => si regex.is_match(_INVISIBLES, c) { "\\u{codigo(c):04x}" } sino { c }), "") } sino { t }
+}
+
+fijo _INVISIBLES = "[" + caracter(127) + "-" + caracter(0x9F) + caracter(0x2028) + caracter(0x2029) + caracter(0xFEFF) + "]"
+
+accion _vacio(v: any) -> text => si type_of(v) == "bytes" { "\"{bytes.base64(v)}\"" } sino { "[]" }
+
+accion _sin_saltos(t: text) -> text {
+    dato n = len(t)
+    bucle mientras n > 0 && t[n - 1] == "\n" { n -= 1 }
+    dar cortar(t, 0, n)
+}

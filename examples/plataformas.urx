@@ -1,0 +1,233 @@
+###
+  plataformas.urx — Un juego de saltos completo, con std/fisica y std/lienzo
+
+  Jugar:      umbrix run examples/plataformas.urx
+  Publicar:   umbrix build --web examples/plataformas.urx -o plataformas.html
+
+  Se maneja con las flechas o con A, D y W; con espacio también salta. En una pantalla que se
+  toca: a los lados camina y arriba salta. Junta todas las monedas y llega a la bandera.
+
+  Para inventar niveles cambia los mapas de abajo: # es suelo, = una plataforma que se atraviesa
+  desde abajo, o una moneda, x un enemigo, ^ pinchos, J donde empiezas y B la bandera.
+###
+
+usar "std/lienzo"
+usar "std/fisica"
+
+fijo NIVELES = [
+    [
+        "                                        ",
+        "                                        ",
+        "                        o o             ",
+        "                       =====            ",
+        "              o                     B   ",
+        "             ===    o           o  ###  ",
+        "        o          ===       =====      ",
+        "       ===                              ",
+        "  J         o    x        o   x    o    ",
+        "##############  #######  ###############",
+        "##############  #######  ###############"
+    ],
+    [
+        "                                              ",
+        "   o                         o                ",
+        "  ===       o   o     o     ===            B  ",
+        "       ==  =======   ===          o  o    ### ",
+        "                          ==    =======       ",
+        "  o  ==                                       ",
+        " ====           x  o                  o   =   ",
+        "       ==     ########     ==   x             ",
+        " J          =          o      #####    ==     ",
+        "#######  ##    ^^^^   ===              x   o  ",
+        "#######  #################  ###   ############"
+    ]
+]
+fijo LADO = 32.0
+fijo ANCHO = 640
+fijo ALTO = 384
+fijo VELOCIDAD = 210.0
+fijo SALTO = 590.0
+
+opciones Momento { Inicio, Jugando, Ganado, Perdido }
+
+estructura Juego {
+    momento: Momento = Momento.Inicio
+    nivel: int = 0
+    vidas: int = 3
+    monedas: int = 0
+    m: any = nulo
+    jugador: any = nulo
+    ancho: float = 0.0
+    # Se puede saltar un instante después de dejar el suelo: así se siente justo.
+    aire: float = 0.0
+    mira: int = 1
+
+    accion cargar(self) {
+        fijo mapa = NIVELES[self.nivel]
+        self.m = mundo_nuevo(gravedad: 1700)
+        self.ancho = float(len(mapa[0])) * LADO
+        bucle f, fila en mapa {
+            bucle c, letra en fila {
+                fijo [x, y] = [float(c) * LADO, float(f) * LADO]
+                segun letra {
+                    "#" => { si c == 0 || fila[c - 1] != "#" => self.m.pared(x, y, float(seguidos(fila, c)) * LADO, LADO, tipo: "suelo") }
+                    "=" => self.m.plataforma(x, y, LADO, 10, tipo: "tabla")
+                    "o" => self.m.sensor(x + 8.0, y + 8.0, 16, 16, tipo: "moneda")
+                    "^" => self.m.sensor(x + 4.0, y + 16.0, 24, 16, tipo: "pinchos")
+                    "B" => self.m.sensor(x, y - 32.0, 32, 64, tipo: "bandera")
+                    "x" => { self.m.caja(x + 3.0, y + 6.0, 26, 26, vx: -60, tipo: "enemigo") }
+                    "J" => { self.jugador = self.m.caja(x + 5.0, y, 22, 30, tipo: "jugador") }
+                    _ => {}
+                }
+            }
+        }
+        self.jugador.roce = 0.0
+    }
+
+    accion perder_vida(self) {
+        self.vidas -= 1
+        si self.vidas == 0 { self.momento = Momento.Perdido } sino { self.cargar() }
+    }
+
+    accion paso(self, dt: float, lado: int, salta: bool) {
+        fijo j = self.jugador
+        # Llega de a poco a la velocidad pedida: pesa, pero responde.
+        j.vx += (float(lado) * VELOCIDAD - j.vx) * math.min(1.0, dt * 14.0)
+        si lado != 0 { self.mira = lado }
+        self.aire = si j.en_suelo { 0.1 } sino { self.aire - dt }
+        si salta && self.aire > 0.0 {
+            j.vy = -SALTO
+            self.aire = 0.0
+        }
+        self.mover_enemigos()
+        self.m.avanzar(dt)
+        j.x = math.max(0.0, math.min(self.ancho - j.ancho, j.x))
+        bucle c en self.m.choques {
+            si c.con(j) && self.momento == Momento.Jugando {
+                fijo otro = c.otro(j)
+                segun otro.tipo {
+                    "moneda" => {
+                        self.monedas += 1
+                        self.m.quitar_cuerpo(otro)
+                    }
+                    "pinchos" => { dar self.perder_vida() }
+                    "enemigo" => {
+                        # Caerle encima lo saca del juego; tocarlo de lado, a ti.
+                        si j.y + j.alto < otro.y + 14.0 {
+                            self.m.quitar_cuerpo(otro)
+                            j.vy = -SALTO * 0.6
+                        } sino { dar self.perder_vida() }
+                    }
+                    "bandera" => {
+                        si len(self.m.de_tipo("moneda")) == 0 {
+                            si self.nivel + 1 < len(NIVELES) {
+                                self.nivel += 1
+                                self.cargar()
+                            } sino { self.momento = Momento.Ganado }
+                            dar nulo
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        si j.y > float(len(NIVELES[self.nivel])) * LADO + 100.0 => self.perder_vida()
+    }
+
+    # Caminan hasta chocar con algo o llegar al borde de su suelo.
+    accion mover_enemigos(self) {
+        bucle e en self.m.de_tipo("enemigo") {
+            si !e.en_suelo => seguir
+            fijo adelante = si e.vx < 0.0 { e.x - 4.0 } sino { e.x + e.ancho + 4.0 }
+            fijo hay_suelo = len(filter(self.m.cuerpos, \c => c.quieto && !c.sensor && adelante >= c.x && adelante <= c.x + c.ancho && e.y + e.alto + 6.0 >= c.y && e.y + e.alto + 6.0 <= c.y + c.alto)) > 0
+            fijo hacia = si e.vx < 0.0 { -1.0 } sino { 1.0 }
+            e.vx = si !hay_suelo || e.toca_pared || e.x < 4.0 || e.x > self.ancho - 30.0 { -hacia * 60.0 } sino { hacia * 60.0 }
+        }
+    }
+
+    accion dibujar(self) {
+        dibujar_fondo("#cfe8ff")
+        # La vista sigue al jugador sin pasarse de los bordes.
+        fijo vista = math.max(0.0, math.min(self.ancho - float(ANCHO), self.jugador.x - float(ANCHO) / 2.0))
+        fijo baja = float(ALTO - 352)
+        bucle i en 0..6 { dibujar_circulo(float(i) * 190.0 - math.trunc(vista * 0.3) % 190, 330, 90, "#b5dcc0") }
+        bucle c en self.m.cuerpos {
+            fijo [x, y] = [c.x - vista, c.y + baja]
+            si x > float(ANCHO) || x + c.ancho < 0.0 => seguir
+            segun c.tipo {
+                "suelo" => {
+                    dibujar_rectangulo(x, y, c.ancho, c.alto, "#8d6e63")
+                    si !hay_arriba(self.nivel, c) => dibujar_rectangulo(x, y, c.ancho, 8, "#66bb6a")
+                }
+                "tabla" => dibujar_rectangulo(x, y, c.ancho, c.alto, "#a1887f")
+                "moneda" => {
+                    dibujar_circulo(x + 8.0, y + 8.0, 9, "#f9a825")
+                    dibujar_circulo(x + 8.0, y + 8.0, 6, "#ffee58")
+                }
+                "pinchos" => { bucle k en 0..3 { dibujar_poligono([[x + float(k) * 8.0, y + 16.0], [x + 4.0 + float(k) * 8.0, y], [x + 8.0 + float(k) * 8.0, y + 16.0]], "#607d8b") } }
+                "bandera" => {
+                    dibujar_rectangulo(x + 6.0, y, 4, 64, "#546e7a")
+                    dibujar_poligono([[x + 10.0, y], [x + 34.0, y + 10.0], [x + 10.0, y + 20.0]], si len(self.m.de_tipo("moneda")) == 0 { "#43a047" } sino { "#b0bec5" })
+                }
+                "enemigo" => {
+                    dibujar_rectangulo(x, y, c.ancho, c.alto, "#7e57c2")
+                    bucle ojo en [6.0, 16.0] { dibujar_rectangulo(x + ojo, y + 8.0, 5, 6, "blanco") }
+                }
+                _ => {}
+            }
+        }
+        fijo j = self.jugador
+        fijo [x, y] = [j.x - vista, j.y + baja]
+        dibujar_rectangulo(x, y, j.ancho, j.alto, "#e53935")
+        dibujar_rectangulo(x + (si self.mira > 0 { 11.0 } sino { 3.0 }), y + 7.0, 8, 7, "blanco")
+        dibujar_rectangulo(x + (si self.mira > 0 { 15.0 } sino { 3.0 }), y + 9.0, 4, 4, "negro")
+        dibujar_texto("Nivel {self.nivel + 1}   Monedas {self.monedas}   Faltan {len(self.m.de_tipo("moneda"))}", 12, 10, "#263238", 17)
+        dibujar_texto("Vidas {self.vidas}", ANCHO - 12, 10, "#c62828", 17, "derecha")
+    }
+}
+
+# Cuántos "#" seguidos hay desde una casilla: así el suelo es de una sola pieza.
+accion seguidos(fila: text, desde: int) -> int {
+    dato n = 0
+    bucle mientras desde + n < len(fila) && fila[desde + n] == "#" { n += 1 }
+    dar n
+}
+
+accion hay_arriba(nivel: int, c: Cuerpo) -> bool {
+    fijo fila = int(c.y / LADO)
+    dar fila > 0 && NIVELES[nivel][fila - 1][int(c.x / LADO)] == "#"
+}
+
+accion aviso(titulo: text, detalle: text) {
+    dibujar_rectangulo(0, 0, ANCHO, ALTO, "#0009")
+    dibujar_texto(titulo, ANCHO / 2, 130, "blanco", 36, "centro")
+    dibujar_texto(detalle, ANCHO / 2, 185, "#b3e5fc", 17, "centro")
+}
+
+dato juego = Juego {}
+juego.cargar()
+
+accion cuadro(segundos: float) {
+    fijo r = raton()
+    fijo empieza = tecla_nueva("espacio") || tecla_nueva("entrar") || r.clic
+    si juego.momento == Momento.Jugando {
+        fijo toca = r.pulsado
+        fijo izquierda = tecla("izquierda") || tecla("a") || (toca && r.x < ANCHO / 3)
+        fijo derecha = tecla("derecha") || tecla("d") || (toca && r.x > ANCHO * 2 / 3)
+        fijo salta = tecla("espacio") || tecla("arriba") || tecla("w") || (toca && r.y < ALTO / 2)
+        juego.paso(segundos, (si derecha { 1 } sino { 0 }) - (si izquierda { 1 } sino { 0 }), salta)
+    } sino si empieza {
+        juego = Juego { momento: Momento.Jugando }
+        juego.cargar()
+    }
+    juego.dibujar()
+    segun juego.momento {
+        Momento.Inicio => aviso("Saltos y monedas", "Flechas para moverte y espacio para saltar. Pulsa espacio o toca para empezar")
+        Momento.Ganado => aviso("¡Lo lograste!", "{juego.monedas} monedas y {juego.vidas} vida(s). Pulsa espacio para jugar otra vez")
+        Momento.Perdido => aviso("Se acabaron las vidas", "Juntaste {juego.monedas} monedas. Pulsa espacio para intentarlo de nuevo")
+        Momento.Jugando => {}
+    }
+}
+
+lienzo_abrir(ANCHO, ALTO, "Saltos y monedas")
+lienzo_animar(cuadro)

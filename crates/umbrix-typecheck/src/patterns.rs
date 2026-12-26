@@ -149,13 +149,18 @@ impl TypeChecker {
             split(&|_| "_".into(), &[], &|_| true);
             return out;
         }
-        let set = match ty {
-            Type::Shape(name) => Some(name.as_str()),
+        let (named, args) = ty.named().unzip();
+        let args = args.unwrap_or_default();
+        let set = match named {
+            Some(name) => Some(name),
             _ => rows.iter().find_map(|r| variant_of(r[0])).map(|(set, _)| set),
         };
         if let Some(options) = set.and_then(|s| self.enums.get(s)) {
             for v in options {
-                let inside: Vec<Type> = v.fields.iter().map(|(_, t)| t.clone()).collect();
+                let types = v.fields.iter();
+                let inside: Vec<Type> = types
+                    .map(|(_, t)| self.seen_from(set.unwrap_or_default(), args, t))
+                    .collect();
                 let shown = |parts: &[String]| match parts {
                     parts if parts.iter().all(|p| p == "_") => v.name.clone(),
                     parts => format!("{}({})", v.name, parts.join(", ")),
@@ -182,6 +187,7 @@ impl TypeChecker {
         if let Some(longest) = longest.max() {
             let element = match ty {
                 Type::List(t) => (**t).clone(),
+                Type::Bytes => Type::Int,
                 _ => Type::Any,
             };
             // Every list longer than any pattern is taken by the same ones.
@@ -202,7 +208,7 @@ impl TypeChecker {
         // Numbers, texts, maps: there is always another one.
         split(&|_| "_".into(), &[], &|p| match p {
             MatchPattern::Map { fields, .. } => {
-                matches!(ty, Type::Shape(_)) && fields.iter().all(|(_, p)| is_free(p))
+                ty.named().is_some() && fields.iter().all(|(_, p)| is_free(p))
             }
             p => is_free(p),
         });
@@ -234,7 +240,7 @@ impl TypeChecker {
             other => other,
         };
         let set = match subject {
-            Type::Shape(name) => Some(name.as_str()),
+            Type::Shape(name) | Type::Generic { name, .. } => Some(name.as_str()),
             _ if as_value => rows
                 .iter()
                 .flat_map(|r| alternatives(r[0]))
@@ -347,14 +353,21 @@ impl TypeChecker {
                 }
                 let mine = Type::Shape(set.clone());
                 self.check_possible(&mine, subject, path.span);
+                let given = match subject {
+                    Type::Optional(inner) => inner.named(),
+                    other => other.named(),
+                };
+                let given = given.filter(|(name, _)| name == set).map_or(&[][..], |(_, args)| args);
                 for (i, p) in args.iter().enumerate() {
-                    let ty = info.fields.get(i).map_or(Type::Any, |(_, t)| t.clone());
+                    let ty = info.fields.get(i).map(|(_, t)| self.seen_from(set, given, t));
+                    let ty = ty.unwrap_or(Type::Any);
                     self.pattern(p, &ty);
                 }
             }
             MatchPattern::List { items, rest, span } => {
                 let element = match subject {
                     Type::List(t) => (**t).clone(),
+                    Type::Bytes => Type::Int,
                     _ => Type::Any,
                 };
                 for p in items {
@@ -371,9 +384,13 @@ impl TypeChecker {
             MatchPattern::Map { fields, span } => {
                 for (key, p) in fields {
                     let ty = match subject {
-                        Type::Shape(shape) => match self.shapes.get(shape) {
+                        Type::Map(inner) => (**inner).clone(),
+                        Type::Shape(shape) | Type::Generic { name: shape, .. } => match self.shapes.get(shape) {
                             Some(info) => match info.get(key) {
-                                Some(m) => m.ty.clone(),
+                                Some(m) => {
+                                    let args = subject.named().map_or(&[][..], |(_, args)| args);
+                                    self.seen_from(shape, args, &m.ty)
+                                }
                                 None => {
                                     let hint = did_you_mean(key, info.names());
                                     let message =

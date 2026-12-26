@@ -1,0 +1,422 @@
+###
+  std/grafos.urx — Redes de cosas unidas: rutas más cortas, árboles, flujos y orden de tareas
+
+    usar "std/grafos"
+    fijo g = grafo_nuevo()
+    g.unir("Santiago", "Talca", 255).unir("Talca", "Chillán", 150).unir("Santiago", "Chillán", 400)
+    decir g.camino("Santiago", "Chillán")        # { distancia: 400, camino: [Santiago, Chillán] }
+
+    fijo tareas = grafo_nuevo(dirigido: verdadero)
+    tareas.unir("comprar", "cocinar").unir("cocinar", "comer")
+    decir tareas.orden()                         # [comprar, cocinar, comer]
+
+  Los nodos son textos. Cada unión puede tener un peso: kilómetros, minutos, costo. En un grafo
+  dirigido la unión va en un solo sentido.
+
+  Para buscar un camino en un mapa de casillas, o en cualquier cosa que no convenga guardar
+  entera, está buscar_camino(), que recibe una acción que da los vecinos de cada lugar.
+###
+
+# Una fila donde sale primero lo de menor valor.
+estructura ColaPrioridad {
+    _cosas: [any] = []
+    _entradas: int = 0
+
+    accion largo(self) -> int => len(self._cosas)
+
+    # Entre los que valen lo mismo sale primero el que llegó antes.
+    accion agregar(self, valor: any, cosa: any) {
+        fijo c = self._cosas
+        self._entradas += 1
+        push(c, [valor, self._entradas, cosa])
+        dato i = len(c) - 1
+        bucle mientras i > 0 {
+            fijo padre = (i - 1) / 2
+            si !_antes(c[i], c[padre]) => parar
+            fijo x = c[i]
+            c[i] = c[padre]
+            c[padre] = x
+            i = padre
+        }
+    }
+
+    # El de menor valor, o nulo si no queda ninguno.
+    accion sacar(self) {
+        fijo c = self._cosas
+        si len(c) == 0 => dar nulo
+        fijo primero = c[0]
+        fijo ultimo = pop(c)
+        si len(c) > 0 {
+            c[0] = ultimo
+            dato i = 0
+            bucle mientras verdadero {
+                dato menor = i
+                bucle h en [2 * i + 1, 2 * i + 2] { si h < len(c) && _antes(c[h], c[menor]) { menor = h } }
+                si menor == i => parar
+                fijo x = c[i]
+                c[i] = c[menor]
+                c[menor] = x
+                i = menor
+            }
+        }
+        dar { valor: primero[0], cosa: primero[2] }
+    }
+}
+
+accion _antes(a: [any], b: [any]) -> bool => a[0] < b[0] || (a[0] == b[0] && a[1] < b[1])
+
+estructura Grafo {
+    dirigido: bool = falso
+    # nodo -> { vecino: peso }
+    uniones: map = {}
+
+    accion nodo(self, nombre: text) -> Grafo {
+        si !contains(self.uniones, nombre) { self.uniones[nombre] = {} }
+        dar self
+    }
+
+    # Une dos nodos, y los crea si no estaban.
+    accion unir(self, a: text, b: text, peso: any = 1) -> Grafo {
+        si !contains(["int", "float"], type_of(peso)) => fallar("El peso de una unión es un número, no '{type_of(peso)}'")
+        self.nodo(a)
+        self.nodo(b)
+        self.uniones[a][b] = peso
+        si !self.dirigido { self.uniones[b][a] = peso }
+        dar self
+    }
+
+    accion separar(self, a: text, b: text) -> Grafo {
+        si contains(self.vecinos(a), b) => quitar(self.uniones[a], b)
+        si !self.dirigido && contains(self.vecinos(b), a) => quitar(self.uniones[b], a)
+        dar self
+    }
+
+    accion nodos(self) -> [text] => claves(self.uniones)
+    accion tiene(self, nombre: text) -> bool => contains(self.uniones, nombre)
+    accion vecinos(self, nombre: text) -> [text] => claves(self._de(nombre))
+    accion peso(self, a: text, b: text) => self._de(a)[b] ?? nulo
+
+    accion _de(self, nombre: text) -> map {
+        si !contains(self.uniones, nombre) => fallar("El grafo no tiene el nodo '{nombre}'")
+        dar self.uniones[nombre]
+    }
+
+    # Todas las uniones: [[a, b, peso], ...], cada una una vez.
+    accion lista(self) -> [any] {
+        fijo r = []
+        fijo vistos = {}
+        bucle a, suyos en self.uniones {
+            vistos[a] = verdadero
+            bucle b, p en suyos { si self.dirigido || !contains(vistos, b) || a == b { push(r, [a, b, p]) } }
+        }
+        dar r
+    }
+
+    # ---------- Recorrer ----------
+
+    # Los nodos a los que se llega, primero los más cercanos.
+    accion a_lo_ancho(self, desde: text) -> [text] {
+        self._de(desde)
+        fijo r = [desde]
+        fijo vistos = { ..._marca(desde) }
+        dato i = 0
+        bucle mientras i < len(r) {
+            bucle v en claves(self.uniones[r[i]]) {
+                si !contains(vistos, v) {
+                    vistos[v] = verdadero
+                    push(r, v)
+                }
+            }
+            i += 1
+        }
+        dar r
+    }
+
+    # Los mismos, siguiendo cada rama hasta el final antes de pasar a otra.
+    accion a_lo_profundo(self, desde: text) -> [text] {
+        self._de(desde)
+        fijo r = []
+        fijo vistos = {}
+        fijo pila = [desde]
+        bucle mientras len(pila) > 0 {
+            fijo n = pop(pila)
+            si !contains(vistos, n) {
+                vistos[n] = verdadero
+                push(r, n)
+                bucle v en reverse(claves(self.uniones[n])) { si !contains(vistos, v) => push(pila, v) }
+            }
+        }
+        dar r
+    }
+
+    # Los grupos de nodos que están unidos entre sí, sin mirar el sentido.
+    accion grupos(self) -> [[text]] {
+        fijo g = si self.dirigido { _sin_sentido(self) } sino { self }
+        fijo vistos = {}
+        fijo r = []
+        bucle n en g.nodos() {
+            si !contains(vistos, n) {
+                fijo suyos = g.a_lo_ancho(n)
+                bucle s en suyos { vistos[s] = verdadero }
+                push(r, suyos)
+            }
+        }
+        dar r
+    }
+
+    accion es_conexo(self) -> bool => len(self.grupos()) <= 1
+
+    # ---------- Caminos ----------
+
+    # La distancia más corta desde un nodo a todos los que alcanza, y por dónde se llega.
+    accion _distancias(self, desde: text, hasta: text? = nulo) -> map {
+        self._de(desde)
+        fijo [distancia, viene] = [{}, {}]
+        distancia[desde] = 0
+        fijo hay_negativos = len(filter(self.lista(), \u => u[2] < 0)) > 0
+        si hay_negativos {
+            # Con pesos negativos hay que repasar todas las uniones varias veces.
+            fijo uniones = si self.dirigido { self.lista() } sino { [...self.lista(), ...map(self.lista(), \u => [u[1], u[0], u[2]])] }
+            fijo n = len(self.uniones)
+            bucle vuelta en 0..=n {
+                dato cambio = falso
+                bucle u en uniones {
+                    fijo suya = distancia[u[0]] ?? nulo
+                    si suya != nulo && (!contains(distancia, u[1]) || suya + u[2] < distancia[u[1]]) {
+                        si vuelta == n => fallar("Hay una vuelta de peso negativo: siempre se podría acortar más el camino")
+                        distancia[u[1]] = suya + u[2]
+                        viene[u[1]] = u[0]
+                        cambio = verdadero
+                    }
+                }
+                si !cambio => parar
+            }
+            dar { distancia: distancia, viene: viene }
+        }
+        fijo cola = ColaPrioridad {}
+        fijo listos = {}
+        cola.agregar(0, desde)
+        bucle mientras cola.largo() > 0 {
+            fijo n = cola.sacar().cosa
+            si contains(listos, n) => seguir
+            listos[n] = verdadero
+            si n == hasta => parar
+            fijo suya = distancia[n]
+            bucle v, p en self.uniones[n] {
+                si !contains(listos, v) && (!contains(distancia, v) || suya + p < distancia[v]) {
+                    distancia[v] = suya + p
+                    viene[v] = n
+                    cola.agregar(suya + p, v)
+                }
+            }
+        }
+        dar { distancia: distancia, viene: viene }
+    }
+
+    # A qué distancia está cada nodo que se alcanza.
+    accion distancias(self, desde: text) -> map => self._distancias(desde).distancia
+
+    # El camino más corto: { distancia, camino }, o nulo si no se puede llegar.
+    accion camino(self, desde: text, hasta: text) {
+        self._de(hasta)
+        fijo r = self._distancias(desde, hasta)
+        si !contains(r.distancia, hasta) => dar nulo
+        fijo pasos = [hasta]
+        bucle mientras pasos[len(pasos) - 1] != desde { push(pasos, r.viene[pasos[len(pasos) - 1]]) }
+        dar { distancia: r.distancia[hasta], camino: reverse(pasos) }
+    }
+
+    # ---------- Árboles y orden ----------
+
+    # Las uniones más baratas que dejan todo conectado: { total, uniones }.
+    accion arbol_minimo(self) -> map {
+        si self.dirigido => fallar("El árbol mínimo es para grafos sin dirección")
+        # A qué grupo pertenece cada nodo.
+        fijo jefe = {}
+        bucle n en self.nodos() { jefe[n] = n }
+        accion grupo(n: text) -> text {
+            dato x = n
+            bucle mientras jefe[x] != x {
+                jefe[x] = jefe[jefe[x]]
+                x = jefe[x]
+            }
+            dar x
+        }
+        fijo elegidas = []
+        dato total: any = 0
+        bucle u en ordenar_por(self.lista(), \u => u[2]) {
+            fijo [a, b] = [grupo(u[0]), grupo(u[1])]
+            si a != b {
+                jefe[a] = b
+                push(elegidas, u)
+                total = total + u[2]
+            }
+        }
+        dar { total: total, uniones: elegidas }
+    }
+
+    # En qué orden hacer las cosas para que cada una vaya después de las que necesita. Si dan una
+    # vuelta y no hay orden posible, el error dice cuáles son.
+    accion orden(self) -> [text] {
+        si !self.dirigido => fallar("El orden es para grafos dirigidos: grafo_nuevo(dirigido: verdadero)")
+        fijo faltan = {}
+        bucle n en self.nodos() { faltan[n] = 0 }
+        bucle u en self.lista() { faltan[u[1]] = faltan[u[1]] + 1 }
+        fijo r = filter(self.nodos(), \n => faltan[n] == 0)
+        dato i = 0
+        bucle mientras i < len(r) {
+            bucle v en claves(self.uniones[r[i]]) {
+                faltan[v] = faltan[v] - 1
+                si faltan[v] == 0 => push(r, v)
+            }
+            i += 1
+        }
+        si len(r) < len(self.uniones) => fallar("No hay un orden posible, porque dan una vuelta: {join(self.vuelta(), " -> ")}")
+        dar r
+    }
+
+    # Una vuelta que empieza y termina en el mismo nodo, o una lista vacía si no hay ninguna.
+    accion vuelta(self) -> [text] {
+        si !self.dirigido => fallar("vuelta() es para grafos dirigidos")
+        # 1 es "en el camino actual" y 2, "ya revisado".
+        fijo estado = {}
+        bucle inicio en self.nodos() {
+            fijo pila = [[inicio, 0]]
+            si !contains(estado, inicio) { estado[inicio] = 1 } sino { seguir }
+            bucle mientras len(pila) > 0 {
+                fijo cima = pila[len(pila) - 1]
+                fijo suyos = claves(self.uniones[cima[0]])
+                si cima[1] >= len(suyos) {
+                    estado[cima[0]] = 2
+                    pop(pila)
+                    seguir
+                }
+                fijo v = suyos[cima[1]]
+                cima[1] = cima[1] + 1
+                fijo e = estado[v] ?? 0
+                si e == 1 {
+                    fijo nombres = map(pila, \x => x[0])
+                    dar [...cortar(nombres, posicion(nombres, v)), v]
+                }
+                si e == 0 {
+                    estado[v] = 1
+                    push(pila, [v, 0])
+                }
+            }
+        }
+        dar []
+    }
+
+    # ---------- Flujos ----------
+
+    # Cuánto puede pasar de un nodo a otro si cada unión deja pasar hasta su peso: litros por una
+    # red de tubos, autos por calles... { total, uniones: [[a, b, cuánto pasa]] }.
+    accion flujo_maximo(self, desde: text, hasta: text) -> map {
+        self._de(desde)
+        self._de(hasta)
+        si desde == hasta => fallar("El flujo va de un nodo a otro distinto")
+        # Lo que todavía cabe por cada unión, también para devolver lo que ya pasó.
+        fijo cabe = {}
+        bucle n en self.nodos() { cabe[n] = {} }
+        bucle a, suyos en self.uniones {
+            bucle b, p en suyos {
+                si p < 0 => fallar("En un flujo no puede haber pesos negativos")
+                cabe[a][b] = (cabe[a][b] ?? 0) + p
+                si !contains(cabe[b], a) { cabe[b][a] = 0 }
+            }
+        }
+        dato total: any = 0
+        bucle mientras verdadero {
+            # El camino con menos uniones por el que todavía cabe algo.
+            fijo viene = {}
+            viene[desde] = desde
+            fijo cola = [desde]
+            dato i = 0
+            bucle mientras i < len(cola) && !contains(viene, hasta) {
+                bucle v, p en cabe[cola[i]] {
+                    si p > 0 && !contains(viene, v) {
+                        viene[v] = cola[i]
+                        push(cola, v)
+                    }
+                }
+                i += 1
+            }
+            si !contains(viene, hasta) => parar
+            dato pasa: any = nulo
+            dato n = hasta
+            bucle mientras n != desde {
+                fijo c = cabe[viene[n]][n]
+                si pasa == nulo || c < pasa { pasa = c }
+                n = viene[n]
+            }
+            n = hasta
+            bucle mientras n != desde {
+                fijo a = viene[n]
+                cabe[a][n] = cabe[a][n] - pasa
+                cabe[n][a] = cabe[n][a] + pasa
+                n = a
+            }
+            total = total + pasa
+        }
+        fijo usadas = filter(map([...self.lista(), ...(si self.dirigido { [] } sino { map(self.lista(), \u => [u[1], u[0], u[2]]) })], \u => [u[0], u[1], u[2] - cabe[u[0]][u[1]]]), \u => u[2] > 0)
+        dar { total: total, uniones: usadas }
+    }
+
+    accion a_texto(self) -> text => join(map(self.lista(), \u => "{u[0]} {si self.dirigido { "->" } sino { "--" }} {u[1]}{si u[2] == 1 { "" } sino { " ({u[2]})" }}"), "\n")
+}
+
+accion _marca(nombre: text) -> map {
+    fijo m = {}
+    m[nombre] = verdadero
+    dar m
+}
+
+accion _sin_sentido(g: Grafo) -> Grafo {
+    fijo r = Grafo {}
+    bucle n en g.nodos() { r.nodo(n) }
+    bucle u en g.lista() { r.unir(u[0], u[1], u[2]) }
+    dar r
+}
+
+accion grafo_nuevo(dirigido: bool = falso) -> Grafo => Grafo { dirigido: dirigido }
+
+# Busca el mejor camino sin tener el grafo escrito. Los lugares pueden ser cualquier valor, como
+# [columna, fila]. 'vecinos' da una lista de [lugar, costo]; 'llega' dice si un lugar es la meta; y
+# 'faltan', si lo das, estima cuánto queda sin pasarse nunca: así mira muchos menos lugares.
+#   buscar_camino([0, 0], \l => l == [9, 9], \l => alrededor(l), \l => distancia_a_meta(l))
+accion buscar_camino(inicio: any, llega: any, vecinos: any, faltan: any = nulo, maximo: int = 1_000_000) {
+    fijo cola = ColaPrioridad {}
+    fijo costo = {}
+    fijo viene = {}
+    fijo lugares = {}
+    fijo clave = \l => si type_of(l) == "text" { l } sino { json.stringify(l) }
+    fijo primera = clave(inicio)
+    costo[primera] = 0
+    lugares[primera] = inicio
+    cola.agregar(0, [primera, 0])
+    dato mirados = 0
+    bucle mientras cola.largo() > 0 {
+        fijo [k, con] = cola.sacar().cosa
+        # Después se encontró una forma mejor de llegar aquí.
+        si con > costo[k] => seguir
+        mirados += 1
+        si llega(lugares[k]) {
+            fijo pasos = [k]
+            bucle mientras pasos[len(pasos) - 1] != primera { push(pasos, viene[pasos[len(pasos) - 1]]) }
+            dar { costo: costo[k], camino: map(reverse(pasos), \p => lugares[p]) }
+        }
+        si mirados >= maximo => fallar("Se miraron {maximo} lugares sin llegar: pide un máximo mayor o revisa la meta")
+        bucle par en vecinos(lugares[k]) {
+            fijo [lugar, cuesta] = par
+            fijo v = clave(lugar)
+            fijo nuevo = costo[k] + cuesta
+            si !contains(costo, v) || nuevo < costo[v] {
+                costo[v] = nuevo
+                viene[v] = k
+                lugares[v] = lugar
+                cola.agregar(si faltan == nulo { nuevo } sino { nuevo + faltan(lugar) }, [v, nuevo])
+            }
+        }
+    }
+    dar nulo
+}

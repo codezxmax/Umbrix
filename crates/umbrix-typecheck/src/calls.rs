@@ -1,6 +1,6 @@
 //! Calls: number, names and types of the arguments, and the type of the result.
 
-use crate::{did_you_mean, quoted_list, Kind, Signature, Symbol, TypeChecker};
+use crate::{named_type, did_you_mean, quoted_list, Kind, Signature, Symbol, TypeChecker};
 use std::collections::HashMap;
 use umbrix_ast::{Expr, ExprKind, Span, Stmt, StmtKind, Type};
 
@@ -14,6 +14,11 @@ pub(crate) fn fill(ty: &Type, found: &Found, generics: &[String]) -> Type {
             found.get(name).cloned().unwrap_or(Type::Any)
         }
         Type::List(t) => Type::List(Box::new(fill(t, found, generics))),
+        Type::Map(t) => Type::Map(Box::new(fill(t, found, generics))),
+        Type::Generic { name, args } => {
+            let args = args.iter().map(|a| fill(a, found, generics)).collect();
+            named_type(name.clone(), args)
+        }
         Type::Optional(t) => match fill(t, found, generics) {
             Type::Any => Type::Any,
             t @ Type::Optional(_) => t,
@@ -39,6 +44,19 @@ fn element(ty: &Type) -> Type {
     }
 }
 
+const TAG_HELP: &str = "Una etiqueta es una acción que recibe dos listas, las partes fijas \
+    del texto y los valores: accion mia(partes: [text], valores: [any]) { ... }";
+
+/// `web.html` takes a text, or something safe made from one.
+fn is_web_html(callee: &Expr) -> bool {
+    match &callee.kind {
+        ExprKind::FieldAccess { object, field } => {
+            field == "html" && matches!(&object.kind, ExprKind::Ident(m) if m == "web")
+        }
+        _ => false,
+    }
+}
+
 /// The body of `\x => expr`.
 fn only_value(body: &[Stmt]) -> Option<&Expr> {
     match body {
@@ -52,7 +70,7 @@ fn only_value(body: &[Stmt]) -> Option<&Expr> {
 
 impl TypeChecker {
     /// Learns the type parameters of `expected` from a value of type `actual`.
-    fn learn(&self, expected: &Type, actual: &Type, generics: &[String], found: &mut Found) {
+    pub(crate) fn learn(&self, expected: &Type, actual: &Type, generics: &[String], found: &mut Found) {
         match (expected, actual) {
             (Type::Shape(name), actual) if generics.contains(name) => {
                 let now = match found.get(name) {
@@ -65,7 +83,16 @@ impl TypeChecker {
                 };
                 found.insert(name.clone(), now);
             }
-            (Type::List(e), Type::List(a)) => self.learn(e, a, generics, found),
+            (Type::List(e), Type::List(a)) | (Type::Map(e), Type::Map(a)) => {
+                self.learn(e, a, generics, found)
+            }
+            (Type::Generic { name, args }, Type::Generic { name: other, args: others })
+                if name == other =>
+            {
+                for (e, a) in args.iter().zip(others) {
+                    self.learn(e, a, generics, found);
+                }
+            }
             (Type::Optional(e), Type::Optional(a)) => self.learn(e, a, generics, found),
             (Type::Optional(_), Type::Void) => {}
             (Type::Optional(e), a) => self.learn(e, a, generics, found),
@@ -114,6 +141,7 @@ impl TypeChecker {
                 Some(Type::Shape(shared.clone()))
             }
             (Type::List(a), Type::List(b)) => Some(Type::List(Box::new(self.wider(a, b)?))),
+            (Type::Map(a), Type::Map(b)) => Some(Type::Map(Box::new(self.wider(a, b)?))),
             _ => None,
         }
     }
@@ -126,6 +154,9 @@ impl TypeChecker {
                 Some((format!("'{}'", name), sym.signature.clone()?))
             }
             ExprKind::FieldAccess { field, .. } => match callee_ty? {
+                Type::Generic { name, .. } => {
+                    self.signature_of(callee, Some(&Type::Shape(name.clone())))
+                }
                 Type::Enum(set) => {
                     let variant = self.enums.get(set)?.iter().find(|v| v.name == *field)?;
                     Some((format!("'{}.{}'", set, field), variant.signature.clone()))
@@ -149,8 +180,8 @@ impl TypeChecker {
         }
     }
 
-    pub(crate) fn call(&mut self, callee: &Expr, args: &[Expr], span: Span) -> Type {
-        let ty = self.call_result(callee, args, span);
+    pub(crate) fn call(&mut self, call: &Expr, callee: &Expr, args: &[Expr]) -> Type {
+        let ty = self.call_result(call, callee, args);
         if self.is_native_call(callee) {
             // The actions it receives run now. What the literal ones do is already known.
             let runs_others = args.iter().any(|a| match &a.kind {
@@ -169,7 +200,9 @@ impl TypeChecker {
         ty
     }
 
-    fn call_result(&mut self, callee: &Expr, args: &[Expr], span: Span) -> Type {
+    fn call_result(&mut self, call: &Expr, callee: &Expr, args: &[Expr]) -> Type {
+        let span = call.span;
+        let tagged = call.as_tagged_text();
         // The object is looked at once: chains of calls may be long.
         let (callee_ty, object_ty) = match &callee.kind {
             ExprKind::FieldAccess { object, field } => {
@@ -230,10 +263,11 @@ impl TypeChecker {
             }
             other => {
                 self.loose_args(args);
+                let hint = tagged.is_some().then(|| TAG_HELP.to_string());
                 self.error(
                     format!("No se puede invocar un valor de tipo '{}'", other),
                     callee.span,
-                    None,
+                    hint,
                 );
                 return Type::Any;
             }
@@ -241,6 +275,9 @@ impl TypeChecker {
         if signature.variadic {
             self.loose_args(args);
             return ret;
+        }
+        if let Some(text) = tagged {
+            return self.tagged_text(&label, &params, required, &ret, &signature, text.values, callee);
         }
 
         let at_once = self.is_native_call(callee);
@@ -314,7 +351,8 @@ impl TypeChecker {
                 present[i] = true;
                 self.learn(&params[i], &actual, &signature.generics, &mut found);
                 let expected = fill(&params[i], &found, &signature.generics);
-                if !self.fits(&actual, &expected) {
+                let is_page = is_web_html(callee) && self.has_own_text(&actual);
+                if !is_page && !self.fits(&actual, &expected) {
                     let hint = self.mismatch_hint(&actual, &expected, value.span);
                     self.error(
                         format!(
@@ -375,6 +413,63 @@ impl TypeChecker {
             .unwrap_or_else(|| fill(&ret, &found, &signature.generics))
     }
 
+    /// `etiqueta"a {x}"`: the action receives the fixed pieces and the values. A wrong value
+    /// is shown in its place inside the text.
+    #[allow(clippy::too_many_arguments)]
+    fn tagged_text(
+        &mut self,
+        label: &str,
+        params: &[Type],
+        required: usize,
+        ret: &Type,
+        signature: &Signature,
+        values: &[Expr],
+        tag: &Expr,
+    ) -> Type {
+        let pieces = Type::List(Box::new(Type::Text));
+        let element = match params.get(1) {
+            Some(Type::List(t)) => Some((**t).clone()),
+            Some(Type::Any) => Some(Type::Any),
+            _ => None,
+        };
+        let takes_pieces = params.first().is_some_and(|p| self.fits(&pieces, p));
+        let (Some(element), true, true) = (element, takes_pieces, required <= 2) else {
+            self.loose_args(values);
+            self.error(
+                format!("{} no sirve como etiqueta de un texto", label),
+                tag.span,
+                Some(TAG_HELP.into()),
+            );
+            return ret.clone();
+        };
+        let mut found = Found::new();
+        for value in values {
+            let actual = self.expr(value);
+            self.learn(&element, &actual, &signature.generics, &mut found);
+            let expected = fill(&element, &found, &signature.generics);
+            if !self.fits(&actual, &expected) {
+                let hint = self.mismatch_hint(&actual, &expected, value.span);
+                self.error(
+                    format!(
+                        "{} espera valores de tipo '{}', y este es '{}'",
+                        label, expected, actual
+                    ),
+                    value.span,
+                    hint,
+                );
+            }
+        }
+        fill(ret, &found, &signature.generics)
+    }
+
+    /// A shape that says how it is as a text, such as the `Html` of std/html.
+    fn has_own_text(&self, ty: &Type) -> bool {
+        let Type::Shape(name) = ty else { return false };
+        self.shapes
+            .get(name)
+            .is_some_and(|s| s.get("a_texto").or_else(|| s.get("to_text")).is_some())
+    }
+
     fn loose_args(&mut self, args: &[Expr]) {
         for a in args {
             match &a.kind {
@@ -409,9 +504,12 @@ impl TypeChecker {
 
     /// An argument, which may be a lambda whose parameters are known from the outside.
     /// The ones given to natives run at once.
-    fn argument(&mut self, value: &Expr, expected: Option<&Type>, at_once: bool) -> Type {
+    pub(crate) fn argument(&mut self, value: &Expr, expected: Option<&Type>, at_once: bool) -> Type {
         let ExprKind::Lambda { params, body } = &value.kind else {
-            return self.expr(value);
+            return match expected {
+                Some(expected) => self.expect(value, expected),
+                None => self.expr(value),
+            };
         };
         let known = match expected {
             Some(Type::Act { params: known, .. }) if params.len() == known.len() => known,
@@ -494,12 +592,19 @@ fn native_result(name: &str, args: &[Type]) -> Option<Type> {
     Some(match (name, args) {
         ("map", [_, Type::Act { ret, .. }]) => Type::List(ret.clone()),
         (
+            "reverse" | "slice" | "cortar",
+            [Type::Bytes, ..],
+        ) => Type::Bytes,
+        ("pop" | "remove" | "quitar", [Type::Bytes, ..]) => Type::Int,
+        (
             "filter" | "sort" | "ordenar" | "sort_by" | "ordenar_por" | "reverse" | "slice"
             | "cortar",
             [same @ (Type::List(_) | Type::Text), ..],
         ) => same.clone(),
         ("pop" | "remove" | "quitar", [Type::List(t), ..]) => (**t).clone(),
         ("sum", [Type::List(t)]) if matches!(**t, Type::Int | Type::Float) => (**t).clone(),
+        ("values" | "valores", [Type::Map(t)]) => Type::List(t.clone()),
+        ("remove" | "quitar", [Type::Map(t), ..]) => (**t).clone(),
         _ => return None,
     })
 }

@@ -99,7 +99,13 @@ impl TypeChecker {
                 value,
             } => {
                 self.check_type_names(ty, span);
-                let actual = self.expr(value);
+                let actual = match ty {
+                    Some(_) => {
+                        let declared = self.annotation(ty);
+                        self.expect(value, &declared)
+                    }
+                    None => self.expr(value),
+                };
                 let has_value = !matches!(actual, Type::Void | Type::Optional(_));
                 let ty = match ty {
                     Some(_) => {
@@ -143,7 +149,7 @@ impl TypeChecker {
                 value,
             } => {
                 let source = self.expr(value);
-                if !matches!(source, Type::Map | Type::Shape(_) | Type::Any) {
+                if !matches!(source, Type::Map(_) | Type::Any) && source.named().is_none() {
                     self.error(
                         format!(
                             "No se puede desestructurar como mapa un valor de tipo '{}'",
@@ -157,9 +163,13 @@ impl TypeChecker {
                     // What follows the mark tells the file apart; it is not in the key.
                     let key = name.split('\u{e000}').next().unwrap_or(name);
                     let ty = match &source {
-                        Type::Shape(s) => match self.shapes.get(s) {
+                        Type::Map(inner) => (**inner).clone(),
+                        Type::Shape(s) | Type::Generic { name: s, .. } => match self.shapes.get(s) {
                             Some(info) => match info.get(key) {
-                                Some(m) => m.ty.clone(),
+                                Some(m) => {
+                                    let args = source.named().map_or(&[][..], |(_, args)| args);
+                                    self.seen_from(s, args, &m.ty)
+                                }
                                 None => {
                                     let hint = did_you_mean(key, info.names());
                                     self.error(
@@ -177,7 +187,11 @@ impl TypeChecker {
                     self.variable(name, ty, *mutable, span);
                 }
                 if let Some(rest) = rest {
-                    self.variable(rest, Type::Map, *mutable, span);
+                    let ty = match source {
+                        Type::Map(_) => source,
+                        _ => Type::any_map(),
+                    };
+                    self.variable(rest, ty, *mutable, span);
                 }
             }
             StmtKind::DestructureList {
@@ -189,6 +203,7 @@ impl TypeChecker {
                 let source = self.expr(value);
                 let element = match &source {
                     Type::List(t) => (**t).clone(),
+                    Type::Bytes => Type::Int,
                     Type::Any => Type::Any,
                     other => {
                         self.error(
@@ -211,7 +226,15 @@ impl TypeChecker {
                 }
             }
             StmtKind::Assign { target, value } => {
-                let actual = self.expr(value);
+                // What the variable admits helps to look at what is given to it.
+                let declared = match target {
+                    AssignTarget::Ident { name, .. } => self.lookup(name).map(|s| s.ty.clone()),
+                    _ => None,
+                };
+                let actual = match declared {
+                    Some(declared) => self.expect(value, &declared),
+                    None => self.expr(value),
+                };
                 self.assign(target, &actual, value.span);
                 self.note_assignment(target, &actual);
             }
@@ -308,8 +331,13 @@ impl TypeChecker {
                     }
                 });
             }
-            StmtKind::EnumDecl { name, variants } => {
+            StmtKind::EnumDecl {
+                name,
+                type_params,
+                variants,
+            } => {
                 self.declare(stmt);
+                let outer = std::mem::replace(&mut self.generics, type_params.clone());
                 for v in variants {
                     self.note_declaration(Kind::Option, &v.name, v.span, || {
                         format!("{}.{}", name, v.name)
@@ -319,16 +347,18 @@ impl TypeChecker {
                     }
                     self.apart(|tc| tc.check_fields(&format!("{}.{}", name, v.name), &v.fields));
                 }
+                self.generics = outer;
             }
             StmtKind::Use { alias: None, .. } => {}
             StmtKind::Use {
                 alias: Some(alias), ..
-            } => self.define(alias, Symbol::quiet(Type::Map, span)),
+            } => self.define(alias, Symbol::quiet(Type::any_map(), span)),
             StmtKind::Spawn { body } => self.background(body),
             StmtKind::Give(value) => {
-                let actual = match value {
-                    Some(e) => self.expr(e),
-                    None => Type::Void,
+                let actual = match (value, self.returns.clone()) {
+                    (Some(e), Some(expected)) => self.expect(e, &expected),
+                    (Some(e), None) => self.expr(e),
+                    (None, _) => Type::Void,
                 };
                 let at = value.as_ref().map_or(span, |e| e.span);
                 match self.returns.clone() {
@@ -486,19 +516,25 @@ impl TypeChecker {
     fn loop_types(&mut self, source: &Type, pairs: bool, span: Span) -> (Type, Type) {
         match source {
             Type::Any => (Type::Any, Type::Any),
+            Type::Tensor if pairs => (Type::Int, Type::Any),
+            Type::Tensor => (Type::Any, Type::Any),
             Type::List(t) if pairs => (Type::Int, (**t).clone()),
             Type::List(t) => ((**t).clone(), Type::Any),
             Type::Text if pairs => (Type::Int, Type::Text),
             Type::Text => (Type::Text, Type::Any),
-            Type::Map => (Type::Text, Type::Any),
+            Type::Bytes if pairs => (Type::Int, Type::Int),
+            Type::Bytes => (Type::Int, Type::Any),
+            Type::Map(inner) if pairs => (Type::Text, (**inner).clone()),
+            Type::Map(_) => (Type::Text, Type::Any),
             Type::Enum(name) => (Type::Text, Type::Shape(name.clone())),
-            Type::Shape(_) if pairs => (Type::Text, Type::Any),
+            Type::Shape(_) | Type::Generic { .. } if pairs => (Type::Text, Type::Any),
             // A shape with `siguiente` gives its elements one by one.
-            Type::Shape(name) => {
+            Type::Shape(name) | Type::Generic { name, .. } => {
+                let args = source.named().map_or(&[][..], |(_, args)| args);
                 let next = self.shapes.get(name).and_then(|s| {
                     s.get("siguiente")
                         .or_else(|| s.get("next"))
-                        .map(|m| m.ty.clone())
+                        .map(|m| self.seen_from(name, args, &m.ty))
                 });
                 match next {
                     Some(Type::Act { ret, .. }) => match *ret {
@@ -607,12 +643,24 @@ impl TypeChecker {
                     );
                     return;
                 }
+                if object_ty == Type::Tensor {
+                    self.error(
+                        "Los números de un tensor no se pueden cambiar uno por uno".into(),
+                        *span,
+                        Some("Haz otro tensor con una operación, o usa una lista y conviértela al final con tensor.crear(lista)".into()),
+                    );
+                    return;
+                }
                 let element = self.index_type(&object_ty, &index_ty, index.span, *span);
                 if !self.fits(actual, &element) {
+                    let kind = match object_ty {
+                        Type::Map(_) => "un mapa",
+                        _ => "una lista",
+                    };
                     self.error(
                         format!(
-                            "No se puede asignar '{}' a una lista de '{}'",
-                            actual, element
+                            "No se puede asignar '{}' a {} de '{}'",
+                            actual, kind, element
                         ),
                         value_span,
                         None,
@@ -628,8 +676,19 @@ impl TypeChecker {
                 if object_ty == Type::Any {
                     self.note_loose(field, *span);
                 }
-                let Type::Shape(shape) = object_ty else {
-                    if !matches!(object_ty, Type::Map | Type::Any) {
+                if let Type::Map(element) = &object_ty {
+                    if !self.fits(actual, element) {
+                        self.error(
+                            format!("No se puede asignar '{}' a un mapa de '{}'", actual, element),
+                            value_span,
+                            None,
+                        );
+                    }
+                    return;
+                }
+                let args = object_ty.named().map_or(&[][..], |(_, args)| args).to_vec();
+                let (Type::Shape(shape) | Type::Generic { name: shape, .. }) = object_ty else {
+                    if object_ty != Type::Any {
                         self.error(
                             format!(
                                 "No se puede asignar el campo '{}' en '{}'",
@@ -652,7 +711,8 @@ impl TypeChecker {
                 let Some(info) = self.shapes.get(&shape) else {
                     return;
                 };
-                match info.get(field).map(|m| (m.ty.clone(), m.at)) {
+                let member = info.get(field);
+                match member.map(|m| (self.seen_from(&shape, &args, &m.ty), m.at)) {
                     Some((expected, at)) => {
                         self.note(
                             place_of(field, *span),
@@ -764,8 +824,8 @@ impl TypeChecker {
             }
             self.check_type_names(&f.ty, f.span);
             if let Some(default) = &f.default {
-                let actual = self.expr(default);
                 let expected = self.annotation(&f.ty);
+                let actual = self.expect(default, &expected);
                 if !self.fits(&actual, &expected) {
                     self.error(
                         format!(
@@ -789,7 +849,11 @@ impl TypeChecker {
         };
         let own = self.shapes.get(shape).cloned().unwrap_or_default();
         for (name, asked) in &info.methods {
-            let mine = own.get(name);
+            let mine = own.get(name).cloned().map(|mut m| {
+                m.ty = self.seen_from(shape, &[], &m.ty);
+                m
+            });
+            let mine = mine.as_ref();
             let same_place = mine.is_some_and(|m| m.at == asked.at);
             if let (Some(index), Some(m), false) = (&mut self.index, mine, same_place) {
                 index.fulfills.push((m.at, asked.at));
@@ -869,7 +933,7 @@ impl TypeChecker {
             for p in act.params.iter().filter(|p| p.name != "self") {
                 let ty = tc.annotation(&p.ty);
                 if let Some(default) = &p.default {
-                    let actual = tc.expr(default);
+                    let actual = tc.expect(default, &ty);
                     if !tc.fits(&actual, &ty) {
                         tc.error(
                             format!(

@@ -1,0 +1,163 @@
+# std/aprender: cada modelo, preparar datos, medir, validar y guardar.
+usar "std/test"
+usar "std/aprender"
+usar "std/tabla"
+usar "std/decimal"
+
+accion error_de(tarea: accion) -> text => intentar(tarea).error
+accion cerca(a: any, b: any, margen: float = 0.0001) -> bool => tensor.max(tensor.abs(tensor.crear(a) - tensor.crear(b))) <= margen
+
+# Tres nubes de puntos bien separadas, y una recta con ruido.
+fijo CENTROS = tensor.crear([[0, 0], [6, 0], [0, 6]])
+fijo clase_de = map(0..90, \i => i % 3)
+fijo puntos = CENTROS.tomar(clase_de) + tensor.normal([90, 2], 1)
+fijo nombres = map(clase_de, \c => ["rojo", "azul", "verde"][c])
+fijo datos = tensor.normal([80, 3], 2)
+fijo precios = datos.producto([2, -1, 0.5]) + 10 + tensor.normal([80], 3) * 0.1
+
+# ---------- Clasificar ----------
+fijo clasificadores = {
+    logistico: \() => modelo_logistico(),
+    vecinos: \() => modelo_vecinos(3),
+    vecinos_por_distancia: \() => modelo_vecinos(3, "clases", verdadero),
+    bayes: \() => modelo_bayes(),
+    arbol: \() => modelo_arbol({ profundidad: 4 }),
+    bosque: \() => modelo_bosque({ arboles: 8 }),
+    refuerzo: \() => modelo_refuerzo({ arboles: 8 }),
+    tuberia: \() => modelo_tuberia([datos_escalador(), modelo_logistico()])
+}
+fijo ARCHIVO = "tests/.aprender_test.safetensors"
+bucle nombre, crear en clasificadores {
+    fijo m = crear().entrenar(puntos, nombres)
+    test_verdad("{nombre} acierta", m.puntaje(puntos, nombres) >= 0.95)
+    test_igual("{nombre} responde con las mismas clases", m.predecir([[0, 0], [6, 0], [0, 6]]), ["rojo", "azul", "verde"])
+    test_verdad("{nombre}: las probabilidades suman 1", cerca(m.probabilidades(puntos).suma(1), tensor.unos([90])))
+    modelo_guardar(m, ARCHIVO)
+    test_igual("{nombre} guardado responde igual", modelo_cargar(ARCHIVO).predecir(puntos), m.predecir(puntos))
+}
+fijo dos = map(clase_de, \c => c == 0)
+test_igual("dos clases, con bool", map([modelo_logistico(), modelo_refuerzo({ arboles: 5 })], \m => m.entrenar(puntos, dos).puntaje(puntos, dos) > 0.95), [verdadero, verdadero])
+test_igual("bayes con conteos", modelo_bayes("conteos").entrenar([[3, 0, 1], [2, 0, 0], [0, 4, 1], [0, 2, 2]], ["a", "a", "b", "b"]).predecir([[1, 0, 0], [0, 1, 1]]), ["a", "b"])
+fijo cruz = [[0, 0], [0, 1], [1, 0], [1, 1]]
+fijo arbol = modelo_arbol().entrenar(cruz, ["no", "sí", "sí", "no"])
+test_igual("un árbol aprende lo que una recta no puede", arbol.predecir(cruz), ["no", "sí", "sí", "no"])
+test_contiene("y se puede leer", arbol.explicar(["llueve", "hay sol"]), "¿llueve <= 0.5?")
+test_igual("importancia de cada columna", map(modelo_arbol().entrenar([[1, 5], [2, 5], [3, 5], [4, 5]], [0, 0, 1, 1]).importancia(), \v => v), [1.0, 0.0])
+
+# ---------- Predecir números ----------
+fijo lineal = modelo_lineal().entrenar(datos, precios)
+test_verdad("lineal encuentra los pesos", cerca(lineal.pesos, [2, -1, 0.5], 0.05) && math.abs(lineal.inicio - 10.0) < 0.05)
+test_verdad("ridge los hace más chicos", tensor.suma(tensor.abs(modelo_ridge(50).entrenar(datos, precios).pesos)) < tensor.suma(lineal.pesos.abs()))
+fijo repetida = modelo_lineal().entrenar([[1, 1], [2, 2], [3, 3]], [2, 4, 6])
+test_verdad("dos columnas iguales se reparten el peso", cerca(repetida.pesos, [1, 1]))
+bucle nombre, m en {
+    vecinos: modelo_vecinos(3, "numeros"),
+    arbol: modelo_arbol({ tarea: "numeros" }),
+    bosque: modelo_bosque({ tarea: "numeros", arboles: 10 }),
+    refuerzo: modelo_refuerzo({ tarea: "numeros", arboles: 60 }),
+    lineal: modelo_lineal()
+} {
+    m.entrenar(datos, precios)
+    test_verdad("{nombre} con números", m.puntaje(datos, precios) > 0.8)
+    modelo_guardar(m, ARCHIVO)
+    test_igual("{nombre} con números, guardado", modelo_cargar(ARCHIVO).predecir(datos), m.predecir(datos))
+}
+fijo unos = modelo_bosque({ arboles: 6, semilla: 5 }).entrenar(puntos, nombres)
+fijo hilos = tensor.hilos()
+tensor.hilos(1)
+test_igual("el bosque no depende de los procesadores", modelo_bosque({ arboles: 6, semilla: 5 }).entrenar(puntos, nombres).probabilidades(puntos) == unos.probabilidades(puntos), verdadero)
+tensor.hilos(hilos)
+
+# ---------- Sin respuestas ----------
+fijo grupos = modelo_grupos(3).entrenar(puntos)
+test_igual("k-means junta cada nube", map([0, 1, 2], \c => len(_distintos(map(filter(0..90, \i => clase_de[i] == c), \i => grupos.etiquetas[i]))) <= 2), [verdadero, verdadero, verdadero])
+accion _distintos(lista: [any]) -> [any] {
+    fijo salida = []
+    bucle v en lista {
+        si !contains(salida, v) { push(salida, v) }
+    }
+    dar salida
+}
+test_igual("predice el grupo del centro", grupos.predecir(grupos.centros), [0, 1, 2])
+test_verdad("más ejemplos iguales que grupos", modelo_grupos(3).entrenar([[1, 1], [1, 1], [1, 1], [2, 2]]).inercia < 0.000001)
+fijo densidad = modelo_densidad(1.5, 4).entrenar(tensor.unir([puntos, [[50, 50]]]))
+test_igual("densidad deja sueltos los raros", [densidad.etiquetas[90], densidad.predecir([[0, 0], [90, 90]])], [-1, [0, -1]])
+fijo pca = modelo_componentes(1).entrenar([[1, 2], [2, 4], [3, 6], [4, 8]])
+test_verdad("una sola dirección explica una recta", math.abs(pca.explicado[0] - 1.0) < 0.000001 && cerca(pca.deshacer(pca.transformar([[5, 10]])), [[5, 10]]))
+bucle m en [grupos, densidad, pca] {
+    modelo_guardar(m, ARCHIVO)
+    test_igual("{type_of(m)} guardado", modelo_cargar(ARCHIVO).predecir(puntos), m.predecir(puntos))
+}
+
+# ---------- Errores que ayudan ----------
+test_contiene("sin entrenar", error_de(\() => modelo_lineal().predecir([[1]])), "todavía no ha aprendido")
+test_contiene("otra cantidad de columnas", error_de(\() => lineal.predecir([[1]])), "aprendió con 3 columnas")
+test_contiene("una lista de números", error_de(\() => modelo_lineal().entrenar([1, 2], [1, 2])), "[[1], [2], [3]]")
+test_contiene("faltan respuestas", error_de(\() => modelo_lineal().entrenar([[1], [2]], [1])), "2 ejemplos y 1 respuestas")
+test_contiene("cantidades en vez de clases", error_de(\() => modelo_arbol().entrenar([[1], [2]], [1.5, 2.5])), "tarea: \"numeros\"")
+test_contiene("una sola clase", error_de(\() => modelo_bayes().entrenar([[1], [2]], ["a", "a"])), "al menos dos clases")
+test_contiene("datos que faltan", error_de(\() => modelo_lineal().entrenar([[math.sqrt(-1.0)], [2.0]], [1, 2])), "datos_preparador()")
+test_contiene("una opción mal escrita", error_de(\() => modelo_bosque({ arbol: 3 })), "La opción 'arbol' no existe")
+test_contiene("mapas sin preparar", error_de(\() => modelo_lineal().entrenar([{ a: 1 }], [1])), "datos_preparador()")
+
+# ---------- Preparar ----------
+fijo CSV = "metros;comuna;codigo;precio\n50;Talca;007;100,5\n80;Curicó;008;\n;Talca;009;90\n"
+fijo filas = datos_de_texto(CSV, coma_decimal: verdadero)
+test_igual("lee números, textos y vacíos", filas, [{ metros: 50, comuna: "Talca", codigo: "007", precio: 100.5 }, { metros: 80, comuna: "Curicó", codigo: "008", precio: nulo }, { metros: nulo, comuna: "Talca", codigo: "009", precio: 90.0 }])
+fijo separadas = datos_separar(filas, "precio")
+test_igual("aparta la respuesta y deja fuera la que falta", [separadas.y, len(separadas.x), contains(separadas.x[0], "precio")], [[100.5, 90.0], 2, falso])
+fijo prep = datos_preparador({ ignorar: ["codigo", "precio"], escalar: falso }).entrenar(filas)
+test_igual("nombres de las columnas", prep.nombres(), ["metros", "comuna=Curicó", "comuna=Talca"])
+test_igual("completa, y lo desconocido queda en 0", prep.transformar([{ metros: nulo, comuna: "Talca" }, { metros: 10, comuna: "Otra" }]).lista(), [[65.0, 0.0, 1.0], [10.0, 0.0, 0.0]])
+test_contiene("una columna de nombres", error_de(\() => datos_preparador({ max_categorias: 2 }).entrenar(map(0..9, \i => { nombre: "p{i}" }))), "parece un nombre o un código")
+test_contiene("un texto donde iba un número", error_de(\() => prep.transformar([{ metros: "muchos", comuna: "Talca" }])), "era de números y ahora trae 'muchos'")
+fijo escalador = datos_escalador().entrenar([[1, 5], [3, 5]])
+test_igual("escalar y deshacer", [escalador.transformar([[1, 5], [3, 5]]).lista(), escalador.deshacer([[1, 0]]).lista()], [[[-1.0, 0.0], [1.0, 0.0]], [[3.0, 5.0]]])
+fijo d = datos_dividir(puntos, nombres, prueba: 0.2, semilla: 1, parejo: verdadero)
+test_igual("dividir parejo", [len(d.x), len(d.y_prueba), map(["rojo", "azul", "verde"], \c => len(filter(d.y_prueba, \v => v == c)))], [72, 18, [6, 6, 6]])
+test_igual("dividir con la misma semilla", datos_dividir(puntos, nombres, semilla: 4).y_prueba, datos_dividir(puntos, nombres, semilla: 4).y_prueba)
+
+# Desde una tabla de std/tabla, con dinero exacto y casillas vacías.
+fijo BASE = "tests/.aprender_test.sqlite"
+si fs.exists(BASE) { fs.remove(BASE) }
+fijo ventas = base_datos(BASE).tabla("ventas", { vendedor: "text", monto: "decimal", visitas: "int?", logro: "bool" })
+bucle i en 0..20 { ventas.crear({ vendedor: ["Ana", "Leo"][i % 2], monto: decimal("{i * 10}.50"), visitas: si i == 3 { nulo } sino { i }, logro: i > 9 }) }
+fijo de_tabla = datos_separar(ventas.todos(), "logro")
+fijo vende = modelo_tuberia([datos_preparador({ ignorar: ["id"] }), modelo_arbol()]).entrenar(de_tabla.x, de_tabla.y)
+test_igual("aprende de std/tabla", [vende.puntaje(de_tabla.x, de_tabla.y), vende.pasos[0].nombres()], [1.0, ["vendedor=Ana", "vendedor=Leo", "monto", "visitas"]])
+fs.remove(BASE)
+
+# Una tubería completa, desde mapas.
+fijo casas = map(0..60, \i => { metros: 40 + i, comuna: ["Talca", "Curicó"][i % 2] })
+fijo valen = map(casas, \c => float(c.metros) * 2.0 + (si c.comuna == "Talca" { 30.0 } sino { 0.0 }))
+fijo completa = modelo_tuberia([datos_preparador(), modelo_lineal()]).entrenar(casas, valen)
+modelo_guardar(completa, ARCHIVO)
+test_verdad("de mapas a precios, y guardada", cerca(modelo_cargar(ARCHIVO).predecir([{ metros: 100, comuna: "Talca" }]), [230], 0.001))
+
+# ---------- Medir ----------
+fijo y = [1, 1, 1, 0, 0, 0, 0, 0]
+fijo p = [1, 1, 0, 0, 0, 0, 0, 1]
+test_igual("acierto, precisión, exhaustividad y F1", map([medir_acierto(y, p), medir_precision(y, p, 1), medir_exhaustividad(y, p, 1), medir_f1(y, p)], \v => math.round(v, 4)), [0.75, 0.6667, 0.6667, 0.7333])
+test_igual("en qué se confunde", medir_confusion(["a", "b", "b"], ["a", "a", "b"]), { clases: ["a", "b"], tabla: [[1, 0], [1, 1]] })
+test_igual("AUC, también con empates", [medir_auc([0, 0, 1, 1], [0.1, 0.4, 0.35, 0.8]), medir_auc([0, 1, 1], [0.5, 0.5, 0.5]), medir_auc(["no", "sí"], [0.1, 0.9], "sí")], [0.75, 0.5, 1.0])
+test_igual("errores de números", [medir_mae([1, 2, 3], [2, 2, 5]), medir_rmse([0, 0], [3, 3]), medir_r2([1, 2, 3], [1, 2, 3]), medir_r2([1, 2, 3], [2, 2, 2])], [1.0, 3.0, 1.0, 0.0])
+test_contiene("el reporte", medir_reporte_clases(nombres, nombres), "Acertó 100.0%")
+test_contiene("distinta cantidad", error_de(\() => medir_acierto([1], [1, 2])), "1 respuestas y 2 predicciones")
+
+# ---------- Validar y buscar ----------
+fijo validado = modelo_validar(\() => modelo_bayes(), puntos, nombres, 3)
+test_igual("validación cruzada", [len(validado.puntajes), validado.media > 0.9], [3, verdadero])
+fijo busqueda = modelo_buscar(\o => modelo_arbol(o), { profundidad: [1, 4], minimo_hoja: [1, 2] }, puntos, nombres, 3)
+test_igual("busca la mejor combinación", [len(busqueda.todos), busqueda.opciones.profundidad, busqueda.modelo.puntaje(puntos, nombres) > 0.95], [4, 4, verdadero])
+
+# ---------- Archivos ajenos ----------
+accion error_con(modelo: text) -> text {
+    tensor.guardar(ARCHIVO, {}, { formato: "umbrix-aprender", version: "1", modelo: modelo })
+    dar error_de(\() => modelo_cargar(ARCHIVO))
+}
+test_contiene("un modelo inventado", error_con("[\"modelo\",\"Virus\",[]]"), "no existe el modelo 'Virus'")
+test_contiene("un campo inventado", error_con("[\"modelo\",\"Escalador\",[[\"otro\",[\"simple\",1]]]]"), "sobra el dato 'otro'")
+test_verdad("algo que no es JSON", error_con("x") != "")
+fs.remove(ARCHIVO)
+
+test_resumen()

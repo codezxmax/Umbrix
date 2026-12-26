@@ -1,5 +1,6 @@
-use crate::codegen;
 use crate::compile::flatten;
+use crate::native;
+use crate::program::base_dir_of;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -9,6 +10,10 @@ use umbrix_eval::Interpreter;
 
 /// `umbrix bench <archivo.urx>`: times the program, also compiled if that is possible.
 pub fn run_benchmark(path: &str, project: &Project) {
+    if let Err(e) = crate::isolation::enter(path) {
+        eprintln!("{}", e);
+        return;
+    }
     println!("=== Umbrix Benchmark: '{}' ===", path);
 
     let t1 = Instant::now();
@@ -26,7 +31,7 @@ pub fn run_benchmark(path: &str, project: &Project) {
 
     let flat = flatten(project);
     let tmp_exe = std::env::temp_dir().join(format!("umbrix_bench_{}.exe", std::process::id()));
-    if codegen::build_native_exe(&flat, &tmp_exe).is_ok() {
+    if native::build(project, &flat, base_dir_of(path), &tmp_exe).is_ok() {
         let t3 = Instant::now();
         let _ = Command::new(&tmp_exe).output();
         let native_ms = t3.elapsed().as_secs_f64() * 1000.0;
@@ -54,7 +59,9 @@ pub fn run_dev_watcher(path: &str) {
 
     let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("umbrix"));
     let mut last_mod = fs::metadata(target).and_then(|m| m.modified()).ok();
-    let mut child = Command::new(&exe).args(["run", path]).spawn().ok();
+    let flags = crate::isolation::flags().written;
+    let start = || Command::new(&exe).arg("run").args(&flags).arg(path).spawn().ok();
+    let mut child = start();
 
     loop {
         std::thread::sleep(std::time::Duration::from_millis(400));
@@ -66,7 +73,7 @@ pub fn run_dev_watcher(path: &str) {
                 let _ = c.kill();
                 let _ = c.wait();
             }
-            child = Command::new(&exe).args(["run", path]).spawn().ok();
+            child = start();
         }
     }
 }

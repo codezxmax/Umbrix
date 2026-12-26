@@ -2,10 +2,9 @@
   std/ssr.urx — Renderizado Web del Lado del Servidor (estilo PHP / Laravel Blade) en puro .urx
 ###
 
-accion ssr_si(condicion: bool, html_verdad: text, html_falso: text) -> text {
-    si condicion => dar html_verdad
-    dar html_falso
-}
+usar "std/csv"
+
+accion ssr_si(condicion: bool, html_verdad: any, html_falso: any) -> text => text(si condicion { html_verdad } sino { html_falso })
 
 accion ssr_repetir(lista: any, render_item: any) -> text {
     dato out = ""
@@ -22,8 +21,8 @@ accion ssr_tabla(columnas: any, filas: any) -> text {
     dato trs = ""
     bucle fila en filas {
         dato tds = ""
-        bucle col en columnas {
-            fijo val = ssr_escapar_html(text(fila[col] ?? ""))
+        bucle dato_de_fila en csv_valores(columnas, fila) {
+            fijo val = ssr_escapar_html(text(dato_de_fila ?? ""))
             tds = tds + "<td style=\"padding:10px;border-bottom:1px solid var(--border);\">{val}</td>"
         }
         trs = trs + "<tr>{tds}</tr>"

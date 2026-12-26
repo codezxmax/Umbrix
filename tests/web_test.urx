@@ -104,10 +104,11 @@ test_igual("csrf_valido", [
     csrf_valido(pedido("a=1&_csrf={codigo_csrf}", {}), ses.token),
     csrf_valido(pedido("", { "x-csrf-token": codigo_csrf }), ses.token),
     csrf_valido(pedido(json.stringify({ _csrf: codigo_csrf }), { "content-type": "application/json" }), ses.token),
+    csrf_valido({ body: "", headers: {}, form: { _csrf: codigo_csrf } }, ses.token),
     csrf_valido(pedido("a=1", {}), ses.token),
     csrf_valido(pedido("_csrf={codigo_csrf}", {}), "otra"),
     csrf_valido(pedido("_csrf={csrf_token("")}", {}), "")
-], [verdadero, verdadero, verdadero, falso, falso, falso])
+], [verdadero, verdadero, verdadero, verdadero, falso, falso, falso])
 session_crear(SESIONES, "ana", "admin")
 session_destruir_todas(SESIONES, "ana")
 test_igual("session_destruir_todas", session_leer(SESIONES, ses.token).ok, falso)

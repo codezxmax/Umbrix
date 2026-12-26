@@ -3,6 +3,9 @@
   así que las pruebas pueden llamarlas sin abrir un navegador.
 ###
 
+usar "std/html"
+usar "std/web"
+
 fijo ESTILO = '''
   body { font-family: system-ui, sans-serif; max-width: 640px; margin: 48px auto; padding: 0 16px; line-height: 1.5; }
   form { display: grid; gap: 8px; margin: 24px 0; }
@@ -12,42 +15,46 @@ fijo ESTILO = '''
   .error { color: #b91c1c; }
 '''
 
-# Una página completa. El contenido ya debe ser HTML seguro.
-accion pagina(titulo: text, contenido: text) => web.html("""
-    <!DOCTYPE html>
-    <html lang="es">
-    <head>
-      <meta charset="utf-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1">
-      <title>{web.escape(titulo)}</title>
-      <style>{ESTILO}</style>
-    </head>
-    <body><h1>{web.escape(titulo)}</h1>{contenido}</body>
-    </html>
-""")
+# Una página completa. El navegador solo usa los estilos y scripts que llevan su nonce.
+accion pagina(titulo: text, contenido: Html) {
+    fijo nonce = csp_nonce()
+    fijo entera = html"""
+        <!DOCTYPE html>
+        <html lang="es">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>{titulo}</title>
+          {html_estilo(ESTILO, nonce)}
+        </head>
+        <body><h1>{titulo}</h1>{contenido}</body>
+        </html>
+        """
+    dar con_csp(web.html(entera), nonce)
+}
 
 accion leer_visitas(archivo: text) -> [any] {
     si !fs.exists(archivo) { dar [] }
     dar json.parse(fs.read(archivo))
 }
 
-# Lo que escribe la gente pasa por web.escape: nadie puede meter código en la página.
+# En html"..." lo que escribe la gente se ve como texto: nadie puede meter código en la página.
 accion inicio(archivo: text, aviso: text = "") {
     fijo visitas = map(reverse(leer_visitas(archivo)), \v =>
-            "<li><strong>{web.escape(v.nombre)}</strong>: {web.escape(v.mensaje)}</li>")
-    fijo error = si aviso == "" { "" } sino { "<p class=\"error\">{web.escape(aviso)}</p>" }
-    dar pagina("Libro de visitas", """
+            html"<li><strong>{v.nombre}</strong>: {v.mensaje}</li>")
+    fijo error = si aviso == "" { html"" } sino { html"<p class=\"error\">{aviso}</p>" }
+    dar pagina("Libro de visitas", html"""
         {error}
         <form method="post" action="/visitas">
           <input name="nombre" placeholder="Tu nombre" maxlength="60" required>
           <textarea name="mensaje" placeholder="Tu mensaje" maxlength="500" required></textarea>
           <button>Firmar</button>
         </form>
-        <ul>{join(visitas, "")}</ul>
-    """)
+        <ul>{visitas}</ul>
+        """)
 }
 
-accion firmar(archivo: text, req) {
+accion firmar(archivo: text, req: any) {
     fijo datos = web.form(req.body)
     fijo nombre = trim(datos["nombre"] ?? "")
     fijo mensaje = trim(datos["mensaje"] ?? "")

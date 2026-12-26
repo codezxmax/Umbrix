@@ -1,0 +1,6 @@
+Michi dice miau Toby dice guau!
+[ 'sentarse', 'rodar' ] Animal(Michi) Animal(Toby)
+true false
+Michi dice miau
+Toby dice guau!
+Animal { nombre: 'Michi', sonido: 'miau' }

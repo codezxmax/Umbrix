@@ -940,3 +940,59 @@ fn renaming_anything_never_changes_what_a_program_does() {
     println!("{done} cambios, {} rechazados:\n{}", refused.len(), refused.join("\n"));
     assert!(done > 200 / every, "{done}");
 }
+
+#[test]
+fn an_action_says_what_it_does_and_errors_have_their_code() {
+    let mut e = Editor::new();
+    let place = e.place(
+        "a.urx",
+        "accion saludar(nombre: text) {\n    fijo corto = trim(nombre)\n    decir \"Hola {corto}\"\n}\nsal§udar(\"Ana\")\n",
+    );
+    let found = e.hover(&place);
+    assert!(found.contains("**Qué hace**"), "{found}");
+    assert!(found.contains("1. Guarda en `corto` `nombre` sin espacios a los lados."), "{found}");
+    let wrong = "accion f() {\n    return 1\n}\nf()\n";
+    e.open("b.urx", wrong);
+    let uri = e.uri("b.urx");
+    let message = loop {
+        let message = e.receive();
+        if text_at(&message, "params.uri") == uri {
+            break message;
+        }
+    };
+    let error = items(&at(&message, "params.diagnostics")).remove(0);
+    assert_eq!(text_at(&error, "code"), "U0002");
+    let place = e.there("b.urx", r#"{"line":1,"character":11}"#);
+    let params = format!(
+        r#"{},"range":{{"start":{{"line":1,"character":11}},"end":{{"line":1,"character":11}}}},"context":{{"diagnostics":[]}}}}"#,
+        &place[..place.len() - 1]
+    );
+    let actions = items(&e.ask("textDocument/codeAction", &params));
+    assert_eq!(text_at(&actions[0], "title"), "Cambiar por 'dar'");
+}
+
+/// `html"<p>{nota.titulo}</p>"`: the tag is an action like any other.
+#[test]
+fn tagged_texts_are_understood() {
+    let mut e = Editor::new();
+    let util = "# Escapa todo.\naccion mia(partes: [text], valores: [any]) -> text => \"{partes}{valores}\"\n";
+    e.sandbox.write("util.urx", util);
+    let place = e.place("a.urx", "usar \"util\"\ndecir mi§a\"<p>{1}</p>\"");
+    let hover = e.hover(&place);
+    assert!(hover.contains("accion mia(partes: [text], valores: [any]) -> text") && hover.contains("Escapa todo"), "{hover}");
+
+    // What is inside its braces is code, also in several lines.
+    let place = e.place("b.urx", "usar \"util\"\nfijo nota = { titulo: 1 }\nfijo cosa = 2\ndecir mia\"\"\"\n    <p>{cos§a}</p>\n    \"\"\"\n");
+    assert!(e.hover(&place).contains("cosa: int"));
+    let place = e.place("c.urx", "usar \"util\"\nestructura Nota { titulo: text }\nfijo n = Nota { titulo: \"a\" }\ndecir mia\"<p>{n.§}</p>\"");
+    assert!(e.labels(&place).contains(&"titulo".to_string()));
+
+    // Renaming it changes each use.
+    let main = "usar \"util\"\ndecir mia\"a{1}\" + mia\"b\"\n";
+    e.sandbox.write("main.urx", main);
+    let place = e.place("main.urx", "usar \"util\"\ndecir mi§a\"a{1}\" + mia\"b\"\n");
+    let texts = [("main.urx", main), ("util.urx", util)];
+    let changed = e.renamed(&place, "tuya", &texts);
+    assert_eq!(changed["main.urx"], "usar \"util\"\ndecir tuya\"a{1}\" + tuya\"b\"\n");
+    assert!(changed["util.urx"].contains("accion tuya(partes"));
+}

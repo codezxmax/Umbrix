@@ -1,0 +1,10 @@
+import { par, impar } from './lib/par.js';
+import def from './lib/def.mjs';
+import * as todo from './lib/def.mjs';
+import './lib/efecto.js';
+export { par } from './lib/par.js';
+const contar = def(3);
+console.log(par(10), impar(7), contar(), contar(), todo.VERSION);
+for (const [k, v] of Object.entries(todo.mapa)) console.log(k, v);
+const otro = { par, impar: 5 };
+console.log(otro.par(3), otro.impar);

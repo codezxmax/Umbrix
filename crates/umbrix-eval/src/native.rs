@@ -1,6 +1,7 @@
 //! Handle to a function of the native catalogue: a number, so copying and comparing it
 //! costs nothing.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 use umbrix_ast::natives::NATIVES;
 
@@ -23,6 +24,8 @@ pub enum Hot {
     Sqrt,
     Abs,
     Floor,
+    /// Any of the module `tensor`.
+    Tensor,
     /// Any other one.
     No,
 }
@@ -57,6 +60,7 @@ fn table() -> &'static [Entry] {
                     "math.sqrt" => Hot::Sqrt,
                     "math.abs" => Hot::Abs,
                     "math.floor" => Hot::Floor,
+                    _ if n.module == "tensor" => Hot::Tensor,
                     _ => Hot::No,
                 };
                 Entry { full_name, hot }
@@ -77,6 +81,22 @@ impl Native {
         Some(Self::at(at))
     }
 
+    /// Its position in the catalogue.
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    /// The function of `tensor` called like that.
+    pub fn of_tensors(name: &str) -> Option<Self> {
+        static FOUND: OnceLock<HashMap<&str, Native>> = OnceLock::new();
+        let all = FOUND.get_or_init(|| {
+            let numbered = (0..).map(Self::at).zip(NATIVES);
+            let ours = numbered.filter(|(_, n)| n.module == "tensor");
+            ours.map(|(native, n)| (n.name, native)).collect()
+        });
+        all.get(name).copied()
+    }
+
     /// Without its module.
     pub fn name(self) -> &'static str {
         NATIVES[self.0 as usize].name
@@ -85,6 +105,14 @@ impl Native {
     /// `len` or `math.sqrt`.
     pub fn full_name(self) -> &'static str {
         &table()[self.0 as usize].full_name
+    }
+
+    /// The most arguments it takes.
+    pub fn accepted(self) -> usize {
+        match NATIVES[self.0 as usize].ty() {
+            umbrix_ast::Type::Act { params, .. } if !NATIVES[self.0 as usize].is_variadic() => params.len(),
+            _ => usize::MAX,
+        }
     }
 
     pub fn hot(self) -> Hot {

@@ -1,0 +1,47 @@
+# std/qr. Los códigos de estas pruebas se comprobaron con un lector de otro programa (ZXing), en
+# las 40 versiones y los 4 niveles: aquí se guarda su huella para notar cualquier cambio.
+usar "std/test"
+usar "std/qr"
+
+accion huella(c: any) -> text => cortar(bytes.sha256(c), 0, 16)
+
+fijo web_qr = qr_crear("https://ejemplo.com")
+test_igual("versión y nivel", [web_qr.version, web_qr.nivel, web_qr.tamano], [2, "M", 25])
+test_igual("cuadro de la esquina", map(0..7, \y => join(map(0..8, \x => si web_qr.oscuro(x, y) { "#" } sino { "." }), "")),
+    ["#######.", "#.....#.", "#.###.#.", "#.###.#.", "#.###.#.", "#.....#.", "#######."])
+test_igual("fuera es claro", [web_qr.oscuro(-1, 0), web_qr.oscuro(0, 25)], [falso, falso])
+fijo textos = ["https://ejemplo.com", "HOLA MUNDO 123", "0123456789012", "Peñalolén 😀", "x"]
+test_igual("modos", map(textos, \t => qr_crear(t, "H").version), [3, 2, 1, 3, 1])
+test_igual("huellas", map(textos, \t => huella(qr_crear(t, "H").puntos)),
+    ["07e61a457ad6b969", "eb5f7b7077000750", "63e5ce25f5f73d88", "2e9c1c3ae62f2493", "981ce0b3c142f6ed"])
+
+# Lo máximo que cabe, según el estándar.
+fijo repetir = \c, n => join(map(0..n, \_i => c), "")
+test_igual("máximos de la versión 5", map([["1", 255], ["A", 154], ["a", 106]], \m => qr_crear(repetir(m[0], m[1]), "L").version), [5, 5, 5])
+test_igual("uno más pasa a la 6", map([["1", 256], ["A", 155], ["a", 107]], \m => qr_crear(repetir(m[0], m[1]), "L").version), [6, 6, 6])
+test_falla("no cabe en ninguno", \() => qr_crear(repetir("a", 2954), "L"), "no cabe en un QR")
+test_falla("no cabe en esa versión", \() => qr_crear(repetir("a", 100), "M", version: 2), "de versión 2 y nivel M")
+test_falla("nivel", \() => qr_crear("a", "Z"), "El nivel de un QR")
+test_falla("vacío", \() => qr_crear(""), "algún contenido")
+
+test_igual("wifi", qr_wifi("Mi; red", "cla\\ve"), "WIFI:T:WPA;S:Mi\\; red;P:cla\\\\ve;;")
+test_igual("contacto", qr_contacto("Ana", telefono: "+56 9 1234", correo: "a@b.cl"), "MECARD:N:Ana;TEL:+56 9 1234;EMAIL:a@b.cl;;")
+
+# ---------- Formatos ----------
+fijo svg = web_qr.svg(100, color: "\"><script>")
+test_verdad("el svg no deja pasar código", !contains(svg, "<script>") && starts_with(svg, "<svg "))
+fijo foto = web_qr.png(2, margen: 1)
+test_igual("png", [cortar(foto, 1, 4), bytes.entero(foto, 16, 4, verdadero)], [bytes.de_texto("PNG"), 54])
+test_igual("terminal", [len(split(web_qr.terminal(), "\n")), len(split(web_qr.terminal(), "\n")[0])], [15, 29])
+
+# ---------- Códigos de barras ----------
+test_igual("dígitos", [barras_digito("780123456789"), barras_digito("978030640615"), barras_digito("7351353")], [4, 7, 7])
+test_igual("ean13", [barras_ean13("5901234123457").contenido, len(barras_ean13("590123412345").rayas)], ["5901234123457", 95])
+test_igual("rayas de ean13", join(barras_ean13("5901234123457").rayas, ""), "10100010110100111011001100100110111101001110101010110011011011001000010101110010011101000100101")
+test_falla("dígito equivocado", \() => barras_ean13("5901234123458"), "debería ser 7")
+test_falla("no son cifras", \() => barras_ean13("abc"), "tiene 12 cifras")
+test_igual("ean8", [barras_ean8("9638507").contenido, len(barras_ean8("96385074").rayas)], ["96385074", 67])
+test_igual("code 128", map(["Wikipedia", "123456", "A1"], \t => len(barras_128(t).rayas)), [134, 68, 57])
+test_falla("code 128 con tildes", \() => barras_128("año"), "sin tilde")
+
+test_resumen()

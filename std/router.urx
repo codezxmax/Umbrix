@@ -21,7 +21,7 @@ accion router_delete(r: any, ruta: text, handler: any) => __router_agregar(r, "D
 # detalles están en std/ws.
 accion router_ws(r: any, ruta: text, acciones: any) => __router_agregar(r, "WS", ruta, acciones)
 
-# Las opciones son las de web.serve(): { cors, proxy, solo_local }.
+# Las opciones son las de web.serve(): { cors, proxy, solo_local, obreros, max_mb, direccion, cabeceras }.
 accion router_iniciar(r: any, puerto: int, opciones: map = {}) {
     web.serve(puerto, r, opciones)
 }

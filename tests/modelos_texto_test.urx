@@ -1,0 +1,89 @@
+# std/tokens y std/conversaciones.
+usar "std/test"
+usar "std/tokens"
+usar "std/conversaciones"
+
+accion error_de(tarea: accion) -> text => intentar(tarea).error
+
+# ---------- Piezas ----------
+fijo libro = join(map(0..30, \_i => "el perro come y el gato come. ¡Ñandú 🐦!\n"), "")
+fijo t = tokens_entrenar(libro, tamano: 300, especiales: ["<fin>"])
+test_verdad("junta lo que se repite", len(t.codificar("el perro come")) <= 3)
+bucle texto en [libro, "", " ", "Otra cosa: 中文, 7 días\t\r\n\n  fin ", "a\0b", "👩‍👩‍👧 ﷽"] {
+    test_igual("vuelve igual: {cortar(json.stringify(texto), 0, 20)}", t.decodificar(t.codificar(texto)) == texto, verdadero)
+}
+test_igual("los primeros 256 son bytes", tokens_entrenar("", tamano: 256).codificar("aé"), [97, 195, 169])
+test_igual("las uniones salen en orden", tokens_entrenar("abab abab", tamano: 258).uniones, [[97, 98], [256, 256]])
+test_igual("lo escrito por una persona no es especial", [contains(t.codificar("hola<fin>"), t.especial("<fin>")), t.codificar("<fin>", verdadero)], [falso, [t.tamano() - 1]])
+test_igual("lo especial se decodifica", t.decodificar(t.codificar("a<fin>b", verdadero)), "a<fin>b")
+test_igual("una letra a medias no falla", t.decodificar([195, 65]), caracter(0xFFFD) + "A")
+test_contiene("una pieza que no existe", error_de(\() => t.decodificar([99999])), "La pieza 99999 no existe")
+fijo ARCHIVO = "tests/.piezas_test.json"
+t.guardar(ARCHIVO)
+test_igual("guardar y cargar", tokens_cargar(ARCHIVO).codificar(libro), t.codificar(libro))
+accion error_con(contenido: any) -> text {
+    fs.write(ARCHIVO, json.stringify(contenido))
+    dar error_de(\() => tokens_cargar(ARCHIVO))
+}
+test_contiene("otro archivo", error_con({ a: 1 }), "no es un archivo de piezas")
+test_contiene("uniones imposibles", error_con({ formato: "umbrix-tokens", version: 1, uniones: [[97, 400]], especiales: [] }), "piezas que no existen")
+test_contiene("una unión que crece sin fin", error_con({ formato: "umbrix-tokens", version: 1, uniones: map(0..60, \i => [si i == 0 { 97 } sino { 255 + i }, si i == 0 { 97 } sino { 255 + i }]), especiales: [] }), "demasiado larga")
+fs.remove(ARCHIVO)
+test_verdad("la cuenta aproximada crece con el texto", tokens_aproximados("Hola, ¿cómo estás?") >= 5 && tokens_aproximados("") == 0)
+
+# ---------- Leer conversaciones ----------
+fijo CINCO = """
+    \{"messages":[\{"role":"system","content":"Sé breve"},\{"role":"user","content":"Hola"},\{"role":"assistant","content":"¡Hola!"}]}
+    \{"systemInstruction":\{"parts":[\{"text":"Sé breve"}]},"contents":[\{"role":"user","parts":[\{"text":"Hola"}]},\{"role":"model","parts":[\{"text":"¡Hola!"}]}]}
+    \{"conversations":[\{"from":"system","value":"Sé breve"},\{"from":"human","value":"Hola"},\{"from":"gpt","value":"¡Hola!"}]}
+    \{"prompt":"Hola","completion":"¡Hola!"}
+    \{"instruction":"Suma","input":"2 y 2","output":"4"}
+    """
+fijo leidas = conversaciones_de_texto(CINCO)
+test_igual("reconoce cada formato", map(leidas, \c => c.formato), ["mensajes", "gemini", "sharegpt", "pregunta", "instruccion"])
+test_igual("los tres primeros dicen lo mismo", [leidas[1].mensajes, leidas[2].mensajes], [leidas[0].mensajes, leidas[0].mensajes])
+test_igual("la instrucción lleva sus datos", leidas[4].mensajes[0].texto, "Suma\n\n2 y 2")
+bucle formato en ["mensajes", "gemini", "sharegpt"] {
+    fijo vuelta = conversaciones_de_texto(conversaciones_a_texto(leidas, formato))
+    test_igual("ida y vuelta en {formato}", map(vuelta, \c => c.mensajes), map(leidas, \c => c.mensajes))
+}
+test_contiene("un formato que no alcanza", error_de(\() => conversaciones_a_texto([Conversacion { linea: 7, mensajes: [{ rol: "persona", texto: "a" }] }], "pregunta")), "línea 7")
+fijo herramientas = '''{"messages":[{"role":"user","content":"clima"},{"role":"assistant","content":null,"tool_calls":[{"id":"1"}]},{"role":"tool","content":"sol","tool_call_id":"1"},{"role":"assistant","content":"Hay sol","weight":1}],"tools":[{"type":"function"}]}'''
+fijo con_herramientas = json.parse(conversaciones_a_texto(conversaciones_de_texto(herramientas)))
+test_igual("conserva las herramientas", [con_herramientas.tools, con_herramientas.messages[1].tool_calls, con_herramientas.messages[3].weight], [[{ type: "function" }], [{ id: "1" }], 1])
+
+# ---------- Revisar ----------
+accion problema(linea: text) -> text {
+    fijo r = conversaciones_revisar(conversaciones_de_texto(linea), { minimo: 1 })
+    dar join(map([...r.errores, ...r.avisos], \e => e.problema), "; ")
+}
+test_contiene("JSON roto", problema("\{\"messages\":["), "JSON")
+test_contiene("no es un objeto", problema("[1]"), "entre llaves")
+test_contiene("un rol inventado", problema("\{\"messages\":[\{\"role\":\"jefe\",\"content\":\"a\"}]}"), "el rol 'jefe' no existe")
+test_contiene("sin respuesta", problema("\{\"messages\":[\{\"role\":\"user\",\"content\":\"a\"}]}"), "ninguna respuesta")
+test_contiene("mensaje vacío", problema("\{\"messages\":[\{\"role\":\"user\",\"content\":\" \"},\{\"role\":\"assistant\",\"content\":\"a\"}]}"), "el mensaje 1 está vacío")
+test_contiene("formato desconocido", problema("\{\"texto\":\"a\"}"), "no se reconoce el formato")
+test_contiene("un contenido que no es texto", problema("\{\"messages\":[\{\"role\":\"user\",\"content\":5}]}"), "debe ser un texto")
+fijo muchas = conversaciones_crear(map(0..30, \i => { pregunta: "¿Cuánto es {i} más 1?", respuesta: "{i + 1}" }), "Eres amable")
+fijo revisadas = conversaciones_revisar(muchas)
+test_igual("un archivo bueno", [revisadas.sirve(), revisadas.avisos, revisadas.repetidas, revisadas.personales], [verdadero, [], [], []])
+test_contiene("pocas", conversaciones_revisar(cortar(muchas, 0, 3)).informe(), "al menos 10")
+test_contiene("mezcla de formatos", conversaciones_revisar(leidas, { minimo: 1 }).informe(), "mezcla formatos")
+test_contiene("demasiado largas", conversaciones_revisar(muchas, { max_tokens: 5 }).informe(), "el máximo es 5")
+fijo dobles = conversaciones_de_texto("\{\"prompt\":\"Hola\",\"completion\":\"Sí\"}\n\{\"prompt\":\"¡HOLA! \",\"completion\":\"sí.\"}")
+test_igual("repetidas aunque cambien los signos", [conversaciones_revisar(dobles).repetidas, len(conversaciones_unicas(dobles))], [[[1, 2]], 1])
+
+fijo partes = conversaciones_dividir([...muchas, ...muchas], 0.2, 1)
+fijo en_validar = map(partes.validar, \c => c.texto())
+test_igual("divide sin perder ninguna", [len(partes.entrenar) + len(partes.validar), len(partes.validar)], [60, 12])
+test_igual("las repetidas quedan del mismo lado", len(filter(partes.entrenar, \c => contains(en_validar, c.texto()))), 0)
+
+# ---------- Datos personales ----------
+accion tipos(texto: text) -> [any] => map(personales_buscar(texto), \p => p.tipo)
+test_igual("los encuentra", tipos("ana.p+1@correo.cl, 12.345.678-5, 12345678Z, X1234567L, 111.444.777-35, 20-12345678-6, 4111 1111 1111 1111, +56 9 1234 5678, GODE561231HDFRRN09"), ["correo", "RUT", "DNI", "DNI", "CPF", "CUIT", "tarjeta", "teléfono", "CURP"])
+test_igual("no ve lo que no hay", tipos("El 2024-01-15 pagué $1.234.567.890 por 3 cosas; versión 1.2.3.4, IP 192.168.1.10, ISBN 978-3-16-148410-0, 12.345.678-9 y a@b"), [])
+test_igual("los oculta", personales_ocultar("Soy Ñico (nico@x.cl) y mi RUT es 12.345.678-5."), "Soy Ñico ([CORREO]) y mi RUT es [RUT].")
+fijo oculta = conversaciones_ocultar(conversaciones_de_texto("\{\"messages\":[\{\"role\":\"assistant\",\"content\":\"a@x.cl\",\"tool_calls\":[\{\"para\":\"b@x.cl\",\"n\":912345678}]}]}"))
+test_igual("también en las herramientas", [oculta[0].mensajes[0].texto, oculta[0].mensajes[0].extra.tool_calls[0]], ["[CORREO]", { para: "[CORREO]", n: "[TELÉFONO]" }])
+
+test_resumen()

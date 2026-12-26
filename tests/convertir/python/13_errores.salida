@@ -1,0 +1,15 @@
+2.0 no se puede
+bien: 12
+listo
+mal: invalid literal for int() with base 10: 'x1'
+listo
+bien: 7
+listo
+índice: list index out of range
+clave: 'b'
+afuera: adentro RuntimeError
+5
+tipo: se esperaba un entero
+afirmación: debe ser positivo
+siempre
+valor

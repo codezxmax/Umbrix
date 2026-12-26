@@ -1,25 +1,35 @@
 ###
-  std/result.urx — Manejo de errores explícito estilo Result<T, E> de Rust en puro .urx
+  std/result.urx — Resultados que dicen si todo salió bien, estilo Result<T, E> de Rust
+
+    accion dividir(a: int, b: int) -> Result<int, text> {
+        si b == 0 => dar err("No se puede dividir por cero")
+        dar ok(a / b)
+    }
+    fijo r = dividir(7, 2)
+    si es_ok(r) { decir r.valor + 1 } sino { decir r.error }
 ###
 
-accion ok(valor: any) => { ok: verdadero, valor: valor, error: "" }
-accion err(mensaje: text) => { ok: falso, valor: 0, error: mensaje }
+# 'valor' solo sirve si 'ok' es verdadero, y 'error' si es falso.
+estructura Result<T, E> { ok: bool, valor: T, error: E }
+
+accion ok<T>(valor: T) -> Result<T, text> => Result { ok: verdadero, valor: valor, error: "" }
+accion err(mensaje: text) -> Result<any, text> => Result { ok: falso, valor: nulo, error: mensaje }
 
 accion es_ok(res: any) -> bool => res.ok == verdadero
 accion es_err(res: any) -> bool => res.ok == falso
 
-accion obtener_o(res: any, defecto: any) {
+accion obtener_o<T, E>(res: Result<T, E>, defecto: T) -> T {
     si res.ok => dar res.valor
     dar defecto
 }
 
 # El valor, o el error convertido en un fallo que se puede rescatar con ??.
-accion obtener(res: any) {
+accion obtener<T, E>(res: Result<T, E>) -> T {
     si res.ok => dar res.valor
-    dar fallar(res.error)
+    dar fallar(text(res.error))
 }
 
-accion map_ok(res: any, transformacion: any) {
+accion map_ok<T, U>(res: Result<T, text>, transformacion: accion(T) -> U) -> Result<U, text> {
     si res.ok => dar ok(transformacion(res.valor))
-    dar res
+    dar err(res.error)
 }

@@ -69,17 +69,16 @@ fn list(items: Vec<Value>) -> Value {
 }
 
 pub fn keys_and_values(v: &Value) -> Result<Vec<(Text, Value)>, String> {
-    let fields = match v {
-        Value::Map(m) => &**m,
-        Value::Shape(s) => &s.fields,
-        other => return Err(format!("Se esperaba un mapa, no '{}'", other.type_name())),
-    };
-    let fields = fields.borrow();
-    Ok(fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+    let own = |(k, v): (&Text, &Value)| (k.clone(), v.clone());
+    match v {
+        Value::Map(m) => Ok(m.borrow().iter().map(own).collect()),
+        Value::Shape(s) => Ok(s.view().iter().map(own).collect()),
+        other => Err(format!("Se esperaba un mapa, no '{}'", other.type_name())),
+    }
 }
 
 /// Turns a position that may count from the end into a valid boundary.
-fn boundary(at: i64, len: usize) -> usize {
+pub(crate) fn boundary(at: i64, len: usize) -> usize {
     let at = if at < 0 {
         at.saturating_add(len as i64).max(0)
     } else {
@@ -90,6 +89,9 @@ fn boundary(at: i64, len: usize) -> usize {
 
 /// `slice(x, start, end)`: `end` is not included; negative positions count from the end.
 pub fn slice(v: &Value, start: i64, end: Option<i64>) -> Result<Value, String> {
+    if let Value::Tensor(t) = v {
+        return crate::tensor::rows(t, start, end);
+    }
     let range = |len: usize| {
         let from = boundary(start, len);
         from..boundary(end.unwrap_or(len as i64), len).max(from)
@@ -103,6 +105,10 @@ pub fn slice(v: &Value, start: i64, end: Option<i64>) -> Result<Value, String> {
             let range = range(s.char_count());
             Ok(Value::Text(s.slice(range.start, range.end)))
         }
+        Value::Bytes(b) => {
+            let b = b.borrow();
+            Ok(crate::bytes::new(b[range(b.len())].to_vec()))
+        }
         other => Err(format!(
             "cortar() necesita un texto o una lista, no '{}'",
             other.type_name()
@@ -114,6 +120,11 @@ pub fn slice(v: &Value, start: i64, end: Option<i64>) -> Result<Value, String> {
 pub fn index_of(v: &Value, target: &Value) -> Result<i64, String> {
     let found = match (v, target) {
         (Value::List(l), _) => l.borrow().iter().position(|x| x.equals(target)),
+        (Value::Bytes(b), Value::Int(n)) => b.borrow().iter().position(|x| i64::from(*x) == *n),
+        (Value::Bytes(b), Value::Bytes(what)) => {
+            let (b, what) = (b.borrow(), what.borrow());
+            (0..(b.len() + 1).saturating_sub(what.len())).find(|at| b[*at..].starts_with(&what))
+        }
         (Value::Text(s), Value::Text(t)) => s.find(t.as_str()).map(|at| s[..at].chars().count()),
         _ => {
             return Err(format!(
@@ -138,6 +149,13 @@ pub fn remove(v: &Value, key: &Value) -> Result<Value, String> {
             match usize::try_from(*i) {
                 Ok(i) if i < l.len() => Ok(l.remove(i)),
                 _ => Err(format!("Índice {} fuera de rango (longitud {})", i, l.len())),
+            }
+        }
+        (Value::Bytes(b), Value::Int(i)) => {
+            let mut b = b.borrow_mut();
+            match usize::try_from(*i) {
+                Ok(i) if i < b.len() => Ok(Value::Int(i64::from(b.remove(i)))),
+                _ => Err(format!("Índice {} fuera de rango (longitud {})", i, b.len())),
             }
         }
         _ => Err(format!(

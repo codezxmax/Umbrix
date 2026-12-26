@@ -48,10 +48,39 @@ accion recoger(motivo: text) -> Aviso {
     dar aviso
 }
 
+# Si un texto es como un patrón, donde '…' vale por cualquier cosa.
+accion _se_parece(patron: text, texto: text) -> bool {
+    fijo partes = split(patron, "…")
+    si !starts_with(texto, partes[0]) { dar falso }
+    si len(partes) == 1 { dar texto == patron }
+    dato resto = cortar(texto, len(partes[0]))
+    bucle parte en cortar(partes, 1, len(partes) - 1) {
+        fijo lugar = posicion(resto, parte)
+        si lugar < 0 { dar falso }
+        resto = cortar(resto, lugar + len(parte))
+    }
+    dar ends_with(resto, partes[len(partes) - 1])
+}
+
+# El código de un aviso, como 'U0301', con el que 'umbrix explicar' da su explicación.
+accion codigo_de(aviso: Aviso) -> text {
+    fijo letra = segun aviso.clase {
+        "Error léxico" => "l"
+        "Error de sintaxis" => "s"
+        _ => "t"
+    }
+    bucle linea en lineas(umbrix.recurso("codigos.txt")) {
+        si trim(linea) == "" || starts_with(linea, "#") { seguir }
+        fijo [codigo, clases, ...patron] = map(split(linea, "|"), trim)
+        si contains(clases, letra) && _se_parece(join(patron, "|"), aviso.mensaje) { dar codigo }
+    }
+    dar "U0000"
+}
+
 # El aviso con la línea del código y una marca debajo de lo que falla.
 accion mostrar_aviso(aviso: Aviso, archivo: text, codigo: text) -> text {
     fijo { linea, columna, desde, hasta } = aviso.lugar
-    fijo partes = ["{aviso.clase}: {aviso.mensaje}", "  --> {archivo}:{linea}:{columna}"]
+    fijo partes = ["{aviso.clase}: {aviso.mensaje}", "  --> {archivo}:{linea}:{columna} [{codigo_de(aviso)}]"]
     fijo renglones = lineas(codigo)
     si linea < len(renglones) || (linea == len(renglones) && renglones[linea - 1] != "") {
         fijo renglon = replace(renglones[linea - 1], "\r", "")

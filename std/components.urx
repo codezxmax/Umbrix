@@ -1,5 +1,6 @@
 ###
   std/components.urx — Componentes UI Avanzados (Modales, Alertas, Toasts, Tablas, Pricing) en puro .urx
+  Los textos se escapan solos. El cuerpo de una ventana es HTML: escríbelo con html"...".
 ###
 
 accion ui_alerta(tipo: text, mensaje: text) -> text {
@@ -8,7 +9,7 @@ accion ui_alerta(tipo: text, mensaje: text) -> text {
 }
 
 # Se abre con document.getElementById(id).style.display = 'grid'.
-accion ui_modal(id: text, titulo: text, cuerpo: text) -> text =>
+accion ui_modal(id: text, titulo: text, cuerpo: any) -> text =>
     "<div id=\"{web.escape(id)}\" style=\"display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);backdrop-filter:blur(6px);place-items:center;z-index:999;\"><div class=\"ux-glass\" style=\"max-width:520px;width:92%;\"><div style=\"display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;\"><strong>{web.escape(titulo)}</strong><button class=\"ux-btn ux-btn-ghost\" onclick=\"this.parentElement.parentElement.parentElement.style.display='none'\">✕</button></div><div>{cuerpo}</div></div></div>"
 
 accion ui_precio_card(plan: text, precio: text, beneficios: any, destacado: bool) -> text {

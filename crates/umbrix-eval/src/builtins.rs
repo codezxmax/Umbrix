@@ -2,16 +2,17 @@
 
 use crate::channel::{Channel, Received, Turn};
 use crate::exec::{fail, too_big, Fail, Res};
+use crate::remote::object;
 use crate::snapshot::Snapshot;
 use crate::text::Text;
 use crate::value::Value;
 use crate::value_map::ValueMap;
-use crate::{basics, collections, stdlib, Interpreter};
+use crate::{basics, bytes, collections, image, permissions, stdlib, xml, Interpreter};
 use std::cmp::Ordering;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::Duration;
-use umbrix_ast::Span;
+use umbrix_ast::{codes, Span};
 
 /// Numbers of a range, produced one by one.
 pub struct Numbers {
@@ -42,6 +43,10 @@ impl Numbers {
             }
         }
         let [next, end, step] = ints;
+        Self::of(next, end, step, matches!(args.get(3), Some(Value::Bool(true))))
+    }
+
+    pub fn of(next: i64, end: i64, step: i64, with_end: bool) -> Result<Self, String> {
         if step == 0 {
             return Err("El paso de un rango no puede ser 0".into());
         }
@@ -49,7 +54,7 @@ impl Numbers {
             next,
             end,
             step,
-            with_end: matches!(args.get(3), Some(Value::Bool(true))),
+            with_end,
             done: false,
         })
     }
@@ -89,6 +94,29 @@ impl Iterator for Numbers {
     }
 }
 
+#[cold]
+pub(crate) fn not_a_filter(given: &Value, span: Span) -> Fail {
+    fail(
+        format!(
+            "La acción de filter() debe dar 'bool', no '{}'",
+            given.type_name()
+        ),
+        span,
+    )
+}
+
+/// Natives that read a value of bytes as the list of its numbers.
+const ON_LISTS: [&str; 7] = ["map", "filter", "reduce", "sum", "sort", "sort_by", "join"];
+
+fn bytes_as_list(args: &[Value]) -> Vec<Value> {
+    let mut args = args.to_vec();
+    if let Some(Value::Bytes(b)) = args.first() {
+        let list = b.borrow().iter().map(|b| Value::Int(i64::from(*b))).collect();
+        args[0] = Value::list(list);
+    }
+    args
+}
+
 impl Interpreter {
     pub(crate) fn emit_line(&mut self, text: &str) {
         if let Some(buf) = &mut self.captured_output {
@@ -99,17 +127,42 @@ impl Interpreter {
         }
     }
 
-    pub(crate) fn call_builtin(&mut self, name: &str, args: Vec<Value>, span: Span) -> Res<Value> {
-        if let Some(result) = self.call_own(name, &args, span) {
+    pub(crate) fn call_builtin(&mut self, name: &str, args: &[Value], span: Span) -> Res<Value> {
+        let _turn = permissions::check(name, args, span).map_err(Box::new)?;
+        let listed;
+        let args = match args.first() {
+            Some(Value::Bytes(_)) if ON_LISTS.contains(&name) => {
+                listed = bytes_as_list(args);
+                &listed[..]
+            }
+            _ => args,
+        };
+        if let Some(result) = self.call_own(name, args, span) {
             return result;
         }
-        if let Some(result) = basics::call(name, &args) {
+        // Before the usual ones, which do not know what to do with objects of others.
+        if let Some(result) = self.call_remote(name, args, span) {
+            return result;
+        }
+        if let Some(result) = basics::call(name, args) {
             return result.map_err(|e| fail(e, span));
         }
-        if let Some(result) = stdlib::call_stdlib(name, &args, span) {
+        let of_modules = bytes::call(name, args)
+            .or_else(|| xml::call(name, args))
+            .or_else(|| image::call(name, args));
+        if let Some(result) = of_modules {
+            return result.map_err(|e| fail(e, span));
+        }
+        if let Some(result) = stdlib::call_stdlib(name, args, span) {
             return result.map_err(Box::new);
         }
-        Err(fail(format!("Argumentos inválidos para {}()", name), span))
+        let message = basics::misfit(name, args)
+            .unwrap_or_else(|| format!("Argumentos inválidos para {}()", name));
+        let mut e = fail(message, span);
+        if args.iter().any(|v| object(v).is_some()) {
+            e.hint = Some("Hay un objeto de otro lenguaje: cópialo a Umbrix con externo.valor(x)".into());
+        }
+        Err(e)
     }
 
     fn call_own(&mut self, name: &str, args: &[Value], span: Span) -> Option<Res<Value>> {
@@ -117,6 +170,9 @@ impl Interpreter {
         Some(match (name, args) {
             ("http.serve" | "web.serve", _) => self.serve_http(args, span),
             ("os.exit", _) => self.exit(args, span),
+            ("http.stream", _) => self.http_stream(args, span),
+            ("umbrix.firma", [Value::Action(action)]) => Ok(describe_action(&action.proto)),
+            ("umbrix.firma", _) => Err(no("umbrix.firma() requiere una acción escrita en Umbrix".into())),
             ("lienzo.abrir", _) => self.open_canvas(args, span),
             _ if name.starts_with("lienzo.") => Err(no(format!(
                 "{}() dibuja en una página: abre antes el lienzo con lienzo.abrir(ancho, alto)",
@@ -147,6 +203,20 @@ impl Interpreter {
                 }
             }
             ("text", [v]) => self.show(v, span).map(Value::text),
+            ("web.escape", [v]) => self
+                .show(v, span)
+                .map(|t| Value::text(stdlib::escape_html(&t))),
+            // The `Html` of std/html, or any other shape that knows how to be a text.
+            ("web.html", [v @ Value::Shape(s)])
+                if s.def.method_named(["a_texto", "to_text"]).is_some() =>
+            {
+                self.show(v, span).and_then(|t| {
+                    let page = [Value::text(t)];
+                    stdlib::call_stdlib(name, &page, span)
+                        .expect("it is in the catalogue")
+                        .map_err(Box::new)
+                })
+            }
             // Shapes may decide what they are equal to.
             ("contains" | "index_of", [Value::List(l), target])
                 if target.address().is_some()
@@ -169,10 +239,14 @@ impl Interpreter {
             }
             ("format", [v, Value::Text(spec)]) => self.format_value(v, spec, span),
             ("wait", [task]) => self.wait_for(task, span),
-            ("fail", [message]) => Err(no(match self.show(message, span) {
-                Ok(m) => m,
-                Err(e) => return Some(Err(e)),
-            })),
+            ("fail", [message]) => Err(match self.show(message, span) {
+                Ok(m) => {
+                    let mut asked = no(m);
+                    asked.known_code = codes::ASKED;
+                    asked
+                }
+                Err(e) => e,
+            }),
             ("attempt", [action]) => {
                 let (ok, value, error) = match self.invoke_value(action, Vec::new(), span) {
                     Ok(v) => (true, v, String::new()),
@@ -200,12 +274,7 @@ impl Interpreter {
                     match self.apply(action, item.clone(), span) {
                         Ok(Value::Bool(true)) => out.push(item),
                         Ok(Value::Bool(false)) => {}
-                        Ok(other) => {
-                            return Some(Err(no(format!(
-                                "La acción de filter() debe dar 'bool', no '{}'",
-                                other.type_name()
-                            ))))
-                        }
+                        Ok(other) => return Some(Err(not_a_filter(&other, span))),
                         Err(e) => return Some(Err(e)),
                     }
                 }
@@ -274,10 +343,44 @@ impl Interpreter {
         })
     }
 
+    /// `http.stream(metodo, url, opciones, al_recibir)`
+    fn http_stream(&mut self, args: &[Value], span: Span) -> Res<Value> {
+        let (method, url, options, action) = match args {
+            [Value::Text(m), Value::Text(u), Value::Map(o), rest @ ..] => (m, u, o, rest.first()),
+            _ => return Err(fail("http.stream() requiere un método, una dirección y un mapa de opciones", span)),
+        };
+        let option = |key: &str| options.borrow().get(key).cloned();
+        let timeout = match option("timeout") {
+            Some(Value::Int(n)) => Some(n as f64),
+            Some(Value::Float(n)) => Some(n),
+            _ => None,
+        };
+        let action = action.filter(|a| !matches!(a, Value::Void)).cloned();
+        let mut on_line = |line: String| -> Res<bool> {
+            let action = action.as_ref().expect("only used with an action");
+            let answer = self.apply(action, Value::text(line), span)?;
+            Ok(!matches!(answer, Value::Bool(false)))
+        };
+        let on_line: Option<&mut dyn FnMut(String) -> Res<bool>> =
+            if action.is_some() { Some(&mut on_line) } else { None };
+        let reply = crate::http::stream(
+            method,
+            url,
+            option("body").as_ref(),
+            option("headers").as_ref(),
+            timeout,
+            on_line,
+        );
+        match reply {
+            Ok(reply) => reply.map(crate::http::Reply::into_value),
+            Err(e) => Err(fail(format!("http.stream('{}') falló: {}", url, e), span)),
+        }
+    }
+
     /// Calls an action with one argument.
     fn apply(&mut self, action: &Value, v: Value, span: Span) -> Res<Value> {
         self.stack.push(v);
-        self.invoke(action, 1, span)
+        self.invoke(action, 1, &span)
     }
 
     fn joined(&mut self, args: &[Value], span: Span) -> Res<String> {
@@ -393,6 +496,22 @@ impl Interpreter {
         }
         Ok(Value::list(sorted.into_iter().map(|(_, v)| v).collect()))
     }
+}
+
+/// What `umbrix.firma` tells of an action.
+fn describe_action(proto: &crate::ir::Proto) -> Value {
+    let params = proto.params.iter().skip(usize::from(proto.is_method)).map(|p| {
+        let ty = p.ty.as_ref().map_or("any".to_string(), |t| crate::link::plain_name(&t.to_string()));
+        Value::map(crate::value_map::ValueMap::from([
+            ("nombre", Value::Text(p.name.clone())),
+            ("tipo", Value::text(ty)),
+            ("opcional", Value::Bool(p.default.is_some())),
+        ]))
+    });
+    Value::map(crate::value_map::ValueMap::from([
+        ("nombre", Value::Text(proto.name.clone())),
+        ("parametros", Value::list(params.collect())),
+    ]))
 }
 
 #[cfg(test)]

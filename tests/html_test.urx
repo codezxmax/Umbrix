@@ -1,0 +1,114 @@
+# html"...": cada dato, según el lugar donde está. Aquí se ataca de las formas conocidas.
+usar "std/test"
+usar "std/html"
+
+fijo malo = "<script>alert(1)</script>"
+
+# ---------- En el texto ----------
+test_igual("se escapa", text(html"<p>{malo}</p>"), "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>")
+test_igual("comillas y &", text(html"<p>{"a\"b'c&d"}</p>"), "<p>a&quot;b&#39;c&amp;d</p>")
+test_igual("lo que ya es Html, no", text(html"<ul>{html"<li>{malo}</li>"}</ul>"), "<ul><li>&lt;script&gt;alert(1)&lt;/script&gt;</li></ul>")
+test_igual("las listas se unen", text(html"<ul>{map(["a", "<b>"], \x => html"<li>{x}</li>")}</ul>"), "<ul><li>a</li><li>&lt;b&gt;</li></ul>")
+test_igual("también las de textos y las de listas", text(html"{["<", [1, html"<br>"]]}"), "&lt;1<br>")
+test_igual("nulo no se ve", text(html"a{nulo}b"), "ab")
+test_igual("números y sí o no", text(html"{1} {2.5} {verdadero} {3.14159:.2}"), "1 2.5 true 3.14")
+test_igual("un mapa que dice ser Html no lo es", text(html"{json.parse("\{\"contenido\": \"<b>\"\}")}"), "\{ contenido: &lt;b&gt; \}")
+test_igual("tildes y emoji", text(html"<p>{"ñandú 🚀 <"}</p>"), "<p>ñandú 🚀 &lt;</p>")
+test_igual("un menor suelto es texto", text(html"1 < {2} y a<3"), "1 < 2 y a<3")
+test_igual("dentro de un textarea", text(html"<textarea>{"</textarea><script>"}</textarea>"), "<textarea>&lt;/textarea&gt;&lt;script&gt;</textarea>")
+
+# ---------- En un atributo ----------
+test_igual("no se puede salir de las comillas", text(html"<p title=\"{"\" onclick=\"x"}\">"), "<p title=\"&quot; onclick=&quot;x\">")
+test_igual("ni de las simples", text(html"<p title='{"' onclick='x"}'>"), "<p title='&#39; onclick=&#39;x'>")
+test_igual("un Html en un atributo es texto", text(html"<p title=\"{html"<b class=\"x\">"}\">"), "<p title=\"&lt;b class=&quot;x&quot;&gt;\">")
+test_igual("una lista de clases", text(html"<p class=\"caja {["a", "b\""]}\" id=\"n{1}-{2}\">"), "<p class=\"caja a b&quot;\" id=\"n1-2\">")
+test_igual("con espacios y saltos", text(html"<p\n  class = \"{1}\"\n  data-x=\"{2}\">"), "<p\n  class = \"1\"\n  data-x=\"2\">")
+test_igual("atributos según algo", text(html"<option{html_atributos({ value: "a\"b", selected: verdadero, disabled: falso, title: nulo })}>"), "<option value=\"a&quot;b\" selected>")
+test_falla("un mapa cualquiera no son atributos", \=> html"<p {{ onclick: "x" }}>", "html_atributos")
+test_falla("ni un texto", \=> html"<p {"onclick=x"}>", "html_atributos")
+test_falla("html_atributos tampoco da eventos", \=> html"<p {html_atributos({ onclick: "x" })}>", "sería código")
+test_falla("ni nombres raros", \=> html"<p {html_atributos({ "a><script": 1 })}>", "no sirve como nombre")
+test_igual("y revisa las direcciones", text(html"<a {html_atributos({ href: "javascript:alert(1)" })}>"), "<a  href=\"about:invalid#direccion-rechazada\">")
+test_falla("van dentro de la etiqueta", \=> html"<p>{html_atributos({ a: 1 })}</p>", "dentro de una etiqueta")
+
+# ---------- Direcciones ----------
+accion enlace(x: any) -> text => cortar(text(html"<a href=\"{x}\">"), 9, -2)
+bucle buena en ["/notas/1", "https://a.cl/b?c=1&d=2#e", "otra.html", "?p=2", "#abajo", "../x", "mailto:a@b.cl", "tel:+569", "//cdn.cl/a", "HTTP://A.CL", ""] {
+    test_igual("pasa {buena}", enlace(buena), web.escape(buena))
+}
+bucle mala en [
+    "javascript:alert(1)", "JaVaScRiPt:alert(1)", " javascript:alert(1)", "java\nscript:alert(1)", "java\tscript:x",
+    "\0javascript:x", caracter(1) + "javascript:x", "vbscript:x", "data:text/html,<script>", "data:text/html;base64,PHN",
+    "javascript&colon;alert(1)" + ":", "file:///etc/passwd", "blob:http://x/y", "about:blank", "intent://x", "view-source:javascript:x"
+] {
+    test_verdad("no pasa {json.stringify(mala)}", starts_with(enlace(mala), "about:invalid"))
+}
+test_igual("en una parte se codifica", text(html"<a href=\"/n/{"a/b c?d#e&f"}/x\">"), "<a href=\"/n/a/b%20c%3Fd%23e%26f/x\">")
+test_igual("en la consulta, todo", text(html"<a href=\"/b?q={"a&b=c/ñ🚀"}&p={2}\">"), "<a href=\"/b?q=a%26b%3Dc%2F%C3%B1%F0%9F%9A%80&p=2\">")
+test_verdad("no sale de su carpeta", contains(text(html"<a href=\"/n/{"../../salir"}\">"), "about:invalid"))
+test_verdad("ni con puntos al final", contains(text(html"<a href=\"/n/{".."}\">"), "about:invalid"))
+test_verdad("ni a otro sitio", contains(text(html"<a href=\"/{"/malo.cl"}\">"), "about:invalid"))
+test_igual("dos valores que juntos son código", text(html"<a href=\"{"java"}{"script:alert(1)"}\">"), "<a href=\"about:invalid#direccion-rechazada\">")
+test_verdad("o con lo escrito", starts_with(text(html"<a href=\"{"javascript"}:alert(1)\">"), "<a href=\"about:invalid"))
+test_verdad("con otro sitio por el medio", contains(text(html"<a href=\"{"javascript:x//"}{"https://a.cl"}\">"), "about:invalid"))
+test_igual("base y resto", text(html"<a href=\"{"https://a.cl"}/u/{"ñ"}\">"), "<a href=\"https://a.cl/u/%C3%B1\">")
+bucle etiqueta en ["<img src=\"", "<form action=\"", "<button formaction=\"", "<iframe src=\"", "<use xlink:href=\"", "<video poster=\""] {
+    test_verdad("también en {etiqueta}", contains(text(html([etiqueta, "\">"], ["javascript:alert(1)"])), "about:invalid"))
+}
+test_igual("una imagen puede ir en la dirección", text(html"<img src=\"{"data:image/png;base64,AAAA"}\">"), "<img src=\"data:image/png;base64,AAAA\">")
+test_verdad("pero no un svg", contains(text(html"<img src=\"{"data:image/svg+xml,<svg>"}\">"), "about:invalid"))
+test_falla("un javascript: escrito a mano tampoco lleva datos", \=> html"<a href=\"javascript:ver('{1}')\">", "sería código")
+# Un script ajeno manda en la página: el dato no elige de dónde viene.
+bucle ajeno en ["https://malo.cl/x.js", "//malo.cl/x.js", "\\\\malo.cl/x.js", "data:text/javascript,x"] {
+    test_verdad("script de {ajeno}", contains(text(html"<script src=\"{ajeno}\"></script>"), "about:invalid") || contains(text(html"<script src=\"{ajeno}\"></script>"), "%5C%5C"))
+}
+test_igual("uno propio sí", text(html"<script src=\"/js/{"a.js"}\"></script>"), "<script src=\"/js/a.js\"></script>")
+test_igual("o de un sitio escrito", text(html"<script src=\"https://cdn.cl/{"a.js"}\"></script>"), "<script src=\"https://cdn.cl/a.js\"></script>")
+test_verdad("el sitio completo, no su comienzo", contains(text(html"<script src=\"https://cdn.cl{".malo.cl/a.js"}\"></script>"), "about:invalid"))
+test_igual("la hoja de estilo propia", text(html"<link rel=\"stylesheet\" href=\"{"/a.css"}\">"), "<link rel=\"stylesheet\" href=\"/a.css\">")
+
+# ---------- Estilos ----------
+accion estilo(x: any) -> text => cortar(text(html"<p style=\"color: {x}\">"), 17, -2)
+bucle buena en ["red", "#ff0000", "rgb(1, 2, 3)", "var(--acento)", "12.5%", "calc(1px + 2em)", "-3px"] { test_igual("estilo {buena}", estilo(buena), buena) }
+bucle mala en ["red;position:fixed", "url(//malo.cl)", "expression(alert(1))", "\\75rl(x)", "red\}body\{", "/*", "image-set(x)", "\"", "URL(x)"] {
+    test_igual("estilo rechazado {mala}", estilo(mala), "estilo-rechazado")
+}
+
+# ---------- Donde no se puede ----------
+test_falla("script", \=> html"<script>var x = \"{malo}\"</script>", "html_datos")
+test_falla("aunque esté en mayúsculas", \=> html"<SCRIPT >var x = {1}</SCRIPT>", "html_datos")
+test_falla("o dentro de un svg", \=> html"<svg><script>{1}</script></svg>", "html_datos")
+test_falla("style", \=> html"<style>a \{ color: {"red"} \}</style>", "var(--color)")
+test_falla("un evento", \=> html"<b onclick=\"f('{1}')\">", "dataset")
+test_falla("un evento en mayúsculas", \=> html"<b OnClick=\"{1}\">", "dataset")
+test_falla("los de otras librerías", \=> html"<b @click=\"{1}\">", "dataset")
+test_falla("sin comillas", \=> html"<b class={1}>", "comillas")
+test_falla("sin comillas, a medias", \=> html"<b class=a{1}>", "comillas")
+test_falla("el nombre de la etiqueta", \=> html"<{"b"}>", "etiqueta")
+test_falla("el del cierre", \=> html"<b></{"b"}>", "etiqueta")
+test_falla("a medias", \=> html"<h{1}>", "etiqueta")
+test_falla("el nombre de un atributo", \=> html"<b data-{1}=\"2\">", "html_atributos")
+test_falla("un comentario", \=> html"<!-- {1} -->", "comentario")
+test_falla("srcdoc", \=> html"<iframe srcdoc=\"{1}\"></iframe>", "srcdoc")
+test_falla("un meta que manda a otra parte", \=> html"<meta http-equiv=\"refresh\" content=\"0;url={1}\">", "redirigir")
+test_falla("en cualquier orden", \=> html"<meta content=\"0;url={1}\" http-equiv=\"refresh\">", "redirigir")
+test_igual("un meta normal", text(html"<meta name=\"description\" content=\"{"a\"b"}\">"), "<meta name=\"description\" content=\"a&quot;b\">")
+test_igual("una animación no cambia un enlace", text(html"<animate attributeName=\"href\" to=\"{"javascript:x"}\"/>"), "<animate attributeName=\"href\" to=\"\"/>")
+test_falla("una etiqueta a medias", \=> html"<a href=\"", "en medio")
+test_falla("un comentario sin cerrar", \=> html"<!-- a", "-->")
+test_falla("un script sin cerrar", \=> html"<script>", "</script>")
+test_igual("lo escrito a mano no cambia", text(html"<!DOCTYPE html><!-- <a href= --><p class=x>a<br/>&amp;</p>"), "<!DOCTYPE html><!-- <a href= --><p class=x>a<br/>&amp;</p>")
+
+# ---------- Lo que ya es seguro ----------
+test_igual("sumar", text(html"<b>1</b>" + html"<i>2</i>"), "<b>1</b><i>2</i>")
+test_falla("sumar un texto no", \=> html"<b>" + "<script>", "Html con Html")
+test_falla("ni al revés", \=> "<script>" + html"<b>", "Html con Html")
+test_igual("unir", text(html_unir(["<", html"<b>"], html"<br>")), "&lt;<br><b>")
+test_igual("confiar en un componente", text(html"<div>{html_confiable(card("<", html"<b>{"<"}</b>"))}</div>"),
+    "<div><div class=\"ux-card\"><h2>&lt;</h2><div class=\"ux-body\"><b>&lt;</b></div></div></div>")
+test_igual("datos para el JavaScript", text(html_datos("x\"", ["</script><!--&"])),
+    "<script type=\"application/json\" id=\"x&quot;\">[\"\\u003c/script\\u003e\\u003c!--\\u0026\"]</script>")
+test_igual("estilo y script propios", text(html_estilo("a>b\{\}") + html_script("f()", "abc")), "<style>a>b\{\}</style><script nonce=\"abc\">f()</script>")
+test_falla("que no se cierren antes", \=> html_script("x = '</SCRIPT>'"), "</script")
+test_igual("en una respuesta", web.html(html"<p>{malo}</p>").body, "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>")
+test_resumen()

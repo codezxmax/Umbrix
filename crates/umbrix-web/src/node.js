@@ -140,6 +140,47 @@ function __runProgram(program, args = [], input = "") {
   ]);
 }
 
+function __readBytes(path, from, count) {
+  if (from === undefined) return new __Bytes(new Uint8Array(__fs.readFileSync(path)));
+  const file = __fs.openSync(path, "r");
+  try {
+    const total = __fs.fstatSync(file).size;
+    const start = from < 0n ? Math.max(0, total + Number(from)) : Math.min(total, Number(from));
+    const out = new Uint8Array(Math.max(0, Math.min(total - start, count === undefined ? total : Number(count))));
+    let at = 0;
+    while (at < out.length) {
+      const n = __fs.readSync(file, out, at, out.length - at, start + at);
+      if (!n) break;
+      at += n;
+    }
+    return new __Bytes(out.subarray(0, at));
+  } finally { __fs.closeSync(file); }
+}
+const __zlib = require("zlib");
+const __COMPRESSIONS = {
+  zlib: ["deflateSync", "inflateSync"], gzip: ["gzipSync", "gunzipSync"], deflate: ["deflateRawSync", "inflateRawSync"],
+};
+const __compression = (name) => __COMPRESSIONS[__want(name, "text", "bytes.comprimir")]
+  ?? __fail(`Compresión desconocida '${name}': usa "zlib", "gzip" o "deflate"`);
+function __compress(v, name = "zlib", level = 6n) {
+  if (typeof level !== "bigint" || level < 0n || level > 9n) __fail("El nivel de compresión va de 0 (nada) a 9 (lo máximo)");
+  return new __Bytes(new Uint8Array(__zlib[__compression(name)[0]](__loose(v, "bytes.comprimir"), { level: Number(level) })));
+}
+function __decompress(v, name = "auto", limit = 104857600n) {
+  const data = __seen(v, "bytes.descomprimir");
+  if (name === "auto" || name === "") {
+    name = data[0] === 0x1f && data[1] === 0x8b ? "gzip"
+      : (data[0] & 15) === 8 && data[0] >> 4 <= 7 && (data[0] * 256 + data[1]) % 31 === 0 ? "zlib" : "deflate";
+  }
+  if (typeof limit !== "bigint" || limit < 0n) __fail("El máximo de bytes es un número entero desde 0");
+  const read = __zlib[__compression(name)[1]];
+  try { return new __Bytes(new Uint8Array(read(data, { maxOutputLength: Math.max(1, Number(limit)) }))); } catch (e) {
+    return __fail(e.code === "ERR_BUFFER_TOO_LARGE"
+      ? `Al descomprimir pasa de ${limit} bytes, el máximo permitido. Si confías en los datos, pide un máximo mayor`
+      : `Los datos comprimidos están dañados: ${e.message}`);
+  }
+}
+
 const __host = {
   name: "Node",
   // Someone looking at a terminal wants each line as soon as it is written.
@@ -188,7 +229,15 @@ const __host = {
       rename: __onFile("rename", (from, to) => __fs.renameSync(from, __content(to, "rename"))),
       read_bytes: __onFile("read_bytes", (path) => Array.from(__fs.readFileSync(path), BigInt)),
       write_bytes: __onFile("write_bytes", (path, bytes) => __fs.writeFileSync(path,
-        Uint8Array.from(__want(bytes, "list", "fs.write_bytes"), (b) => typeof b === "bigint" ? Math.min(255, Math.max(0, Number(b))) : 0))),
+        bytes instanceof __Bytes ? bytes.data : Uint8Array.from(__want(bytes, "list", "fs.write_bytes"), (b) => typeof b === "bigint" ? Math.min(255, Math.max(0, Number(b))) : 0))),
+    },
+    bytes: {
+      leer: __onFile("leer", __readBytes, "bytes"),
+      escribir: __onFile("escribir", (path, v, atEnd) => {
+        (atEnd === true ? __fs.appendFileSync : __fs.writeFileSync)(path, __loose(v, "bytes.escribir"));
+      }, "bytes"),
+      comprimir: __compress,
+      descomprimir: __decompress,
     },
     crypto: { sha256_file: __onFile("sha256_file", (path) => __sha256(__fs.readFileSync(path)), "crypto") },
     umbrix: {

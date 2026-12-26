@@ -1,0 +1,8 @@
+['ana@mail.com', 'leo@web.org']
+[('ana', 'mail'), ('leo', 'web')]
+555-1234 555 1234 41
+Ana: ana@mail.com, Leo: leo@web.org, tel ###-####
+['a', 'b', 'c']
+True None
+Ana: ANA@mail.com, Leo: LEO@web.org, tel 555-1234
+True False

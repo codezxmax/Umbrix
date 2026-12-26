@@ -59,8 +59,10 @@ const TYPES: &[(&str, &str)] = &[
     ("int", "Número entero"),
     ("float", "Número decimal"),
     ("text", "Texto"),
+    ("bytes", "Datos binarios: números de 0 a 255"),
     ("bool", "`verdadero` o `falso`"),
     ("map", "Mapa de claves y valores"),
+    ("tensor", "Muchos números en una tabla, para calcular con todos a la vez"),
     ("any", "Cualquier valor"),
     ("void", "Nada"),
 ];

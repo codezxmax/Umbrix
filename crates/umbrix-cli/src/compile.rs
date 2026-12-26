@@ -1,7 +1,7 @@
 //! `umbrix build`: turns a program into an executable or a web page.
 
-use crate::program::load_and_check;
-use crate::{bundle, codegen, default_exe_path, keep_program, option};
+use crate::program::{base_dir_of, load_and_check};
+use crate::{bundle, default_exe_path, isolation, keep_program, native, option};
 use std::fs;
 use std::path::{Path, PathBuf};
 use umbrix_ast::visit::prune_unused_acts;
@@ -44,7 +44,15 @@ pub fn flatten(project: &Project) -> Program {
 
 fn build_file(path: &str, out_path: &Path) -> Result<(), i32> {
     let project = load_and_check(path, false)?;
-    let reason = match codegen::build_native_exe(&flatten(&project), out_path) {
+    let has_limits = isolation::for_bundle(path).map_err(|e| {
+        eprintln!("{}", e);
+        1
+    })?;
+    let compiled = match has_limits {
+        Some(_) => Err("El proyecto tiene [permisos], y solo el motor de Umbrix los hace cumplir.".into()),
+        None => native::build(&project, &flatten(&project), base_dir_of(path), out_path),
+    };
+    let reason = match compiled {
         Ok(()) => {
             println!("Compilado nativamente: '{}'", out_path.display());
             return Ok(());
@@ -83,9 +91,17 @@ fn build_node_file(path: &str, out_path: &Path) -> Result<(), i32> {
     let project = load_and_check(path, false)?;
     let script = umbrix_web::build_script(&flatten(&project));
     warn_unavailable("Node", &script.unavailable);
+    warn_permissions(path, "Node");
     write_output(out_path, &script.js)?;
     println!("Programa para Node generado: '{}'", out_path.display());
     Ok(())
+}
+
+/// Nobody enforces them in the other engines.
+fn warn_permissions(path: &str, place: &str) {
+    if let Ok(Some(_)) = isolation::for_bundle(path) {
+        eprintln!("Aviso: los [permisos] de umbrix.toml no se aplican en {}.", place);
+    }
 }
 
 fn warn_unavailable(place: &str, names: &[String]) {

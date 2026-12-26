@@ -1,0 +1,135 @@
+###
+  std/vcard.urx — Contactos (.vcf) para el teléfono, el correo y las agendas
+
+    usar "std/vcard"
+    fs.write("ana.vcf", vcard_escribir([
+        { nombre: "Ana Pérez", telefonos: ["+56 9 1234 5678"], correos: ["ana@ejemplo.cl"], empresa: "La Espiga" }
+    ]))
+    bucle c en vcard_leer(fs.read("contactos.vcf")) { decir "{c.nombre}: {map(c.telefonos, \t => t.numero)}" }
+
+  Cada contacto es un mapa. Solo 'nombre' es obligatorio; los demás son nombres, apellidos,
+  telefonos y correos (textos, o { numero, tipo } y { correo, tipo }, con tipo "celular", "casa"
+  o "trabajo"), empresa, cargo, direcciones ({ calle, ciudad, region, codigo, pais, tipo }), web,
+  cumple ("1990-05-21"), nota y foto (los bytes de un JPEG o PNG).
+
+  Escribe la versión 3.0, que entienden todos, y lee las versiones 2.1, 3.0 y 4.0.
+###
+
+usar "std/ics"
+usar "std/datetime"
+
+fijo _TIPOS = { celular: "CELL", casa: "HOME", trabajo: "WORK", fax: "FAX" }
+
+accion _campo(c: any, nombre: text) => c[nombre] ?? nulo
+accion _con(c: any, nombre: text) -> text => text(_campo(c, nombre) ?? "")
+accion _partes(textos: [any]) -> text => join(map(textos, \t => ics_escapar(t ?? "")), ";")
+accion _tipo(x: any) -> text {
+    fijo t = lower(_con(x, "tipo"))
+    dar si t == "" { "" } sino { ";TYPE=" + (_TIPOS[t] ?? fallar("El tipo es celular, casa, trabajo o fax, no '{t}'")) }
+}
+
+accion vcard_escribir(contactos: [any]) -> text {
+    fijo r = []
+    bucle c en contactos { bucle l en _escribir_uno(c) { push(r, ics_doblar(l) + "\r\n") } }
+    dar join(r, "")
+}
+
+accion _escribir_uno(c: any) -> [text] {
+    fijo nombre = trim(_con(c, "nombre"))
+    si nombre == "" => fallar("Un contacto necesita 'nombre'")
+    fijo r = ["BEGIN:VCARD", "VERSION:3.0", "FN:{ics_escapar(nombre)}"]
+    # Sin decir cuál es cuál, la última palabra es el apellido.
+    fijo palabras = regex.split("\\s+", nombre)
+    fijo [apellidos, nombres] = si _con(c, "apellidos") + _con(c, "nombres") != "" { [_con(c, "apellidos"), _con(c, "nombres")] } sino si len(palabras) == 1 { ["", nombre] } sino { [palabras[len(palabras) - 1], join(cortar(palabras, 0, -1), " ")] }
+    push(r, "N:{_partes([apellidos, nombres, "", "", ""])}")
+    bucle t en _campo(c, "telefonos") ?? [] {
+        fijo numero = si type_of(t) == "text" { t } sino { _con(t, "numero") }
+        push(r, "TEL{si type_of(t) == "text" { "" } sino { _tipo(t) }}:{ics_escapar(numero)}")
+    }
+    bucle t en _campo(c, "correos") ?? [] {
+        fijo correo = si type_of(t) == "text" { t } sino { _con(t, "correo") }
+        push(r, "EMAIL{si type_of(t) == "text" { "" } sino { _tipo(t) }}:{ics_escapar(correo)}")
+    }
+    bucle d en _campo(c, "direcciones") ?? [] { push(r, "ADR{_tipo(d)}:{_partes(["", "", _con(d, "calle"), _con(d, "ciudad"), _con(d, "region"), _con(d, "codigo"), _con(d, "pais")])}") }
+    bucle par en [["ORG", "empresa"], ["TITLE", "cargo"], ["URL", "web"], ["NOTE", "nota"]] {
+        si _con(c, par[1]) != "" => push(r, "{par[0]}:{ics_escapar(_con(c, par[1]))}")
+    }
+    si _con(c, "cumple") != "" => push(r, "BDAY:{fecha_normal(_con(c, "cumple"))}")
+    fijo foto = _campo(c, "foto")
+    si foto != nulo && len(foto) > 0 => push(r, "PHOTO;ENCODING=b;TYPE={si foto[0] == 0x89 { "PNG" } sino { "JPEG" }}:{bytes.base64(foto)}")
+    push(r, "END:VCARD")
+    dar r
+}
+
+# Lo que diga TYPE, en palabras de Umbrix.
+accion _leer_tipo(l: map) -> text {
+    fijo t = split(upper(l.datos["TYPE"] ?? ""), ",")
+    dar si contains(t, "FAX") { "fax" } sino si contains(t, "CELL") { "celular" } sino si contains(t, "WORK") { "trabajo" } sino si contains(t, "HOME") { "casa" } sino { "" }
+}
+
+# Los ";" separan campos, salvo los escritos como "\;".
+accion _separar(t: text) -> [text] => map(split(replace(replace(t, "\\\\", "\0"), "\\;", caracter(1)), ";"), \x => ics_desescapar(replace(replace(x, "\0", "\\\\"), caracter(1), "\\;")))
+
+accion vcard_leer(contenido: any) -> [map] {
+    fijo entero = si type_of(contenido) == "text" { contenido } sino { bytes.a_texto(contenido, bytes.codificacion(contenido)) }
+    # En la versión 2.1, un "=" al final sigue en el próximo renglón.
+    fijo t = si contains(upper(entero), "QUOTED-PRINTABLE") { regex.replace("=\r?\n", "", entero) } sino { entero }
+    fijo r = []
+    dato c: any = nulo
+    bucle l en ics_renglones(t) {
+        fijo valor = si contains(upper(l.datos["ENCODING"] ?? ""), "QUOTED") { _de_imprimible(l.valor, l.datos["CHARSET"] ?? "utf-8") } sino { l.valor }
+        si l.nombre == "BEGIN" && upper(trim(valor)) == "VCARD" {
+            c = { nombre: "", nombres: "", apellidos: "", telefonos: [], correos: [], empresa: "", cargo: "", direcciones: [], web: "", cumple: "", nota: "", foto: nulo }
+        } sino si l.nombre == "END" && c != nulo {
+            si c.nombre == "" { c.nombre = trim("{c.nombres} {c.apellidos}") }
+            push(r, c)
+            c = nulo
+        } sino si c != nulo {
+            segun l.nombre {
+                "FN" => c.nombre = ics_desescapar(valor)
+                "N" => {
+                    fijo p = _separar(valor)
+                    c.apellidos = p[0]
+                    c.nombres = trim("{p[1] ?? ""} {p[2] ?? ""}")
+                }
+                "TEL" => push(c.telefonos, { numero: regex.replace("^tel:", "", ics_desescapar(trim(valor))), tipo: _leer_tipo(l) })
+                "EMAIL" => push(c.correos, { correo: ics_desescapar(trim(valor)), tipo: _leer_tipo(l) })
+                "ORG" => c.empresa = join(filter(_separar(valor), \x => x != ""), ", ")
+                "TITLE" => c.cargo = ics_desescapar(valor)
+                "URL" => c.web = ics_desescapar(trim(valor))
+                "NOTE" => c.nota = ics_desescapar(valor)
+                "BDAY" => c.cumple = _leer_dia(valor)
+                "ADR" => {
+                    fijo p = _separar(valor)
+                    fijo lugar = \i => trim(p[i] ?? "")
+                    push(c.direcciones, { calle: trim("{lugar(2)} {lugar(1)}"), ciudad: lugar(3), region: lugar(4), codigo: lugar(5), pais: lugar(6), tipo: _leer_tipo(l) })
+                }
+                "PHOTO" => {
+                    fijo crudo = regex.replace("^data:[^,]*,|\\s", "", valor)
+                    si !regex.is_match("^(https?|file):", valor) { c.foto = bytes.de_base64(crudo) ?? nulo }
+                }
+                _ => {}
+            }
+        }
+    }
+    dar r
+}
+
+accion _leer_dia(t: text) -> text {
+    fijo m = regex.search("^([0-9]\{4\})-?([0-9]\{2\})-?([0-9]\{2\})", trim(t))
+    dar si m == nulo { trim(t) } sino { join(m.grupos, "-") }
+}
+
+# "=C3=B1" es "ñ".
+accion _de_imprimible(t: text, codificacion: text) -> text {
+    fijo partes = split(t, "=")
+    fijo r = bytes.de_texto(partes[0])
+    bucle p en cortar(partes, 1) {
+        fijo b = bytes.de_hex(cortar(p, 0, 2)) ?? nulo
+        si b == nulo { bytes.agregar(r, "=" + p) } sino {
+            bytes.agregar(r, b)
+            bytes.agregar(r, cortar(p, 2))
+        }
+    }
+    dar bytes.a_texto(r, codificacion) ?? bytes.a_texto(r, "windows-1252")
+}

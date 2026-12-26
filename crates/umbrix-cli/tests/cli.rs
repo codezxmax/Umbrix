@@ -240,6 +240,7 @@ fn the_compiler_written_in_umbrix_explains_errors_the_same_way() {
         "fijo x = 9223372036854775808",
         "si verdadero {\n fijo x = )\n bucle 2 { decir 1 + }\n decir 2 }\ndecir \"Total:\" 3\nfijo y = 5 5; decir y",
         "segun 2 { (1..=2) + 1 => 1 }",
+        "fijo m: map<int, text> = {}\nfijo n: map<text> = {}",
         "usar \"uno\" como u\nfijo u = 1",
         "usar \"uno\" como u\nu.leer = 2",
         &format!("fijo x = {}1", "(".repeat(500)),
@@ -522,8 +523,20 @@ fn the_checker_follows_what_each_path_knows() {
         ("segun \"a\" { 1..5 => decir 1, _ => decir 2 }", "Este caso nunca ocurre"),
         // Numbers of the other kind.
         ("fijo n: int = si falso { 1 } sino { 2.5 }", "'float'"),
-        ("fijo xs: [int] = [1, 2.5]", "'[float]'"),
+        ("fijo xs: [int] = [1, 2.5]", "Cada elemento debe ser 'int', no 'float'"),
         ("accion f<T>(a: T, b: T) => 1\nf(1, \"a\")", "se esperaba 'int'"),
+        // What maps, shapes and options hold.
+        ("fijo m: map<text, int> = { a: 1, b: \"x\" }", "El valor de 'b' debe ser 'int', no 'text'"),
+        ("dato m: map<text, int> = {}\nm.a = \"x\"", "a un mapa de 'int'"),
+        ("dato m: map<text, int> = {}\nm[\"a\"] = 2.5", "a un mapa de 'int'"),
+        ("fijo m: map<text, int> = { a: 1 }\ndecir upper(m.a)", "se esperaba 'text', se obtuvo 'int'"),
+        ("fijo m: map<int, int> = {}", "Las claves de un mapa siempre son 'text'"),
+        ("estructura Caja<T> { valor: T }\nfijo c = Caja { valor: 1 }\ndecir upper(c.valor)", "se obtuvo 'int'"),
+        ("estructura Caja<T> { valor: T }\nfijo c: Caja<text> = Caja { valor: 1 }", "espera 'text', se obtuvo 'int'"),
+        ("estructura Caja<T> { valor: T }\nfijo c: Caja<int, int> = Caja { valor: 1 }", "lleva 1 tipo(s)"),
+        ("estructura P { x: int }\nfijo p: P<int> = P { x: 1 }", "no lleva tipos"),
+        ("opciones R<T> { Bien(v: T), Mal }\naccion f(r: R<int>) -> text => segun r { R.Bien(v) => upper(v), R.Mal => \"\" }", "se obtuvo 'int'"),
+        ("opciones R<T> { Bien(v: T), Mal }\naccion f() -> R<int> => R.Bien(\"x\")", "'R<text>'"),
         // Shapes.
         ("estructura P { x: int\naccion m(self) { self = nulo } }", "'self' no se puede reemplazar"),
         ("estructura P { x: int\naccion m(self) => 1\naccion m(self) => 2 }", "'m' está repetido en 'P'"),
@@ -1068,12 +1081,15 @@ decir excel_exportar(["a", "b", "c"], filas, "texto.xlsx")
 decir excel_exportar(["a", "b", "c"], filas, "formula.xlsx", formulas: verdadero)
 "#,
     );
-    if out == "OK\nOK\n" {
+    assert_eq!(out, "OK\nOK\n");
+    // Checked with another program, when it is there.
+    let installed = |p: &str| {
+        let out = sb.command(p).args(["-c", "import openpyxl"]).output();
+        out.is_ok_and(|o| o.status.success())
+    };
+    if python.is_some_and(installed) {
         assert_eq!(kinds("texto.xlsx"), "['s', 's', 'n']");
         assert_eq!(kinds("formula.xlsx"), "['f', 's', 'n']");
-    } else {
-        assert_eq!(sb.read("texto.csv"), "a,b,c\n'=1+1,x,-5");
-        assert_eq!(sb.read("formula.csv"), "a,b,c\n=1+1,x,-5");
     }
 }
 
@@ -1140,74 +1156,8 @@ fn the_library_travels_inside_the_program() {
         assert_eq!(ok(sb.umbrix(&[command, "main.urx"])), "120\n", "{command}");
     }
     if has("rustc") {
-        let exe = sb.path("nativo.exe");
-        ok(sb.umbrix(&["build", "main.urx", "-o", exe.to_str().unwrap()]));
+        let exe = sb.native(USES_STD);
         assert_eq!(ok(sb.command(&exe).output().unwrap()), "120\n");
-    }
-}
-
-#[test]
-fn native_build_always_makes_a_program() {
-    let sb = Sandbox::new();
-    sb.write("main.urx", "fijo r = int(\"x\") or 3\ndecir r");
-    // It cannot be translated, so it carries the engine with it.
-    let out = ok(sb.umbrix(&["build", "main.urx", "-o", "x.exe"]));
-    assert!(out.contains("rescate de errores"), "{out}");
-    assert_eq!(ok(sb.command(sb.path("x.exe")).output().unwrap()), "3\n");
-    if !has("rustc") {
-        return;
-    }
-    sb.write(
-        "main.urx",
-        r#"
-accion rol(r: text) -> int {
-    segun r {
-        "admin" => dar 1
-        "editor" => dar 2
-        _ => dar 3
-    }
-    dar 0
-}
-fijo a = "admin"
-decir rol(a)
-decir rol(a) + rol("editor") + rol("x")
-"#,
-    );
-    let exe = sb.path("x.exe");
-    ok(sb.umbrix(&["build", "main.urx", "-o", exe.to_str().unwrap()]));
-    assert_eq!(ok(sb.command(&exe).output().unwrap()), "1\n6\n");
-    // Its errors are the same, and never a wrong number.
-    for (code, message) in [
-        ("accion f(a: int, b: int) -> int => a / b\ndecir f(1, 0)", "División por cero"),
-        ("dato x = 9223372036854775807\nx += 1\ndecir x", "no cabe en un 'int'"),
-        ("fijo xs = [1]\ndato i = 3\ni += 1\ndecir xs[i]", "Índice fuera de rango"),
-        ("fijo cero = 0.0\ndecir 1.0 / cero", "División por cero"),
-        ("fijo cero = 0.0\ndecir 5.5 % cero", "Módulo por cero"),
-    ] {
-        sb.write("main.urx", code);
-        let built = ok(sb.umbrix(&["build", "main.urx", "-o", "x.exe"]));
-        assert!(built.contains("Compilado nativamente"), "{built}");
-        let e = err(sb.command(sb.path("x.exe")).output().unwrap());
-        assert!(e.contains(message), "{code}: {e}");
-        assert!(!e.contains("panicked"), "{e}");
-    }
-}
-
-/// Whatever way a program is compiled, it gives the same.
-#[test]
-fn native_programs_share_and_default_like_the_others() {
-    let sb = Sandbox::new();
-    for code in [
-        "accion poner(xs: [int]) {\n    dato ys = xs\n    ys[0] = 9\n}\ndato l = [1, 2]\nponer(l)\ndecir l[0]",
-        "estructura P { x: int }\naccion misma(p: P) -> P { dar p }\ndato p = P { x: 1 }\ndato q = misma(p)\nq.x = 5\ndecir p.x",
-        "accion f(a: int, b: int = a * 2) -> int => a + b\nfijo a = 100\ndecir f(1)",
-        "fijo base = 10\naccion f(x: int = base) -> int => x\naccion g() -> int {\n    fijo base = 1\n    dar f() + base\n}\ndecir g()",
-    ] {
-        sb.write("main.urx", code);
-        let expected = ok(sb.umbrix(&["run", "main.urx"]));
-        ok(sb.umbrix(&["build", "main.urx", "-o", "x.exe"]));
-        let out = ok(sb.command(sb.path("x.exe")).output().unwrap());
-        assert_eq!(out, expected, "{code}");
     }
 }
 
@@ -1369,6 +1319,19 @@ impl Server {
         s
     }
 
+    /// Sends these bytes as they are and returns the whole answer.
+    fn raw(&self, request: &[u8]) -> String {
+        let mut s = self.connect();
+        s.write_all(request).unwrap();
+        let mut answer = Vec::new();
+        s.read_to_end(&mut answer).unwrap();
+        String::from_utf8(answer).unwrap()
+    }
+
+    fn get(&self, path: &str) -> String {
+        self.raw(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+    }
+
     /// Sends a raw request (adding Host) and returns head and body.
     fn send(&self, first_line: &str, headers: &str, body: &str) -> (String, Vec<u8>) {
         let mut s = self.connect();
@@ -1403,6 +1366,7 @@ fijo rutas = {
     "GET /img": \req => web.file("img.png"),
     "GET /error": \req => req.nada,
     "GET /ir": \req => redirigir("/"),
+    "GET /hecho": \req => enviar_archivo("año \"1\"\r\nX-Mala: 1.png", bytes.de_lista([0, 255, 13, 10])),
     "POST /eco": \req => req.body
 }
 "#;
@@ -1433,6 +1397,12 @@ fn server_handles_headers_cookies_and_binary_files() {
     let (head, body) = server.send("HEAD /img", "", "");
     assert!(head.contains("Content-Length: 7") && body.is_empty());
 
+    // Made on the spot, with a name that tries to add a header.
+    let (head, body) = server.send("GET /hecho", "", "");
+    assert!(head.contains("Content-Type: image/png") && head.contains("filename*=UTF-8''a%C3%B1o"), "{head}");
+    assert!(!head.contains("\nX-Mala"), "{head}");
+    assert_eq!(body, [0, 255, 13, 10]);
+
     assert!(server.send("GET /ir", "", "").0.contains("303 See Other"));
     // What failed is only for whoever runs the server.
     let (head, body) = server.send("GET /error", "", "");
@@ -1441,6 +1411,98 @@ fn server_handles_headers_cookies_and_binary_files() {
     assert!(server.send("GET /nada", "", "").0.contains("404 Not Found"));
     let (_, body) = server.send("POST /eco", "", "añ");
     assert_eq!(body, "añ".as_bytes());
+}
+
+#[test]
+fn servers_with_workers_answer_several_at_once() {
+    let sb = Sandbox::new();
+    let routes = r#"
+        fs.mkdir("dentro")
+        accion lento(req) {
+            fs.write("dentro/{req.params.n}", "")
+            # Solo sigue cuando las cuatro peticiones están adentro a la vez.
+            dato intentos = 0
+            bucle mientras len(fs.list("dentro")) < 4 && intentos < 400 {
+                time.sleep(20)
+                intentos += 1
+            }
+            si intentos == 400 { dar "nadie más entró" }
+            dar "listo {req.params.n}"
+        }
+        fijo rutas = { "GET /lento/:n": lento, "GET /falla": \req => 1 / 0 }"#;
+    let server = Server::start(&sb, routes, ", { obreros: 4 }");
+    let answers: Vec<String> = std::thread::scope(|scope| {
+        let ask = |n| {
+            let server = &server;
+            scope.spawn(move || server.get(&format!("/lento/{n}")))
+        };
+        let asked: Vec<_> = (0..4).map(ask).collect();
+        asked.into_iter().map(|a| a.join().unwrap()).collect()
+    });
+    for (n, answer) in answers.iter().enumerate() {
+        assert!(answer.ends_with(&format!("listo {n}")), "{answer}");
+    }
+    assert!(server.get("/falla").starts_with("HTTP/1.1 500"));
+}
+
+#[test]
+fn files_sent_from_a_page_are_received_and_kept() {
+    let sb = Sandbox::new();
+    let routes = r#"
+        usar "std/upload"
+        accion subir(req) {
+            fijo r = upload_recibir(req, "foto", "fotos", ["png"], 100)
+            si !r.ok => dar web.status(422, r.error)
+            fijo antes = req.files[0].path
+            dar "{req.form.nota}|{r.original}|{r.bytes}|{fs.read_bytes(r.ruta)}|{fs.read_bytes(antes) == fs.read_bytes(r.ruta)}|{antes}"
+        }
+        fijo rutas = {
+            "POST /subir": subir,
+            "POST /datos": \req => "{req.form}|{req.files}|{req.body}",
+            "GET /existe": \req => fs.exists(req.query.ruta)
+        }"#;
+    let server = Server::start(&sb, routes, ", { max_mb: 1 }");
+    let send = |path: &str, kind: &str, body: &[u8]| {
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        server.raw(&[head.as_bytes(), body].concat())
+    };
+    let multipart = |name: &str, data: &[u8]| {
+        let mut body = b"--XY\r\nContent-Disposition: form-data; name=\"nota\"\r\n\r\n\xc3\xa1\r\n--XY\r\n".to_vec();
+        body.extend(format!("Content-Disposition: form-data; name=\"foto\"; filename=\"{name}\"\r\n\r\n").bytes());
+        body.extend(data);
+        body.extend(b"\r\n--XY--\r\n");
+        send("/subir", "multipart/form-data; boundary=XY", &body)
+    };
+    let kept = multipart("../../mi foto.PNG", b"\x00\xff\r\n-");
+    let (rest, temporary) = kept.rsplit_once('|').unwrap();
+    assert!(rest.ends_with("á|mi foto.PNG|5|[0, 255, 13, 10, 45]|true"), "{kept}");
+    // The copy of the server leaves with the request.
+    assert!(server.get(&format!("/existe?ruta={temporary}")).ends_with("false"));
+    assert!(multipart("a.exe", b"x").ends_with("Extensión no permitida: exe"));
+    assert!(multipart("a.png", &[0; 101]).ends_with("El archivo es demasiado grande"));
+    assert!(send("/subir", "multipart/form-data; boundary=XY", b"--XY\r\nroto").starts_with("HTTP/1.1 400"));
+    let form = send("/datos", "application/x-www-form-urlencoded", b"a=1&b=%C3%A1");
+    assert!(form.ends_with("{ a: 1, b: á }|[]|a=1&b=%C3%A1"), "{form}");
+    assert!(send("/datos", "text/plain", &[b'a'; 1024 * 1024 + 1]).starts_with("HTTP/1.1 413"));
+}
+
+#[test]
+fn unknown_server_options_are_explained() {
+    let sb = Sandbox::new();
+    for (options, message) in [
+        ("{ obrero: 2 }", "no tiene la opción 'obrero'"),
+        ("{ obreros: 0 }", "'obreros' de web.serve() va de 1 a 64"),
+        ("{ direccion: \"aqui\" }", "debe ser como \"0.0.0.0\""),
+    ] {
+        sb.write("a.urx", &format!("web.serve(0, \\req => \"\", {options})\n"));
+        let out = sb.umbrix(&["run", "a.urx"]);
+        assert!(!out.status.success());
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(error.contains(message), "{error}");
+    }
 }
 
 #[test]

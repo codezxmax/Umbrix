@@ -1,7 +1,14 @@
 ###
-  Generador: escribe el programa en JavaScript para Node. Las órdenes pasan a ser su control de
-  flujo, y los valores y las variables usan las funciones '__...' de js/runtime.js, que siguen
-  las mismas reglas que el intérprete.
+  Generador: escribe el programa en JavaScript para Node. Es el mismo, función por función, que
+  crates/umbrix-web/src/generator.rs, y las pruebas revisan que los dos escriban lo mismo.
+
+  Cada variable de Umbrix es una de JavaScript con un número después de su nombre, así dos bloques
+  nunca mezclan las suyas. Las que usa alguna acción de adentro van juntas en un objeto de su
+  bloque ('$7.total$3'), y cada acción recibe el objeto del lugar donde está escrita, que lleva a
+  los de más afuera por 'p'. Así 'paralelo' puede trabajar con una copia de ellas. Un programa sin
+  'paralelo' llega a esos objetos directamente.
+
+  Las reglas del lenguaje están en js/runtime.js.
 ###
 
 usar "std/collections"
@@ -10,8 +17,22 @@ usar "arbol"
 usar "enlace"
 
 accion generar_js(ordenes: [Orden]) -> text {
-    fijo generador = _Generador {}
-    fijo cuerpo = generador.bloque(ordenes, "$0", 1)
+    fijo formas = {}
+    dato hay_tareas = falso
+    recorrer(ordenes, \nodo {
+        segun nodo.clase {
+            ClaseOrden.Estructura(nombre, _, _, campos, _) => formas[nombre] = map(campos, \campo => campo.nombre)
+            ClaseOrden.Paralelo | ClaseExpr.Tarea => hay_tareas = verdadero
+            _ => {}
+        }
+    })
+    fijo generador = _Generador {
+        nativos: _conjunto(umbrix.nativas()),
+        formas: formas,
+        compartidos: [_nombres_compartidos(ordenes)],
+        es_directo: !hay_tareas
+    }
+    fijo cuerpo = generador.bloque(ordenes, 1)
     # 'umbrix.recurso' necesita sus archivos junto al programa.
     fijo usa_recursos = alguno(_menciones(ordenes), \mencion => mencion.modulo == "umbrix")
     fijo recursos = si usa_recursos { ", [\n{_js_recursos()}]" } sino { "" }
@@ -33,11 +54,16 @@ accion _js_recursos() -> text {
 # Las funciones que el programa menciona y que en Node fallan al llamarlas.
 accion no_disponibles(ordenes: [Orden]) -> [text] => _menciones(ordenes)
     |> filter(\mencion => _falta_en_node(mencion.modulo, mencion.nombre))
-    |> map(\mencion => mencion.modulo + (si mencion.modulo == "puente" { " " } sino { "." }) + mencion.nombre)
+    |> map(\mencion => segun mencion.modulo {
+        "puente" => "puente {mencion.nombre}"
+        "" => mencion.nombre
+        _ => "{mencion.modulo}.{mencion.nombre}"
+    })
 
 accion _falta_en_node(modulo: text, nombre: text) -> bool => segun modulo {
-    "puente" | "sqlite" | "http" | "lienzo" => verdadero
+    "" | "puente" | "externo" | "sqlite" | "http" | "lienzo" | "tensor" => verdadero
     "canal" => nombre != "turno"
+    "umbrix" => nombre == "firma"
     "os" => contains(["notify", "launch_window"], nombre)
     "web" => contains(["serve", "file", "send", "close"], nombre)
     "crypto" => contains(["hash_password", "verify_password"], nombre)
@@ -51,6 +77,11 @@ accion _menciones(ordenes: [Orden]) {
     recorrer(ordenes, \nodo {
         segun nodo.clase {
             ClaseExpr.Puente(lenguaje, _) => anotar("puente", lenguaje)
+            # Sin módulo: lo que se toma de otros lenguajes.
+            ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("__externo") }, [{ clase: ClaseExpr.Texto(de) }, { clase: ClaseExpr.Texto(nombre) }]) =>
+                anotar("", "usar {de} \"{nombre}\"")
+            ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("__externo_c") }, [{ clase: ClaseExpr.Texto(nombre) }, ...]) =>
+                anotar("", "externo \"{nombre}\"")
             ClaseExpr.Campo(objeto, nombre) => segun objeto.clase {
                 ClaseExpr.Nombre(modulo) => anotar(modulo, nombre)
                 _ => {}
@@ -89,380 +120,873 @@ accion _js_decimal(valor: float) -> text {
     dar si contains(texto, ".") { texto } sino { "{texto}.0" }
 }
 
-accion _js_resto(resto: text?) -> text => si resto == nulo { "null" } sino { _js_texto(resto) }
+# Las letras que JavaScript admite en cualquier nombre. Las demás no hacen falta: el número que
+# va después distingue a cada variable.
+accion _identificador(nombre: text) -> text => regex.replace("[^A-Za-z0-9]", "_", nombre_original(nombre))
 
 fijo _OPERACIONES = {
-    "+": "__add(", "-": "__arith(\"-\", ", "*": "__arith(\"*\", ", "/": "__arith(\"/\", ", "%": "__arith(\"%\", ",
-    "<": "__less(", "<=": "__less(", ">": "__more(", ">=": "__more(", "==": "__same("
+    "+": "__add", "-": "__sub", "*": "__mul", "/": "__div", "%": "__mod",
+    "<": "__less", "<=": "__lessEq", ">": "__more", ">=": "__moreEq", "==": "__same", "..": "__rangeList", "..=": "__rangeList"
 }
 
-accion _js_operacion(signo: text, a: text, b: text) -> text => segun signo {
-    "&&" | "||" => "(__bool({a}, \"{signo}\") {signo} __bool({b}, \"{signo}\"))"
-    "!=" => "(!__same({a}, {b}))"
-    ".." => "[...__range({a}, {b})]"
-    "<" | ">" => "{_OPERACIONES[signo]}{a}, {b}, false)"
-    "<=" | ">=" => "{_OPERACIONES[signo]}{a}, {b}, true)"
-    _ => "{_OPERACIONES[signo]}{a}, {b})"
+# ---------- Lo que se sabe antes de escribir ----------
+
+accion _conjunto(nombres: [text]) -> map {
+    fijo conjunto = {}
+    bucle nombre en nombres { conjunto[nombre] = verdadero }
+    dar conjunto
+}
+
+# Los nombres que usan las acciones escritas dentro de unas órdenes.
+accion _nombres_compartidos(nodos: [any]) -> map {
+    fijo nombres = {}
+    _anotar_nombres(nodos, falso, nombres)
+    dar nombres
+}
+
+accion _anotar_nombres(nodos: [any], dentro: bool, nombres: map) {
+    bucle nodo en nodos {
+        fijo aparte = dentro || _corre_aparte(nodo.clase)
+        si aparte {
+            segun nodo.clase {
+                ClaseExpr.Nombre(nombre) => nombres[nombre] = verdadero
+                ClaseOrden.Asigna({ clase: ClaseExpr.Nombre(nombre) }, _) => nombres[nombre] = verdadero
+                _ => {}
+            }
+        }
+        _anotar_nombres(hijos(nodo), aparte, nombres)
+    }
+}
+
+# Si lo que tiene adentro corre aparte, con sus propias variables.
+accion _corre_aparte(clase: any) -> bool => segun clase {
+    ClaseOrden.Accion | ClaseOrden.Paralelo | ClaseOrden.Estructura | ClaseOrden.Contrato | ClaseOrden.Opciones => verdadero
+    ClaseExpr.Lambda | ClaseExpr.Tarea => verdadero
+    _ => falso
+}
+
+# Un nombre que declara un bloque. 'lista' dice si tiene su valor antes de que corra la primera
+# orden, y 'aridad' cuántos argumentos necesita y admite, si es una acción.
+estructura _Declarado { nombre: text, cambia: bool, lista: bool, aridad: [int]? }
+
+# Los nombres que declaran las órdenes de un bloque, cada uno una vez.
+accion _declarados(ordenes: [Orden]) -> [_Declarado] {
+    fijo todos: [_Declarado] = []
+    accion agregar(nombre: text, cambia: bool, lista: bool, aridad: [int]?) {
+        fijo antes = filter(todos, \uno => uno.nombre == nombre)
+        si len(antes) > 0 {
+            # Dos veces en un bloque: su valor depende del momento.
+            antes[0].lista = falso
+            antes[0].aridad = nulo
+            dar
+        }
+        push(todos, _Declarado { nombre: nombre, cambia: cambia, lista: lista, aridad: aridad })
+    }
+    bucle orden en ordenes {
+        segun orden.clase {
+            ClaseOrden.Variable(nombre, cambia, _, _) => agregar(nombre, cambia, falso, nulo)
+            ClaseOrden.Accion(funcion) => agregar(funcion.nombre, falso, verdadero, _aridad(funcion.parametros))
+            ClaseOrden.Opciones(nombre, _, _) => agregar(nombre, falso, verdadero, nulo)
+            ClaseOrden.AbreMapa(nombres, resto, cambia, _) | ClaseOrden.AbreLista(nombres, resto, cambia, _) => {
+                bucle nombre en _con_resto(nombres, resto) { agregar(nombre, cambia, falso, nulo) }
+            }
+            _ => {}
+        }
+    }
+    dar todos
+}
+
+accion _con_resto(nombres: [text], resto: text?) -> [text] => si resto == nulo { nombres } sino { [...nombres, resto] }
+
+accion _aridad(parametros: [Parametro]) -> [int] => [_obligatorios(parametros), len(parametros)]
+
+accion _obligatorios(parametros: [Parametro]) -> int => len(filter(parametros, \parametro => parametro.defecto == nulo))
+
+# Los nombres que da un patrón, cada uno una vez.
+accion _nombres_del_patron(patron: Patron) -> [text] => segun patron {
+    Patron.Atrapa(nombre) => [nombre]
+    Patron.Opcion(_, datos) => _nombres_de(datos)
+    Patron.Lista(patrones, _, resto) => _sin_repetir(_con_resto(_nombres_de(patrones), resto))
+    Patron.Mapa(campos) => _nombres_de(map(campos, \campo => campo.patron))
+    # Todas las alternativas nombran lo mismo.
+    Patron.Alguno(patrones) => _nombres_del_patron(patrones[0])
+    Patron.Cualquiera | Patron.Igual => []
+}
+
+accion _nombres_de(patrones: [Patron]) -> [text] {
+    fijo todos: [text] = []
+    bucle patron en patrones {
+        bucle nombre en _nombres_del_patron(patron) { push(todos, nombre) }
+    }
+    dar _sin_repetir(todos)
+}
+
+accion _sin_repetir(nombres: [text]) -> [text] => claves(_conjunto(nombres))
+
+# Si una expresión siempre da un 'bool', o falla.
+accion _da_logico(expr: Expr) -> bool => segun expr.clase {
+    ClaseExpr.Grupo(valor) => _da_logico(valor)
+    ClaseExpr.Logico | ClaseExpr.Unaria("!", _) => verdadero
+    ClaseExpr.Binaria(_, signo, _) => contains(["==", "!=", "<", "<=", ">", ">=", "&&", "||"], signo)
+    _ => falso
+}
+
+# La función de JavaScript que arma los objetos de una estructura.
+accion _constructor(campos: [Parametro]) -> text {
+    fijo parametros = map(0..len(campos), \i => "$${i}")
+    fijo cuerpo = map(0..len(campos), \i => " this[{_js_texto("${campos[i].nombre}")}] = $${i};")
+    dar "function ({join(parametros, ", ")}) \{{join(cuerpo, "")} \}"
 }
 
 # ---------- Árbol ----------
 
-# 'donde' es siempre la variable de JavaScript que guarda el bloque actual, con sus nombres.
+estructura _Variable {
+    js: text,
+    # La usa alguna acción de adentro, así que vive en el objeto de su bloque.
+    compartida: bool,
+    cambia: bool,
+    # El código de la misma acción solo la ve después de su declaración; las acciones de adentro,
+    # que corren más tarde, la ven siempre.
+    declarada: bool,
+    # De una acción que nunca cambia.
+    aridad: [int]? = nulo,
+    # Guarda los valores de unas opciones.
+    es_opciones: bool = falso
+}
+
+estructura _Ambito {
+    variables: map,
+    # La variable de JavaScript con el objeto de sus variables compartidas, si tiene alguna.
+    objeto: text?,
+    # Cuántas acciones lo rodean.
+    hondura: int
+}
+
+# Una variable que recibe un bloque: su nombre, el que tiene en JavaScript y el valor que hay que
+# darle, si no lo trae.
+estructura _Dada { nombre: text, js: text, valor: text? = nulo }
+
+# Dónde está una variable. Antes van las que la taparían, pero que quizá no se han declarado.
+estructura _Lugar { tardias: [int], segura: int? }
+
 estructura _Generador {
-    cuenta: int = 0
+    cuenta: int = 0,
+    nativos: map,
+    # Los campos de cada estructura, en orden.
+    formas: map,
+    ambitos: [_Ambito] = [],
+    # Del programa y de cada acción que rodea al código actual, los nombres que usan sus acciones
+    # de adentro.
+    compartidos: [map],
+    # La variable donde cada una de esas acciones recibe su objeto de afuera.
+    recibidos: [text] = [],
+    # A los objetos de los bloques de afuera se llega por su nombre.
+    es_directo: bool
 
     accion nueva(self) -> text {
         self.cuenta += 1
         dar "${self.cuenta}"
     }
 
-    accion bloque(self, ordenes: [Orden], donde: text, nivel: int) -> text =>
-        join(map(ordenar_por(ordenes, _turno), \orden => self.orden(orden, donde, nivel)), "")
+    accion nombre_js(self, nombre: text) -> text => _identificador(nombre) + self.nueva()
 
-    # Un bloque entre llaves con sus propios nombres.
-    accion con_llaves(self, ordenes: [Orden], donde: text, nivel: int) -> text {
-        fijo dentro = self.nueva()
-        fijo margen = repetir("  ", nivel)
-        dar """
-            \{
-            {margen}  const {dentro} = __scope({donde});
-            {self.bloque(ordenes, dentro, nivel + 1)}{margen}\}
-            """
+    # ---------- Variables ----------
+
+    # El objeto del bloque que está en una posición, visto desde el código que se escribe.
+    accion objeto_en(self, donde: int) -> text {
+        fijo ambito = self.ambitos[donde]
+        fijo aqui = len(self.recibidos)
+        si self.es_directo || ambito.hondura == aqui { dar ambito.objeto ?? "" }
+        fijo entre = filter(cortar(self.ambitos, donde + 1), \a => a.objeto != nulo && a.hondura < aqui)
+        dar self.recibidos[aqui - 1] + repetir(".p", len(entre))
     }
 
-    accion funcion(self, funcion: Funcion, parametros: [Parametro], donde: text) -> text {
-        fijo dentro = self.nueva()
-        fijo nombres = map(parametros, \parametro => parametro.nombre)
-        # Los valores por defecto se calculan en cada llamada, donde ya existen los anteriores.
-        fijo defectos: [text] = []
-        bucle parametro en parametros {
-            fijo defecto = parametro.defecto
-            si defecto != nulo {
-                fijo ambito = self.nueva()
-                push(defectos, "({ambito}) => ({self.expr(defecto, ambito)})")
+    # El objeto del bloque más cercano que tiene uno, entre los primeros.
+    accion objeto_entre(self, cuantos: int) -> text {
+        bucle i en (cuantos - 1)..=0 paso -1 {
+            si self.ambitos[i].objeto != nulo { dar self.objeto_en(i) }
+        }
+        dar "null"
+    }
+
+    accion objeto(self) -> text => self.objeto_entre(len(self.ambitos))
+
+    accion variable(self, donde: int, nombre: text) -> text {
+        fijo variable = self.ambitos[donde].variables[nombre]
+        dar si variable.compartida { "{self.objeto_en(donde)}.{variable.js}" } sino { variable.js }
+    }
+
+    accion ubicar(self, nombre: text) -> _Lugar {
+        fijo tardias: [int] = []
+        bucle i en (len(self.ambitos) - 1)..=0 paso -1 {
+            fijo ambito = self.ambitos[i]
+            si contains(ambito.variables, nombre) {
+                si ambito.variables[nombre].declarada { dar _Lugar { tardias: tardias, segura: i } }
+                si ambito.hondura < len(self.recibidos) { push(tardias, i) }
             }
         }
-        fijo nombre = _js_texto(nombre_original(funcion.nombre))
-        dar """
-            __act({nombre}, {_js_textos(nombres)}, {donde}, function ({dentro}) \{
-            {self.bloque(funcion.cuerpo ?? [], dentro, 2)}  \}, [{join(defectos, ", ")}])
-            """
+        dar _Lugar { tardias: tardias, segura: nulo }
     }
 
-    # 'nombre: (ambito) => accion', donde el ámbito tiene a 'self'.
-    accion metodo(self, metodo: Funcion) -> text {
-        fijo ambito = self.nueva()
-        fijo parametros = filter(metodo.parametros, \parametro => parametro.nombre != "self")
-        dar "{_js_texto(metodo.nombre)}: ({ambito}) => {self.funcion(metodo, parametros, ambito)}"
+    accion leer(self, nombre: text) -> text {
+        fijo lugar = self.ubicar(nombre)
+        fijo segura = lugar.segura
+        dato js = "__undefined({_js_texto(nombre)})"
+        si segura != nulo {
+            js = self.variable(segura, nombre)
+        } sino si contains(self.nativos, nombre) {
+            js = "__n.{nombre}"
+        }
+        bucle i en reverse(lugar.tardias) {
+            fijo variable = self.variable(i, nombre)
+            js = "({variable} === undefined ? {js} : {variable})"
+        }
+        dar js
     }
 
+    # La variable o la función nativa que un nombre siempre significa, para usarla más de una vez.
+    accion fija(self, expr: Expr) -> text? => segun expr.clase {
+        ClaseExpr.Nombre(nombre) si self.es_segura(nombre) => self.leer(nombre)
+        _ => nulo
+    }
+
+    accion es_segura(self, nombre: text) -> bool {
+        fijo lugar = self.ubicar(nombre)
+        dar len(lugar.tardias) == 0 && (lugar.segura != nulo || contains(self.nativos, nombre))
+    }
+
+    # Le da su valor a una variable del bloque actual.
+    accion definir(self, nombre: text, valor: text, cambia: bool) -> text {
+        fijo donde = len(self.ambitos) - 1
+        fijo variables = self.ambitos[donde].variables
+        si contains(variables, nombre) {
+            fijo variable = variables[nombre]
+            variable.declarada = verdadero
+            variable.cambia = cambia
+            si !variable.compartida {
+                variable.aridad = nulo
+                variable.es_opciones = falso
+            }
+            dar "{self.variable(donde, nombre)} = {valor};"
+        }
+        fijo js = self.nombre_js(nombre)
+        variables[nombre] = _Variable { js: js, compartida: falso, cambia: cambia, declarada: verdadero }
+        dar "let {js} = {valor};"
+    }
+
+    # La variable que acaba de hacer una línea de 'definir'. De las que ya existían se sabe todo, o
+    # han tenido otros valores.
+    accion recien_hecha(self, nombre: text, linea: text) -> _Variable? =>
+        si starts_with(linea, "let ") { self.ambitos[len(self.ambitos) - 1].variables[nombre] } sino { nulo }
+
+    # Les da su valor a varias, que vienen en una lista de JavaScript.
+    accion definir_todas(self, nombres: [text], valores: text, cambia: bool) -> text {
+        fijo lista = self.nueva()
+        fijo partes = ["const {lista} = {valores};"]
+        bucle i, nombre en nombres { push(partes, self.definir(nombre, "{lista}[{i}]", cambia)) }
+        dar join(partes, " ")
+    }
+
+    accion asignar(self, nombre: text, valor: text) -> text {
+        fijo lugar = self.ubicar(nombre)
+        fijo donde = si len(lugar.tardias) > 0 { lugar.tardias[0] } sino { lugar.segura }
+        si donde == nulo { dar "__undefined({_js_texto(nombre)}, {valor});" }
+        si !self.ambitos[donde].variables[nombre].cambia { dar "__immutable({_js_texto(nombre)}, {valor});" }
+        fijo variable = self.variable(donde, nombre)
+        si len(lugar.tardias) == 0 { dar "{variable} = {valor};" }
+        dar "{variable} = __changed({valor}, {variable}, {_js_texto(nombre)});"
+    }
+
+    # ---------- Bloques ----------
+
+    # Abre un bloque con las variables que recibe, y da las líneas que lo empiezan.
+    accion abrir(self, ordenes: [Orden], dadas: [_Dada], nivel: int) -> text {
+        fijo margen = repetir("  ", nivel)
+        fijo compartidos = self.compartidos[len(self.compartidos) - 1]
+        fijo variables = {}
+        fijo campos: [text] = []
+        dato lineas = ""
+        bucle dada en dadas {
+            fijo compartida = contains(compartidos, dada.nombre)
+            fijo valor = dada.valor
+            si compartida {
+                push(campos, "{dada.js}: {valor ?? dada.js}")
+            } sino si valor != nulo {
+                lineas += "{margen}let {dada.js} = {valor};\n"
+            }
+            variables[dada.nombre] = _Variable { js: dada.js, compartida: compartida, cambia: falso, declarada: verdadero }
+        }
+        bucle declarado en _declarados(ordenes) {
+            fijo nombre = declarado.nombre
+            si !contains(compartidos, nombre) || contains(variables, nombre) { seguir }
+            fijo js = self.nombre_js(nombre)
+            push(campos, "{js}: undefined")
+            variables[nombre] = _Variable {
+                js: js,
+                compartida: verdadero,
+                cambia: declarado.cambia,
+                declarada: declarado.lista,
+                aridad: declarado.aridad,
+                es_opciones: declarado.lista && declarado.aridad == nulo
+            }
+        }
+        dato objeto: text? = nulo
+        si len(campos) > 0 {
+            fijo nuevo = self.nueva()
+            lineas += "{margen}const {nuevo} = \{ p: {self.objeto()}, {join(campos, ", ")} \};\n"
+            objeto = nuevo
+        }
+        push(self.ambitos, _Ambito { variables: variables, objeto: objeto, hondura: len(self.recibidos) })
+        dar lineas
+    }
+
+    accion cerrar(self) { pop(self.ambitos) }
+
+    accion ordenes(self, ordenes: [Orden], nivel: int) -> text =>
+        join(map(ordenar_por(ordenes, _turno), \orden => self.orden(orden, nivel)), "")
+
+    accion bloque(self, ordenes: [Orden], nivel: int) -> text => self.bloque_con(ordenes, [], nivel)
+
+    accion bloque_con(self, ordenes: [Orden], dadas: [_Dada], nivel: int) -> text {
+        fijo inicio = self.abrir(ordenes, dadas, nivel)
+        fijo js = self.ordenes(ordenes, nivel)
+        self.cerrar()
+        dar inicio + js
+    }
+
+    accion con_llaves(self, ordenes: [Orden], nivel: int) -> text =>
+        "\{\n{self.bloque(ordenes, nivel + 1)}{repetir("  ", nivel)}\}"
+
+    # El cuerpo de un bucle que les da valor a unos nombres.
+    accion vuelta(self, nombres: [text], valores: [text], cuerpo: [Orden], nivel: int) -> text {
+        fijo dadas: [_Dada] = []
+        bucle i, nombre en nombres { push(dadas, _Dada { nombre: nombre, js: self.nombre_js(nombre), valor: valores[i] }) }
+        dar "\{\n{self.bloque_con(cuerpo, dadas, nivel + 1)}{repetir("  ", nivel)}\}"
+    }
+
+    # ---------- Acciones ----------
+
+    # Ejecuta 'hacer' como el código de una acción de adentro.
+    accion adentro(self, compartidos: map, hacer: accion(text) -> text) -> text {
+        fijo recibido = self.nueva()
+        push(self.recibidos, recibido)
+        push(self.compartidos, compartidos)
+        fijo js = hacer(recibido)
+        pop(self.compartidos)
+        pop(self.recibidos)
+        dar js
+    }
+
+    # Ejecuta 'hacer' donde solo existen los nombres de fuera de cualquier bloque: es lo que ven
+    # las acciones y los valores por defecto de una estructura.
+    accion aislado(self, hacer: accion() -> text) -> text {
+        fijo ambitos = self.ambitos
+        fijo compartidos = self.compartidos
+        fijo recibidos = self.recibidos
+        self.ambitos = cortar(ambitos, 0, 1)
+        self.compartidos = cortar(compartidos, 0, 1)
+        self.recibidos = []
+        fijo js = hacer()
+        self.ambitos = ambitos
+        self.compartidos = compartidos
+        self.recibidos = recibidos
+        dar js
+    }
+
+    accion funcion(self, funcion: Funcion, es_metodo: bool) -> text {
+        fijo objeto = self.objeto()
+        fijo dados = filter(funcion.parametros, \parametro => !(es_metodo && parametro.nombre == "self"))
+        fijo cuerpo = funcion.cuerpo ?? []
+        fijo compartidos = _nombres_compartidos(cuerpo)
+        bucle dado en dados {
+            fijo defecto = dado.defecto
+            si defecto != nulo { _anotar_nombres([defecto], falso, compartidos) }
+        }
+        dar self.adentro(compartidos, \recibido {
+            fijo dadas: [_Dada] = []
+            si es_metodo { push(dadas, _Dada { nombre: "self", js: self.nombre_js("self") }) }
+            bucle dado en dados { push(dadas, _Dada { nombre: dado.nombre, js: self.nombre_js(dado.nombre) }) }
+            fijo js = join(map(dadas, \dada => ", {dada.js}"), "")
+            fijo codigo = self.abrir(cuerpo, dadas, 2) + self.defectos(dados) + self.ordenes(cuerpo, 2)
+            self.cerrar()
+            fijo nombre = _js_texto(nombre_original(funcion.nombre))
+            fijo nombres = _js_textos(map(dados, \dado => dado.nombre))
+            fijo cabeza = "__act({nombre}, {nombres}, {_obligatorios(dados)}, {objeto}, function ({recibido}{js}) \{\n"
+            dar "{cabeza}{codigo}{_js_final(cuerpo)}  \})"
+        })
+    }
+
+    # Un valor por defecto puede usar los parámetros anteriores.
+    accion defectos(self, dados: [Parametro]) -> text {
+        fijo donde = len(self.ambitos) - 1
+        fijo variables = self.ambitos[donde].variables
+        dato lineas = ""
+        bucle dado en dados { variables[dado.nombre].declarada = falso }
+        bucle dado en dados {
+            fijo defecto = dado.defecto
+            si defecto != nulo {
+                fijo valor = self.expr(defecto)
+                fijo variable = self.variable(donde, dado.nombre)
+                lineas += "    if ({variable} === undefined) {variable} = {valor};\n"
+            }
+            variables[dado.nombre].declarada = verdadero
+        }
+        dar lineas
+    }
+
+    accion lambda(self, parametros: [text], cuerpo: [Orden]) -> text {
+        fijo objeto = self.objeto()
+        fijo compartidos = _nombres_compartidos(cuerpo)
+        fijo hay_compartidos = alguno(parametros, \parametro => contains(compartidos, parametro))
+        dar self.adentro(compartidos, \recibido {
+            fijo dadas: [_Dada] = []
+            bucle parametro en parametros { push(dadas, _Dada { nombre: parametro, js: self.nombre_js(parametro) }) }
+            fijo js = join(map(dadas, \dada => ", {dada.js}"), "")
+            fijo codigo = segun cuerpo {
+                [{ clase: ClaseOrden.Dar(valor) }] si valor != nulo && !hay_compartidos => self.valor_solo(valor, dadas)
+                _ => "\{\n{self.bloque_con(cuerpo, dadas, 2)}{_js_final(cuerpo)}  \}"
+            }
+            dar "__act(\"<lambda>\", {_js_textos(parametros)}, {len(parametros)}, {objeto}, ({recibido}{js}) => {codigo})"
+        })
+    }
+
+    accion valor_solo(self, valor: Expr, dadas: [_Dada]) -> text {
+        self.abrir([], dadas, 2)
+        fijo js = "({self.expr(valor)})"
+        self.cerrar()
+        dar js
+    }
+
+    # Una tarea, que trabaja con una copia de las variables que puede ver.
+    accion tarea(self, cuerpo: [Orden], nivel: int, esta_sola: bool) -> text {
+        fijo objeto = self.objeto()
+        dar self.adentro(_nombres_compartidos(cuerpo), \recibido {
+            fijo codigo = "\{\n{self.bloque(cuerpo, nivel + 1)}{repetir("  ", nivel)}\}"
+            dar "__spawn({objeto}, ({recibido}) => {codigo}, {esta_sola})"
+        })
+    }
+
+    # '\{ nombre: accion \}', que reciben 'self' primero.
     accion metodos(self, metodos: [Funcion]) -> text =>
-        "\{{join(map(metodos, \metodo => self.metodo(metodo)), ", ")}\}"
+        "\{{join(map(metodos, \metodo => "{_js_texto(metodo.nombre)}: {self.funcion(metodo, verdadero)}"), ", ")}\}"
 
-    # '[nombre]' o '[nombre, () => valor]' por cada campo.
+    # '[nombre]' o '[nombre, (objeto) => valor]' por cada campo.
     accion campos(self, campos: [Parametro]) -> text {
         fijo partes = map(campos, \campo {
             fijo defecto = campo.defecto
-            fijo valor = si defecto == nulo { "" } sino { ", () => ({self.expr(defecto, "$0")})" }
-            dar "[{_js_texto(campo.nombre)}{valor}]"
+            fijo nombre = _js_texto(campo.nombre)
+            si defecto == nulo { dar "[{nombre}]" }
+            dar self.adentro(_nombres_compartidos([defecto]), \recibido => "[{nombre}, ({recibido}) => ({self.expr(defecto)})]")
         })
         dar "[{join(partes, ", ")}]"
     }
 
-    # Una tarea, como función de su propio ámbito.
-    accion tarea(self, cuerpo: [Orden], nivel: int) -> text {
-        fijo dentro = self.nueva()
-        dar """
-            ({dentro}) => \{
-            {self.bloque(cuerpo, dentro, nivel + 1)}{repetir("  ", nivel)}\}
-            """
-    }
+    # ---------- Órdenes ----------
 
-    accion orden(self, orden: Orden, donde: text, nivel: int) -> text {
-        fijo margen = repetir("  ", nivel)
-        dar "{margen}{self.js_de_orden(orden.clase, donde, nivel, margen)}\n"
-    }
+    accion orden(self, orden: Orden, nivel: int) -> text =>
+        "{repetir("  ", nivel)}{self.js_de_orden(orden.clase, nivel)}\n"
 
-    accion js_de_orden(self, clase: ClaseOrden, donde: text, nivel: int, margen: text) -> text => segun clase {
-        ClaseOrden.Variable(nombre, cambia, _, valor) =>
-            "__def({donde}, {_js_texto(nombre)}, {self.expr(valor, donde)}, {cambia});"
-        ClaseOrden.AbreMapa(nombres, resto, cambia, valor) =>
-            "__defFields({donde}, {_js_textos(nombres)}, {self.expr(valor, donde)}, {cambia}, {_js_resto(resto)});"
-        ClaseOrden.AbreLista(nombres, resto, cambia, valor) =>
-            "__defItems({donde}, {_js_textos(nombres)}, {self.expr(valor, donde)}, {cambia}, {_js_resto(resto)});"
-        ClaseOrden.Asigna(destino, valor) => self.asignacion(destino, self.expr(valor, donde), donde)
-        ClaseOrden.Accion(funcion) =>
-            "__def({donde}, {_js_texto(funcion.nombre)}, {self.funcion(funcion, funcion.parametros, donde)}, false);"
-        ClaseOrden.Opciones(nombre, variantes) =>
-            "__def({donde}, {_js_texto(nombre)}, __options({_js_texto(nombre)}, {self.variantes(variantes)}), false);"
+    accion js_de_orden(self, clase: ClaseOrden, nivel: int) -> text => segun clase {
+        ClaseOrden.Variable(nombre, cambia, _, valor) => self.definir(nombre, self.expr(valor), cambia)
+        ClaseOrden.AbreMapa(nombres, resto, cambia, valor) => self.definir_todas(
+            _con_resto(nombres, resto),
+            "__openMap({self.expr(valor)}, {_js_textos(map(nombres, nombre_original))}, {resto != nulo})",
+            cambia
+        )
+        ClaseOrden.AbreLista(nombres, resto, cambia, valor) => self.definir_todas(
+            _con_resto(nombres, resto), "__openList({self.expr(valor)}, {len(nombres)}, {resto != nulo})", cambia
+        )
+        ClaseOrden.Asigna(destino, valor) => self.asignacion(destino, self.expr(valor))
+        ClaseOrden.Accion(funcion) => self.accion_con_nombre(funcion)
+        ClaseOrden.Opciones(nombre, _, variantes) => self.opciones_con_nombre(nombre, variantes)
         ClaseOrden.Estructura(nombre, _, contratos, campos, metodos) =>
-            self.forma(nombre, contratos, campos, self.metodos(metodos))
+            self.aislado(\() => self.forma(nombre, contratos, campos, metodos))
         # Las acciones sin cuerpo son las que el contrato pide a las estructuras.
-        ClaseOrden.Contrato(nombre, metodos) =>
-            "__contracts.set({_js_texto(nombre)}, {self.metodos(filter(metodos, \m => m.cuerpo != nulo))});"
-        ClaseOrden.Intentar(cuerpo, error, respaldo) => self.intento(cuerpo, error, respaldo, donde, nivel)
+        ClaseOrden.Contrato(nombre, metodos) => self.aislado(
+            \() => "__contracts.set({_js_texto(nombre)}, {self.metodos(filter(metodos, \m => m.cuerpo != nulo))});"
+        )
+        ClaseOrden.Intentar(cuerpo, error, respaldo) => self.intento(cuerpo, error, respaldo, nivel)
         ClaseOrden.Usar => ""
-        ClaseOrden.Paralelo(cuerpo) => "__spawn({donde}, {self.tarea(cuerpo, nivel)}, true);"
-        ClaseOrden.Dar(valor) si valor != nulo => "return {self.expr(valor, donde)};"
-        ClaseOrden.Dar => "return __void;"
-        ClaseOrden.Decir(valor) => "__say({self.expr(valor, donde)});"
-        ClaseOrden.Si(condicion, entonces, si_no) => self.ramas(condicion, entonces, si_no, donde, nivel)
-        ClaseOrden.Segun(sujeto, casos) => self.casos(sujeto, casos, donde, nivel, margen)
-        ClaseOrden.Repite(veces, cuerpo) => self.repeticion(veces, cuerpo, donde, nivel)
+        ClaseOrden.Paralelo(cuerpo) => "{self.tarea(cuerpo, nivel, verdadero)};"
+        ClaseOrden.Dar(valor) si valor != nulo => "return {self.expr(valor)};"
+        ClaseOrden.Dar => "return null;"
+        ClaseOrden.Decir(valor) => "__say({self.expr(valor)});"
+        ClaseOrden.Si(condicion, entonces, si_no) => self.ramas(condicion, entonces, si_no, nivel)
+        ClaseOrden.Segun(sujeto, casos) => self.casos(sujeto, casos, nivel)
+        ClaseOrden.Repite(veces, cuerpo) => self.repeticion(veces, cuerpo, nivel)
         ClaseOrden.Mientras(condicion, cuerpo) =>
-            "while (__cond({self.expr(condicion, donde)}, \"bucle mientras\")) {self.con_llaves(cuerpo, donde, nivel)}"
+            "while ({self.condicion(condicion, "bucle mientras")}) {self.con_llaves(cuerpo, nivel)}"
         ClaseOrden.Recorre(clave, valor, origen, cuerpo) si valor != nulo =>
-            self.recorrido_doble(clave, valor, origen, cuerpo, donde, nivel)
-        ClaseOrden.Recorre(nombre, _, origen, cuerpo) => self.recorrido(nombre, origen, cuerpo, donde, nivel)
+            self.recorrido_doble(clave, valor, origen, cuerpo, nivel)
+        ClaseOrden.Recorre(nombre, _, origen, cuerpo) => self.recorrido(nombre, origen, cuerpo, nivel)
         ClaseOrden.Parar => "break;"
         ClaseOrden.Seguir => "continue;"
-        ClaseOrden.Evalua(valor) => "{self.expr(valor, donde)};"
+        ClaseOrden.Evalua(valor) => "{self.expr(valor)};"
+    }
+
+    accion accion_con_nombre(self, funcion: Funcion) -> text {
+        fijo linea = self.definir(funcion.nombre, self.funcion(funcion, falso), falso)
+        fijo nueva = self.recien_hecha(funcion.nombre, linea)
+        si nueva != nulo { nueva.aridad = _aridad(funcion.parametros) }
+        dar linea
+    }
+
+    accion opciones_con_nombre(self, nombre: text, variantes: [Variante]) -> text {
+        fijo partes = map(
+            variantes, \variante => "[{_js_texto(variante.nombre)}, {self.aislado(\() => self.campos(variante.datos))}]"
+        )
+        fijo objeto = self.aislado(\() => self.objeto())
+        fijo linea = self.definir(nombre, "__options({_js_texto(nombre)}, [{join(partes, ", ")}], {objeto})", falso)
+        fijo nueva = self.recien_hecha(nombre, linea)
+        si nueva != nulo { nueva.es_opciones = verdadero }
+        dar linea
+    }
+
+    accion forma(self, nombre: text, contratos: [text], campos: [Parametro], metodos: [Funcion]) -> text {
+        fijo partes = [_js_texto(nombre), self.campos(campos), self.metodos(metodos), _js_textos(contratos), self.objeto()]
+        dar "__shape({join(partes, ", ")}, {_constructor(campos)});"
     }
 
     # El valor se calcula antes que el destino, como en el intérprete.
-    accion asignacion(self, destino: Expr, valor: text, donde: text) -> text => segun destino.clase {
-        ClaseExpr.Nombre(nombre) => "__assign({donde}, {_js_texto(nombre)}, {valor});"
-        ClaseExpr.Indice(objeto, indice) =>
-            "__setIndex({valor}, {self.expr(objeto, donde)}, {self.expr(indice, donde)});"
-        ClaseExpr.Campo(objeto, nombre) => "__setField({valor}, {self.expr(objeto, donde)}, {_js_texto(nombre)});"
+    accion asignacion(self, destino: Expr, valor: text) -> text => segun destino.clase {
+        ClaseExpr.Nombre(nombre) => self.asignar(nombre, valor)
+        ClaseExpr.Indice(objeto, indice) => "__setIndex({valor}, {self.expr(objeto)}, {self.expr(indice)});"
+        ClaseExpr.Campo(objeto, nombre) => self.asignar_campo(objeto, nombre, valor)
         _ => fallar("Destino imposible")
     }
 
-    accion variantes(self, variantes: [Variante]) -> text {
-        fijo partes = map(variantes, \variante => "[{_js_texto(variante.nombre)}, {self.campos(variante.datos)}]")
-        dar "[{join(partes, ", ")}]"
+    accion asignar_campo(self, objeto: Expr, nombre: text, valor: text) -> text {
+        fijo v = self.nueva()
+        fijo donde = self.nueva()
+        fijo clave = _js_texto("${nombre}")
+        fijo inicio = "\{ const {v} = {valor}, {donde} = {self.expr(objeto)}; "
+        fijo directo = "if ({donde}?.[{clave}] !== undefined) {donde}[{clave}] = {v}; "
+        dar "{inicio}{directo}else __setField({v}, {donde}, {_js_texto(nombre)}); \}"
     }
 
-    accion forma(self, nombre: text, contratos: [text], campos: [Parametro], metodos: text) -> text =>
-        "__shape({_js_texto(nombre)}, {self.campos(campos)}, {metodos}, {_js_textos(contratos)});"
-
-    accion intento(self, cuerpo: [Orden], error: text?, respaldo: [Orden], donde: text, nivel: int) -> text {
-        fijo margen = repetir("  ", nivel)
+    accion intento(self, cuerpo: [Orden], error: text?, respaldo: [Orden], nivel: int) -> text {
         fijo atrapado = self.nueva()
-        fijo dentro = self.nueva()
-        fijo nombre = si error == nulo { "" } sino {
-            "{margen}  __def({dentro}, {_js_texto(error)}, __message({atrapado}), false);\n"
-        }
-        dar """
-            try {self.con_llaves(cuerpo, donde, nivel)} catch ({atrapado}) \{
-            {margen}  const {dentro} = __scope({donde});
-            {nombre}{self.bloque(respaldo, dentro, nivel + 1)}{margen}\}
-            """
+        fijo primero = self.con_llaves(cuerpo, nivel)
+        fijo nombres = si error == nulo { [] } sino { [error] }
+        dar "try {primero} catch ({atrapado}) {self.vuelta(nombres, ["__message({atrapado})"], respaldo, nivel)}"
     }
 
-    accion ramas(self, condicion: Expr, entonces: [Orden], si_no: [Orden]?, donde: text, nivel: int) -> text {
-        fijo primera = "if (__cond({self.expr(condicion, donde)}, \"si\")) {self.con_llaves(entonces, donde, nivel)}"
+    accion ramas(self, condicion: Expr, entonces: [Orden], si_no: [Orden]?, nivel: int) -> text {
+        fijo primera = "if ({self.condicion(condicion, "si")}) {self.con_llaves(entonces, nivel)}"
         si si_no == nulo { dar primera }
         fijo clase = si len(si_no) == 1 { si_no[0].clase } sino { nulo }
         fijo resto = segun clase {
             # 'sino si' queda en el mismo nivel: puede haber cientos seguidos.
-            ClaseOrden.Si(otra, suyas, final) => self.ramas(otra, suyas, final, donde, nivel)
-            _ => self.con_llaves(si_no, donde, nivel)
+            ClaseOrden.Si(otra, suyas, final) => self.ramas(otra, suyas, final, nivel)
+            _ => self.con_llaves(si_no, nivel)
         }
         dar "{primera} else {resto}"
     }
 
-    accion casos(self, sujeto: Expr, casos: [Caso], donde: text, nivel: int, margen: text) -> text {
+    accion casos(self, sujeto: Expr, casos: [Caso], nivel: int) -> text {
+        fijo margen = repetir("  ", nivel)
         fijo valor = self.nueva()
         fijo salida = self.nueva()
-        fijo partes = ["const {valor} = {self.expr(sujeto, donde)};", "{margen}{salida}: \{"]
+        fijo partes = ["const {valor} = {self.expr(sujeto)};\n{margen}{salida}: \{\n"]
         bucle caso en casos {
-            fijo dentro = self.nueva()
-            fijo prueba = self.prueba(caso.patron, caso.condicion, valor, dentro)
-            push(partes, """
-                {margen}  \{
-                {margen}    const {dentro} = __scope({donde});
-                {margen}    if ({prueba}) \{
-                {self.bloque(caso.cuerpo, dentro, nivel + 3)}{margen}      break {salida};
-                {margen}    \}
-                {margen}  \}
-                """)
+            fijo inicio = self.abrir_patron(caso.patron, nivel + 2)
+            fijo prueba = self.prueba(caso.patron, caso.condicion, valor)
+            push(partes, "{margen}  \{\n{inicio}{margen}    if ({prueba}) \{\n{self.bloque(caso.cuerpo, nivel + 3)}")
+            push(partes, "{margen}      break {salida};\n{margen}    \}\n{margen}  \}\n")
+            self.cerrar()
         }
-        push(partes, "{margen}\}")
-        dar join(partes, "\n")
+        dar join(partes, "") + "{margen}\}"
     }
 
-    accion repeticion(self, veces: Expr, cuerpo: [Orden], donde: text, nivel: int) -> text {
+    accion repeticion(self, veces: Expr, cuerpo: [Orden], nivel: int) -> text {
         fijo i = self.nueva()
         fijo n = self.nueva()
-        fijo cabeza = "for (let {i} = 0n, {n} = __times({self.expr(veces, donde)}); {i} < {n}; {i}++)"
-        dar "{cabeza} {self.con_llaves(cuerpo, donde, nivel)}"
+        fijo cabeza = "for (let {i} = 0n, {n} = __times({self.expr(veces)}); {i} < {n}; {i}++)"
+        dar "{cabeza} {self.con_llaves(cuerpo, nivel)}"
     }
 
-    accion recorrido(self, nombre: text, origen: Expr, cuerpo: [Orden], donde: text, nivel: int) -> text {
-        fijo margen = repetir("  ", nivel)
+    accion recorrido(self, nombre: text, origen: Expr, cuerpo: [Orden], nivel: int) -> text {
         fijo elemento = self.nueva()
-        fijo dentro = self.nueva()
-        fijo elementos = self.elementos(_sin_grupo(origen), donde)
-        dar """
-            for (const {elemento} of {elementos}) \{
-            {margen}  const {dentro} = __scope({donde});
-            {margen}  __def({dentro}, {_js_texto(nombre)}, {elemento}, false);
-            {self.bloque(cuerpo, dentro, nivel + 1)}{margen}\}
-            """
+        fijo cabeza = self.recorrer_elementos(origen, elemento)
+        dar "for ({cabeza}) {self.vuelta([nombre], [elemento], cuerpo, nivel)}"
     }
 
-    # Los números de un rango se producen uno por uno, sin armar la lista.
-    accion elementos(self, origen: Expr, donde: text) -> text => segun origen.clase {
-        ClaseExpr.Binaria(desde, "..", hasta) => "__range({self.expr(desde, donde)}, {self.expr(hasta, donde)})"
-        _ => "__iter({self.expr(origen, donde)})"
+    # Lo que va entre los paréntesis del 'for'. Los números de un rango se producen uno por uno, sin
+    # armar la lista.
+    accion recorrer_elementos(self, origen: Expr, elemento: text) -> text => segun origen.clase {
+        ClaseExpr.Grupo(valor) => self.recorrer_elementos(valor, elemento)
+        ClaseExpr.Binaria(desde, "..", hasta) => self.recorrer_rango(desde, hasta, elemento)
+        # 'a..=b' o 'a..b paso c', como los escribe el lector.
+        ClaseExpr.Llamada({ clase: ClaseExpr.Nombre("__rango") }, argumentos) si len(argumentos) >= 3 =>
+            self.recorrer_pasos(argumentos, elemento)
+        _ => "const {elemento} of __iter({self.expr(origen)})"
     }
 
-    accion recorrido_doble(self, clave: text, valor: text, origen: Expr, cuerpo: [Orden], donde: text, nivel: int) -> text {
-        fijo margen = repetir("  ", nivel)
+    accion recorrer_rango(self, desde: Expr, hasta: Expr, i: text) -> text {
+        fijo fin = self.nueva()
+        fijo inicio = self.expr(desde)
+        dar "let {i} = {inicio}, {fin} = __end({i}, {self.expr(hasta)}); {i} < {fin}; {i}++"
+    }
+
+    accion recorrer_pasos(self, argumentos: [Expr], i: text) -> text {
+        fijo hasta = self.nueva()
+        fijo paso = self.nueva()
+        fijo fin = self.nueva()
+        fijo partes = map(argumentos, \argumento => self.expr(argumento))
+        fijo con_fin = partes[3] ?? "false"
+        fijo inicio = "let {i} = {partes[0]}, {hasta} = {partes[1]}, {paso} = {partes[2]}"
+        fijo sigue = "{paso} > 0n ? {i} < {fin} : {i} > {fin}"
+        dar "{inicio}, {fin} = __last({i}, {hasta}, {paso}, {con_fin}); {sigue}; {i} += {paso}"
+    }
+
+    accion recorrido_doble(self, clave: text, valor: text, origen: Expr, cuerpo: [Orden], nivel: int) -> text {
         fijo k = self.nueva()
         fijo v = self.nueva()
-        fijo dentro = self.nueva()
-        dar """
-            for (const [{k}, {v}] of __pairs({self.expr(origen, donde)})) \{
-            {margen}  const {dentro} = __scope({donde});
-            {margen}  __def({dentro}, {_js_texto(clave)}, {k}, false);
-            {margen}  __def({dentro}, {_js_texto(valor)}, {v}, false);
-            {self.bloque(cuerpo, dentro, nivel + 1)}{margen}\}
-            """
+        fijo cabeza = "for (const [{k}, {v}] of __pairs({self.expr(origen)}))"
+        dar "{cabeza} {self.vuelta([clave, valor], [k, v], cuerpo, nivel)}"
+    }
+
+    accion condicion(self, expr: Expr, lugar: text) -> text {
+        fijo js = self.expr(expr)
+        dar si _da_logico(expr) { js } sino { "__cond({js}, {_js_texto(lugar)})" }
     }
 
     # ---------- Patrones ----------
 
-    # La condición de un caso. Los nombres que da el patrón quedan en 'donde'.
-    accion prueba(self, patron: Patron, condicion: Expr?, valor: text, donde: text) -> text {
-        fijo prueba = self.patron(patron, valor, donde)
-        si condicion == nulo { dar prueba }
-        dar "{prueba} && __cond({self.expr(condicion, donde)}, \"segun\")"
+    # Abre el bloque de un caso, con los nombres de su patrón.
+    accion abrir_patron(self, patron: Patron, nivel: int) -> text {
+        fijo dadas = map(
+            _nombres_del_patron(patron), \nombre => _Dada { nombre: nombre, js: self.nombre_js(nombre), valor: "undefined" }
+        )
+        dar self.abrir([], dadas, nivel)
     }
 
+    # La condición de un caso.
+    accion prueba(self, patron: Patron, condicion: Expr?, valor: text) -> text {
+        fijo prueba = self.patron(patron, valor)
+        dar si condicion == nulo { prueba } sino { "{prueba} && {self.condicion(condicion, "segun")}" }
+    }
+
+    accion atrapar(self, nombre: text, parte: text) -> text =>
+        "({self.variable(len(self.ambitos) - 1, nombre)} = {parte}, true)"
+
     # 'parte' es el código que lee la parte del valor que se está mirando.
-    accion patron(self, patron: Patron, parte: text, donde: text) -> text => segun patron {
+    accion patron(self, patron: Patron, parte: text) -> text => segun patron {
         Patron.Cualquiera => "true"
-        Patron.Atrapa(nombre) => "__bind({donde}, {_js_texto(nombre)}, {parte})"
-        Patron.Igual(valor) => self.igual(valor, parte, donde)
+        Patron.Atrapa(nombre) => self.atrapar(nombre, parte)
+        Patron.Igual(valor) => self.igual(valor, parte)
         Patron.Opcion(camino, datos) => self.y_todos(
-            "__isVariant({parte}, {self.expr(camino, donde)}, {len(datos)})", datos, \i => "{parte}.values[{i}]", donde
+            "__isVariant({parte}, {self.expr(camino)}, {len(datos)})", datos, \i => "{parte}.values[{i}]"
         )
-        Patron.Lista(patrones, _, resto) si resto != nulo => self.patron(Patron.Lista(patrones, verdadero, nulo), parte, donde)
-            + " && __bind({donde}, {_js_texto(resto)}, {parte}.slice({len(patrones)}))"
-        Patron.Lista(patrones, hay_mas, _) => self.y_todos(
-            "__isList({parte}, {len(patrones)}, {hay_mas})", patrones, \i => "{parte}[{i}]", donde
-        )
+        Patron.Lista(patrones, _, resto) si resto != nulo => self.patron(Patron.Lista(patrones, verdadero, nulo), parte)
+            + " && {self.atrapar(resto, "{parte}.slice({len(patrones)})")}"
+        Patron.Lista(patrones, hay_mas, _) =>
+            self.y_todos("__isList({parte}, {len(patrones)}, {hay_mas})", patrones, \i => "{parte}[{i}]")
         Patron.Mapa(campos) => self.y_todos(
             "__hasKeys({parte}, {_js_textos(map(campos, \campo => campo.clave))})", map(campos, \campo => campo.patron),
-            \i => "__fields({parte}).get({_js_texto(campos[i].clave)})", donde
+            \i => "__entry({parte}, {_js_texto(campos[i].clave)})"
         )
-        Patron.Alguno(patrones) => "({join(map(patrones, \uno => self.patron(uno, parte, donde)), " || ")})"
+        Patron.Alguno(patrones) => "({join(map(patrones, \uno => self.patron(uno, parte)), " || ")})"
     }
 
     # La primera condición y las de cada patrón, que mira la parte que indica 'parte_de'.
-    accion y_todos(self, primera: text, patrones: [Patron], parte_de: accion(int) -> text, donde: text) -> text {
+    accion y_todos(self, primera: text, patrones: [Patron], parte_de: accion(int) -> text) -> text {
         fijo condiciones = [primera]
-        bucle i, patron en patrones { push(condiciones, self.patron(patron, parte_de(i), donde)) }
+        bucle i, patron en patrones { push(condiciones, self.patron(patron, parte_de(i))) }
         dar join(condiciones, " && ")
     }
 
-    accion igual(self, valor: Expr, parte: text, donde: text) -> text => segun valor.clase {
+    accion igual(self, valor: Expr, parte: text) -> text => segun valor.clase {
         ClaseExpr.Binaria(desde, ".." | "..=", hasta) =>
-            "__within({parte}, {self.expr(desde, donde)}, {self.expr(hasta, donde)}, {valor.clase.signo == "..="})"
-        _ => "__is({parte}, {self.expr(valor, donde)})"
+            "__within({parte}, {self.expr(desde)}, {self.expr(hasta)}, {valor.clase.signo == "..="})"
+        _ => "__is({parte}, {self.expr(valor)})"
     }
 
     # ---------- Expresiones ----------
 
-    accion expr(self, expr: Expr, donde: text) -> text => segun expr.clase {
+    accion expr(self, expr: Expr) -> text => segun expr.clase {
         # Los enteros son BigInt y los decimales Number, que así no se confunden.
         ClaseExpr.Entero(valor) => "{valor}n"
         ClaseExpr.Decimal(valor) => _js_decimal(valor)
         ClaseExpr.Logico(valor) => text(valor)
         ClaseExpr.Texto(valor) => _js_texto(valor)
-        ClaseExpr.Nulo => "__void"
-        ClaseExpr.Plantilla(partes) => "[{join(map(partes, \parte => self.parte(parte, donde)), ", ")}].join(\"\")"
-        ClaseExpr.Nombre(nombre) => "__get({donde}, {_js_texto(nombre)})"
+        ClaseExpr.Nulo => "null"
+        ClaseExpr.Plantilla([]) => "\"\""
+        ClaseExpr.Plantilla(partes) => "({join(map(partes, \parte => self.parte(parte)), " + ")})"
+        ClaseExpr.Nombre(nombre) => self.leer(nombre)
         ClaseExpr.Hueco =>
             "__fail(\"El comodín '_' solo puede usarse dentro de un pipeline '|>' o un 'segun'\")"
         ClaseExpr.Esparcido | ClaseExpr.ConNombre =>
             "__fail(\"Esto solo puede usarse entre los argumentos de una llamada\")"
-        ClaseExpr.Lista(elementos) => self.lista(elementos, donde)
-        ClaseExpr.Mapa(entradas) => "new Map({self.entradas(entradas, donde)})"
-        ClaseExpr.Forma(nombre, campos) => "__newShape({_js_texto(nombre)}, new Map({self.entradas(campos, donde)}))"
-        ClaseExpr.Lambda(parametros, cuerpo) => self.lambda(parametros, cuerpo, donde)
-        ClaseExpr.Campo(objeto, nombre) => "__field({self.expr(objeto, donde)}, {_js_texto(nombre)})"
-        ClaseExpr.CampoOpcional(objeto, nombre) => "__optional({self.expr(objeto, donde)}, {_js_texto(nombre)})"
-        ClaseExpr.Indice(objeto, indice) => "__index({self.expr(objeto, donde)}, {self.expr(indice, donde)})"
-        ClaseExpr.Llamada(funcion, argumentos) => self.llamada(self.expr(funcion, donde), argumentos, donde)
-        ClaseExpr.Unaria("-", valor) => "__neg({self.expr(valor, donde)})"
-        ClaseExpr.Unaria(_, valor) => "__not({self.expr(valor, donde)})"
-        ClaseExpr.Binaria(izquierda, signo, derecha) =>
-            _js_operacion(signo, self.expr(izquierda, donde), self.expr(derecha, donde))
-        ClaseExpr.Rescate(valor, respaldo) =>
-            "__rescue(() => ({self.expr(valor, donde)}), () => ({self.expr(respaldo, donde)}))"
-        ClaseExpr.Grupo(valor) => self.expr(valor, donde)
+        ClaseExpr.Lista(elementos) => "[{self.elementos(elementos)}]"
+        ClaseExpr.Mapa(entradas) => "new Map([{self.entradas(entradas)}])"
+        ClaseExpr.Forma(nombre, campos) => self.objeto_nuevo(nombre, campos)
+        ClaseExpr.Lambda(parametros, cuerpo) => self.lambda(parametros, cuerpo)
+        ClaseExpr.Campo(objeto, nombre) => self.campo(objeto, nombre)
+        ClaseExpr.CampoOpcional(objeto, nombre) => "__optional({self.expr(objeto)}, {_js_texto(nombre)})"
+        ClaseExpr.Indice(objeto, indice) => "__index({self.expr(objeto)}, {self.expr(indice)})"
+        ClaseExpr.Llamada(funcion, argumentos) => self.llamada(funcion, argumentos)
+        ClaseExpr.Unaria("-", valor) => "__neg({self.expr(valor)})"
+        ClaseExpr.Unaria(_, valor) si _da_logico(valor) => "(!{self.expr(valor)})"
+        ClaseExpr.Unaria(_, valor) => "__not({self.expr(valor)})"
+        ClaseExpr.Binaria(izquierda, signo, derecha) => self.operacion(izquierda, signo, derecha)
+        # Aquí es normal que falte una clave: no se hace un error solo para descartarlo.
+        ClaseExpr.Rescate({ clase: ClaseExpr.Indice(objeto, indice) }, respaldo) =>
+            "__orAt(() => ({self.expr(objeto)}), () => ({self.expr(indice)}), () => ({self.expr(respaldo)}))"
+        ClaseExpr.Rescate(valor, respaldo) => "__rescue(() => ({self.expr(valor)}), () => ({self.expr(respaldo)}))"
+        ClaseExpr.Grupo(valor) => self.expr(valor)
         ClaseExpr.Puente(lenguaje, _) => "__missing({_js_texto("'puente {lenguaje}'")})"
         ClaseExpr.Eleccion(condicion, entonces, si_no) =>
-            "(__cond({self.expr(condicion, donde)}, \"si\") ? {self.expr(entonces, donde)} : {self.expr(si_no, donde)})"
-        ClaseExpr.Segun(sujeto, casos) => self.segun_con_valor(self.expr(sujeto, donde), casos, donde)
-        ClaseExpr.Tarea(cuerpo) => "__spawn({donde}, {self.tarea(cuerpo, 2)}, false)"
+            "({self.condicion(condicion, "si")} ? {self.expr(entonces)} : {self.expr(si_no)})"
+        ClaseExpr.Segun(sujeto, casos) => self.segun_con_valor(self.expr(sujeto), casos)
+        ClaseExpr.Tarea(cuerpo) => self.tarea(cuerpo, 2, falso)
     }
 
-    accion parte(self, parte: Parte, donde: text) -> text => segun parte {
+    accion parte(self, parte: Parte) -> text => segun parte {
         Parte.Literal(texto) => _js_texto(texto)
-        Parte.Valor(expr) => "__text({self.expr(expr, donde)})"
+        Parte.Valor(expr) => "__text({self.expr(expr)})"
     }
 
-    accion lista(self, elementos: [Expr], donde: text) -> text =>
-        "[{join(map(elementos, \elemento => self.elemento(elemento, donde)), ", ")}]"
+    accion elementos(self, elementos: [Expr]) -> text => join(map(elementos, \elemento => self.elemento(elemento)), ", ")
 
-    accion elemento(self, elemento: Expr, donde: text) -> text => segun elemento.clase {
-        ClaseExpr.Esparcido(valor) => "...__spread({self.expr(valor, donde)})"
-        _ => self.expr(elemento, donde)
+    accion elemento(self, elemento: Expr) -> text => segun elemento.clase {
+        ClaseExpr.Esparcido(valor) => "...__spread({self.expr(valor)})"
+        _ => self.expr(elemento)
     }
 
-    accion entradas(self, entradas: [Entrada], donde: text) -> text {
+    accion entradas(self, entradas: [Entrada]) -> text {
         fijo partes = map(entradas, \entrada => segun entrada.valor.clase {
-            ClaseExpr.Esparcido(valor) => "...__spreadMap({self.expr(valor, donde)})"
-            _ => "[{_js_texto(entrada.clave)}, {self.expr(entrada.valor, donde)}]"
+            ClaseExpr.Esparcido(valor) => "...__spreadMap({self.expr(valor)})"
+            _ => "[{_js_texto(entrada.clave)}, {self.expr(entrada.valor)}]"
         })
-        dar "[{join(partes, ", ")}]"
+        dar join(partes, ", ")
     }
 
-    accion lambda(self, parametros: [text], cuerpo: [Orden], donde: text) -> text {
-        fijo dentro = self.nueva()
-        fijo codigo = segun cuerpo {
-            [{ clase: ClaseOrden.Dar(valor) }] si valor != nulo => "({self.expr(valor, dentro)})"
-            _ => "\{\n{self.bloque(cuerpo, dentro, 2)}  \}"
+    accion objeto_nuevo(self, nombre: text, campos: [Entrada]) -> text {
+        # Con todos sus campos en orden no hay nada que completar.
+        fijo completo = (self.formas[nombre] ?? nulo) == map(campos, \campo => campo.clave) && !alguno(campos, _es_esparcida)
+        fijo partes = map(campos, \campo => segun campo.valor.clase {
+            ClaseExpr.Esparcido(valor) => "...__spreadShape({self.expr(valor)})"
+            _ si completo => self.expr(campo.valor)
+            _ => "{_js_texto("${campo.clave}")}: {self.expr(campo.valor)}"
+        })
+        fijo valores = join(partes, ", ")
+        dar si completo {
+            "new (__shapes.get({_js_texto(nombre)}).make)({valores})"
+        } sino {
+            "__newShape({_js_texto(nombre)}, \{ {valores} \})"
         }
-        dar "__act(\"<lambda>\", {_js_textos(parametros)}, {donde}, ({dentro}) => {codigo})"
     }
 
-    accion llamada(self, funcion: text, argumentos: [Expr], donde: text) -> text {
-        fijo en_orden = self.lista(filter(argumentos, \argumento => !_tiene_nombre(argumento)), donde)
+    accion campo(self, objeto: Expr, nombre: text) -> text {
+        fijo clave = _js_texto("${nombre}")
+        fijo campo = _js_texto(nombre)
+        fijo fija = self.fija(objeto)
+        si fija == nulo {
+            fijo valor = self.expr(objeto)
+            fijo v = self.nueva()
+            dar "(({v}) => {v}?.[{clave}] ?? __field({v}, {campo}))({valor})"
+        }
+        # Los módulos nativos y las opciones son mapas.
+        si self.es_un_mapa(objeto.clase.nombre) { dar "__field({fija}, {campo})" }
+        dar "({fija}?.[{clave}] ?? __field({fija}, {campo}))"
+    }
+
+    accion es_un_mapa(self, nombre: text) -> bool {
+        fijo segura = self.ubicar(nombre).segura
+        dar si segura == nulo { verdadero } sino { self.ambitos[segura].variables[nombre].es_opciones }
+    }
+
+    accion operacion(self, izquierda: Expr, signo: text, derecha: Expr) -> text {
+        fijo a = self.expr(izquierda)
+        fijo b = self.expr(derecha)
+        dar segun signo {
+            "&&" | "||" => "({_js_lado(a, izquierda, signo)} {signo} {_js_lado(b, derecha, signo)})"
+            "!=" => "(!__same({a}, {b}))"
+            _ => "{_OPERACIONES[signo]}({a}, {b})"
+        }
+    }
+
+    accion llamada(self, funcion: Expr, argumentos: [Expr]) -> text {
+        si alguno(argumentos, _tiene_nombre) { dar self.llamada_con_nombres(funcion, argumentos) }
+        fijo hay_esparcidos = alguno(argumentos, _es_esparcido)
+        # Hay una función del motor para cada cantidad usual de argumentos.
+        fijo cantidad = si len(argumentos) <= 2 && !hay_esparcidos { text(len(argumentos)) } sino { "" }
+        dar segun funcion.clase {
+            ClaseExpr.Campo(objeto, nombre) => self.llamada_a_metodo(objeto, nombre, argumentos, cantidad)
+            ClaseExpr.Nombre(nombre) si self.es_segura(nombre) && self.ubicar(nombre).segura == nulo =>
+                "({self.leer(nombre)}.fn({self.elementos(argumentos)}) ?? null)"
+            ClaseExpr.Nombre(nombre) si !hay_esparcidos && self.es_conocida(nombre, len(argumentos)) =>
+                "{self.leer(nombre)}.fn({self.objeto_entre((self.ubicar(nombre).segura ?? 0) + 1)}{self.siguientes(argumentos)})"
+            _ => "__do{cantidad}({self.expr(funcion)}{self.siguientes(argumentos)})"
+        }
+    }
+
+    # Si es una acción que nunca cambia y admite esa cantidad de argumentos.
+    accion es_conocida(self, nombre: text, cantidad: int) -> bool {
+        fijo segura = self.ubicar(nombre).segura
+        si segura == nulo || !self.es_segura(nombre) { dar falso }
+        fijo aridad = self.ambitos[segura].variables[nombre].aridad
+        dar aridad != nulo && aridad[0] <= cantidad && cantidad <= aridad[1]
+    }
+
+    accion llamada_a_metodo(self, objeto: Expr, nombre: text, argumentos: [Expr], cantidad: text) -> text {
+        accion metodo(v: text) -> text => "{v}?.def?.m?.[{_js_texto("${nombre}")}] ?? __member({v}, {_js_texto(nombre)})"
+        # El objeto se usa dos veces, así que lo que no es una variable recibe antes un nombre.
+        fijo fija = self.fija(objeto)
+        si fija != nulo { dar "__invoke{cantidad}({metodo(fija)}, {fija}{self.siguientes(argumentos)})" }
+        fijo valor = self.expr(objeto)
+        fijo v = self.nueva()
+        dar "(({v}) => __invoke{cantidad}({metodo(v)}, {v}{self.siguientes(argumentos)}))({valor})"
+    }
+
+    accion llamada_con_nombres(self, funcion: Expr, argumentos: [Expr]) -> text {
+        fijo js = self.expr(funcion)
+        fijo en_orden = self.elementos(filter(argumentos, \argumento => !_tiene_nombre(argumento)))
         fijo con_nombre = argumentos
             |> filter(_tiene_nombre)
-            |> map(\argumento => "[{_js_texto(argumento.clase.nombre)}, {self.expr(argumento.clase.valor, donde)}]")
-        dar si len(con_nombre) == 0 {
-            "__call({funcion}, {en_orden})"
-        } sino {
-            "__callNamed({funcion}, {en_orden}, [{join(con_nombre, ", ")}])"
-        }
+            |> map(\argumento => "[{_js_texto(argumento.clase.nombre)}, {self.expr(argumento.clase.valor)}]")
+        dar "__callNamed({js}, [{en_orden}], [{join(con_nombre, ", ")}])"
     }
 
-    accion segun_con_valor(self, sujeto: text, casos: [CasoValor], donde: text) -> text {
+    # Los argumentos que siguen a otro.
+    accion siguientes(self, argumentos: [Expr]) -> text =>
+        join(map(argumentos, \argumento => ", {self.elemento(argumento)}"), "")
+
+    accion segun_con_valor(self, sujeto: text, casos: [CasoValor]) -> text {
         fijo valor = self.nueva()
-        dato codigo = "(({valor}) => \{ "
+        fijo partes = ["(({valor}) => \{\n"]
         bucle caso en casos {
-            fijo dentro = self.nueva()
-            fijo prueba = self.prueba(caso.patron, caso.condicion, valor, dentro)
-            codigo += "\{ const {dentro} = __scope({donde}); if ({prueba}) return {self.expr(caso.valor, dentro)}; \} "
+            fijo inicio = self.abrir_patron(caso.patron, 3)
+            fijo prueba = self.prueba(caso.patron, caso.condicion, valor)
+            push(partes, "    \{\n{inicio}      if ({prueba}) return {self.expr(caso.valor)};\n    \}\n")
+            self.cerrar()
         }
-        dar "{codigo}return __noCase({valor}); \})({sujeto})"
+        dar join(partes, "") + "    return __noCase({valor});\n  \})({sujeto})"
     }
 }
+
+# Toda acción da algo, así que quien la llama no tiene que revisarlo.
+accion _js_final(cuerpo: [Orden]) -> text {
+    fijo ordenes = ordenar_por(cuerpo, _turno)
+    dar segun ordenes[len(ordenes) - 1] ?? nulo {
+        { clase: ClaseOrden.Dar } => ""
+        _ => "    return null;\n"
+    }
+}
+
+accion _js_lado(js: text, expr: Expr, signo: text) -> text => si _da_logico(expr) { js } sino { "__bool({js}, \"{signo}\")" }
+
+accion _es_esparcido(expr: Expr) -> bool => segun expr.clase {
+    ClaseExpr.Esparcido => verdadero
+    _ => falso
+}
+
+accion _es_esparcida(entrada: Entrada) -> bool => _es_esparcido(entrada.valor)
 
 accion _tiene_nombre(argumento: Expr) -> bool => segun argumento.clase {
     ClaseExpr.ConNombre => verdadero
     _ => falso
-}
-
-accion _sin_grupo(expr: Expr) -> Expr => segun expr.clase {
-    ClaseExpr.Grupo(valor) => _sin_grupo(valor)
-    _ => expr
 }
 
 # Las declaraciones que no ejecutan nada van primero: así una acción se puede usar antes de la

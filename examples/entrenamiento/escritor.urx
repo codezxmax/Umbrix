@@ -1,0 +1,77 @@
+###
+  escritor.urx — Un modelo de lenguaje chiquito que aprende a escribir refranes
+
+    umbrix run examples/entrenamiento/escritor.urx
+    umbrix run examples/entrenamiento/escritor.urx mi_texto.txt
+
+  Es un transformador, la misma idea que hay detrás de los grandes modelos, con unos cien mil
+  números en vez de miles de millones. Lee un archivo de texto y aprende, pieza por pieza, qué
+  suele venir después. Con 180 refranes alcanza a escribirlos y a mezclarlos; no entiende
+  lo que dice.
+###
+
+usar "std/red"
+usar "std/tokens"
+usar "std/charts"
+
+fijo LARGO = 48
+fijo TAMANO = 64
+
+fijo pedido = os.args()
+fijo archivo = si len(pedido) > 0 {
+    pedido[0]
+} sino si fs.exists("refranes.txt") {
+    "refranes.txt"
+} sino {
+    path.join("examples", path.join("entrenamiento", "refranes.txt"))
+}
+fijo texto = fs.read(archivo)
+
+fijo inicio = time.now()
+# Las piezas: letras, sílabas y palabras que se repiten.
+fijo piezas = tokens_entrenar(texto, tamano: 500)
+fijo ids = piezas.codificar(texto)
+decir "{len(texto)} letras son {len(ids)} piezas, de {piezas.tamano()} distintas."
+decir "Por ejemplo: {piezas.piezas("Más vale pájaro en mano")}"
+
+fijo trozos = red_ventanas(ids, LARGO, 3)
+red_semilla(1)
+fijo modelo = red_secuencial([
+    capa_incrustar(piezas.tamano(), TAMANO),
+    capa_posicion(LARGO, TAMANO),
+    capa_descartar(0.1),
+    capa_transformador(TAMANO, 4, descartar: 0.1),
+    capa_transformador(TAMANO, 4, descartar: 0.1),
+    capa_normalizar(TAMANO),
+    capa_densa(TAMANO, piezas.tamano())
+])
+decir modelo.resumen()
+
+accion escribir(comienzo: text, semilla: int) -> text {
+    fijo nuevas = red_continuar(modelo, piezas.codificar(comienzo), 45, { largo: LARGO, temperatura: 0.7, mejores: 20, semilla: semilla })
+    # Solo hasta el final de la línea.
+    dar comienzo + split(piezas.decodificar(nuevas), "\n")[0]
+}
+
+fijo historia = modelo.entrenar(trozos.x, trozos.y, {
+    epocas: 14,
+    lote: 16,
+    tasa: 0.004,
+    plan: "coseno",
+    recorte: 1.0,
+    al_terminar_epoca: \e {
+        si e.epoca % 5 == 1 { decir "    ahora escribe: {escribir("El que", 3)}" }
+    }
+})
+
+decir "\nEntrenado en {historia.segundos:.0} segundos. Refranes nuevos (y otros no tanto):"
+bucle i, comienzo en ["El que", "Más vale", "No hay", "Quien", "A ", "La "] {
+    decir "  - {escribir(comienzo, i + 10)}"
+}
+
+fijo carpeta = path.join(os.cwd(), "resultado_escritor")
+fs.mkdir(carpeta)
+modelo.guardar(path.join(carpeta, "escritor.safetensors"))
+piezas.guardar(path.join(carpeta, "piezas.json"))
+fs.write(path.join(carpeta, "informe.html"), chart_pagina("Un modelo que escribe refranes", [historia.grafico("Cómo aprendió")]))
+decir "\nListo en {float(time.now() - inicio) / 1000.0:.0} segundos. Todo quedó en {carpeta}"

@@ -1,0 +1,588 @@
+###
+  std/datos.urx — Pasar datos de un formato a otro: CSV, Excel, JSON, YAML, XML, SQLite y más
+
+    usar "std/datos"
+    datos_convertir("ventas.csv", "ventas.xlsx")
+    datos_convertir("ventas.xlsx", "ventas.sqlite", { hoja: "Marzo", tabla: "ventas" })
+
+  y desde la terminal:
+
+    umbrix convertir-datos ventas.csv ventas.json
+
+  Los formatos salen de los nombres: .csv, .tsv, .json, .jsonl, .yaml, .xml, .toml, .xlsx,
+  .sqlite (o .db), .md y .html. Un CSV puede venir separado por comas, puntos y comas,
+  tabulaciones o barras, y en UTF-8, UTF-16 o la codificación de Windows: se descubre solo.
+
+  Un archivo grande de CSV o JSONL se convierte por partes, sin cargarlo entero en la memoria.
+  Las cifras de un CSV pasan a ser números solo si toda la columna lo parece; "007" y
+  "+56 9 1234" siguen siendo textos.
+
+  También sirve para leer cualquiera de ellos como una lista de mapas:
+
+    fijo filas = datos_leer("contactos.xlsx")
+    datos_escribir("contactos.yaml", filas)
+###
+
+usar "std/csv"
+usar "std/excel"
+usar "std/yaml"
+usar "std/xml"
+usar "std/config"
+usar "std/html_lectura"
+usar "std/argumentos"
+
+fijo _FORMATOS = {
+    csv: "csv", tsv: "tsv", txt: "csv", json: "json", jsonl: "jsonl", ndjson: "jsonl", yaml: "yaml", yml: "yaml", xml: "xml", toml: "toml",
+    xlsx: "xlsx", sqlite: "sqlite", sqlite3: "sqlite", db: "sqlite", md: "md", markdown: "md", html: "html", htm: "html"
+}
+# Los que guardan cualquier valor y no solo filas y columnas.
+fijo _LIBRES = ["json", "yaml", "toml", "xml"]
+# De a cuánto se lee un archivo grande.
+fijo _TROZO = 4_000_000
+
+fijo _NORMALES = { de: "", a: "", hoja: "", tabla: "", separador: "", codificacion: "", sin_cabecera: falso, textos: falso, reemplazar: falso }
+
+accion _completas(opciones_dadas: map) -> map {
+    bucle k en claves(opciones_dadas) { si !contains(_NORMALES, k) => fallar("No existe la opción '{k}'. Hay: {join(claves(_NORMALES), ", ")}") }
+    dar { ..._NORMALES, ...opciones_dadas }
+}
+
+# El formato de un archivo por su nombre, o el que se pidió.
+accion datos_formato(ruta: text, pedido: text = "") -> text {
+    fijo nombre = lower(si pedido != "" { pedido } sino { path.ext(ruta) })
+    dar _FORMATOS[nombre] ?? fallar("No conozco el formato '{nombre}' de '{ruta}'. Hay: csv, tsv, json, jsonl, yaml, xml, toml, xlsx, sqlite, md y html")
+}
+
+# ---------- Leer ----------
+
+# Todas las filas de un archivo, como mapas. Sirve para archivos que caben en la memoria.
+accion datos_leer(ruta: text, opciones_dadas: map = {}) -> [map] {
+    fijo o = _completas(opciones_dadas)
+    fijo todas = []
+    _leer(ruta, datos_formato(ruta, o.de), o, \_columnas, filas { bucle f en filas { push(todas, f) } })
+    dar todas
+}
+
+# Llama a 'recibir' con las columnas y un grupo de filas, una o más veces.
+accion _leer(ruta: text, formato: text, o: map, recibir: any) {
+    si !fs.exists(ruta) => fallar("No existe el archivo '{ruta}'")
+    segun formato {
+        "csv" | "tsv" => _leer_csv(ruta, formato, o, recibir)
+        "jsonl" => _leer_jsonl(ruta, o, recibir)
+        "xlsx" => _leer_xlsx(ruta, o, recibir)
+        "sqlite" => _leer_sqlite(ruta, o, recibir)
+        "md" => _entregar_matriz(_tabla_md(_texto(ruta, o), o), o, recibir)
+        "html" => _entregar_matriz(_tabla_html(bytes.leer(ruta), o), o, recibir)
+        _ => _entregar_mapas(_como_filas(_leer_libre(ruta, formato, o), ruta), recibir)
+    }
+}
+
+accion _texto(ruta: text, o: map) -> text {
+    fijo b = bytes.leer(ruta)
+    dar bytes.a_texto(b, si o.codificacion != "" { o.codificacion } sino { bytes.codificacion(b) })
+}
+
+# El valor completo de un archivo JSON, YAML, TOML o XML.
+accion _leer_libre(ruta: text, formato: text, o: map) {
+    si formato == "json" => dar json.parse(_texto(ruta, o))
+    si formato == "yaml" => dar yaml_leer(_texto(ruta, o))
+    si formato == "toml" {
+        fijo v = toml_leer(_texto(ruta, o))
+        # TOML no puede ser solo una lista: va con un nombre encima, que aquí sobra.
+        dar si len(v) == 1 && type_of(v["datos"] ?? nulo) == "list" { v.datos } sino { v }
+    }
+    fijo raiz = xml_leer(bytes.leer(ruta))
+    fijo v = xml_a_datos(raiz)
+    # Si adentro solo se repite una etiqueta, es una lista.
+    fijo clave = si type_of(v) == "map" && len(v) == 1 { claves(v)[0] } sino { "" }
+    fijo limpio = si clave != "" && type_of(v[clave]) == "list" { v[clave] } sino si raiz.nombre == "datos" { v } sino { _uno(raiz.nombre, v) }
+    dar si o.textos { limpio } sino { _sin_textos(limpio) }
+}
+
+accion _uno(clave: text, valor: any) -> map {
+    fijo m = {}
+    m[clave] = valor
+    dar m
+}
+
+# En XML todo es texto: lo que parece un número pasa a serlo. En una lista de fichas se decide
+# por campo, como las columnas de un CSV.
+accion _sin_textos(v: any) {
+    si type_of(v) == "text" => dar _valor(v, _clase_de(v))
+    si type_of(v) == "map" => dar reducir(claves(v), {}, \r, k {
+        r[k] = _sin_textos(v[k])
+        dar r
+    })
+    si type_of(v) != "list" => dar v
+    si len(filter(v, \x => type_of(x) != "map")) > 0 => dar map(v, \x => _sin_textos(x))
+    fijo campos = {}
+    bucle x en v { bucle k en claves(x) { campos[k] = verdadero } }
+    fijo nombres = claves(campos)
+    fijo clases = _clases(map(v, \x => map(nombres, \k => x[k] ?? "")), len(nombres))
+    dar map(v, \x => reducir(claves(x), {}, \r, k {
+        r[k] = si type_of(x[k]) == "text" { _valor(x[k], clases[posicion(nombres, k)]) } sino { _sin_textos(x[k]) }
+        dar r
+    }))
+}
+
+# Busca las filas dentro de un valor: una lista de mapas, o un mapa que la contiene.
+accion _como_filas(v: any, ruta: text) -> [any] {
+    si type_of(v) == "list" => dar map(v, \x => si type_of(x) == "map" { x } sino { { valor: x } })
+    si type_of(v) != "map" => dar [{ valor: v }]
+    fijo listas = filter(claves(v), \k => type_of(v[k]) == "list" && len(v[k]) > 0 && type_of(v[k][0]) == "map")
+    si len(listas) == 1 => dar _como_filas(v[listas[0]], ruta)
+    si len(v) == 1 && type_of(valores(v)[0]) == "map" => dar _como_filas(valores(v)[0], ruta)
+    si len(listas) > 1 => fallar("'{ruta}' tiene varias listas ({join(listas, ", ")}) y no se sabe cuál convertir: pásalo a json, yaml, xml o toml")
+    dar [v]
+}
+
+accion _entregar_mapas(filas: [any], recibir: any) {
+    # Las columnas son todas las claves, en el orden en que aparecen.
+    fijo vistas = {}
+    bucle f en filas { bucle k en claves(f) { vistas[k] = verdadero } }
+    recibir(claves(vistas), filas)
+}
+
+accion _entregar_matriz(m: [any], o: map, recibir: any) {
+    si len(m) == 0 {
+        recibir([], [])
+        dar nulo
+    }
+    fijo titulos = _titulos(m[0], o)
+    fijo cuerpo = si o.sin_cabecera { m } sino { cortar(m, 1) }
+    recibir(titulos, _a_mapas(titulos, cuerpo, si o.textos { [] } sino { _clases(cuerpo, len(titulos)) }))
+}
+
+accion _titulos(primera: any, o: map) -> [text] {
+    si o.sin_cabecera => dar map(0..len(primera), \i => "columna_{i + 1}")
+    fijo vistos = {}
+    dar map(0..len(primera), \i {
+        fijo t = trim(text(primera[i] ?? ""))
+        fijo base = si t == "" || t == "nulo" { "columna_{i + 1}" } sino { t }
+        vistos[base] = (vistos[base] ?? 0) + 1
+        dar si vistos[base] == 1 { base } sino { "{base}_{vistos[base]}" }
+    })
+}
+
+# ---- Números y textos ----
+
+# "int", "float", "bool" o "text". Un cero adelante, un "+" o demasiadas cifras son señal de que
+# es un código y no una cantidad.
+accion _clase_de(t: text) -> text {
+    si t == "" => dar ""
+    si !contains("-0123456789tfvTFV", t[0]) => dar "text"
+    si regex.is_match("^-?(0|[1-9][0-9]\{0,14\})$", t) => dar "int"
+    si regex.is_match("^-?(0|[1-9][0-9]\{0,14\})[.][0-9]\{1,12\}$", t) => dar "float"
+    dar si contains(["true", "false", "verdadero", "falso"], lower(t)) { "bool" } sino { "text" }
+}
+
+accion _valor(t: any, clase: text) {
+    si type_of(t) != "text" => dar t
+    si t == "" => dar si clase == "text" { "" } sino { nulo }
+    dar segun clase {
+        "int" => int(t) ?? t
+        "float" => si _clase_de(t) == "text" { t } sino { float(t) ?? t }
+        "bool" => segun lower(t) { "true" | "verdadero" => verdadero, "false" | "falso" => falso, _ => t }
+        _ => t
+    }
+}
+
+# La clase de cada columna: la de todas sus celdas, o texto si no coinciden.
+accion _clases(filas: [any], columnas: int) -> [text] => map(0..columnas, \c {
+    dato clase = ""
+    bucle f en filas {
+        fijo v = f[c] ?? ""
+        si type_of(v) != "text" => seguir
+        fijo suya = _clase_de(v)
+        si suya != "" && suya != clase {
+            si clase == "" { clase = suya } sino si contains(["int", "float"], suya) && contains(["int", "float"], clase) { clase = "float" } sino { dar "text" }
+        }
+    }
+    dar si clase == "" { "text" } sino { clase }
+})
+
+accion _a_mapas(titulos: [text], filas: [any], clases: [text]) -> [map] => map(filas, \f {
+    fijo m = {}
+    fijo n = len(f)
+    bucle i, t en titulos {
+        fijo v = si i < n { f[i] } sino { nulo }
+        m[t] = si len(clases) == 0 { v } sino { _valor(v, clases[i]) }
+    }
+    dar m
+})
+
+# ---- CSV ----
+
+# El separador que da las columnas más parejas en las primeras filas.
+accion datos_separador(muestra: text) -> text {
+    dato [mejor, puntos] = [",", 0.0]
+    bucle s en [",", ";", "\t", "|"] {
+        fijo filas = csv.parse(muestra, s)
+        # La última puede estar cortada.
+        fijo utiles = si len(filas) > 2 { cortar(filas, 0, -1) } sino { filas }
+        si len(utiles) > 0 && len(utiles[0]) > 1 {
+            fijo parejas = len(filter(utiles, \f => len(f) == len(utiles[0])))
+            fijo nota = float(parejas) / float(len(utiles)) * 100.0 + math.min(float(len(utiles[0])), 50.0)
+            si nota > puntos {
+                mejor = s
+                puntos = nota
+            }
+        }
+    }
+    dar mejor
+}
+
+accion _leer_csv(ruta: text, formato: text, o: map, recibir: any) {
+    fijo largo = fs.stat(ruta).size
+    fijo muestra = bytes.leer(ruta, 0, 65536)
+    fijo codificacion = si o.codificacion != "" { o.codificacion } sino { bytes.codificacion(muestra) }
+    # Donde un salto de línea no es un solo byte no se puede cortar: se lee entero.
+    fijo por_partes = largo > _TROZO && !starts_with(lower(codificacion), "utf-16") && !starts_with(lower(codificacion), "utf16")
+    fijo separador = si o.separador != "" { replace(o.separador, "\\t", "\t") } sino si formato == "tsv" { "\t" } sino { datos_separador(bytes.a_texto(muestra, codificacion) ?? bytes.a_texto(cortar(muestra, 0, math.max(0, _ultimo_salto(muestra) + 1)), codificacion)) }
+    dato titulos: any = nulo
+    dato clases = []
+    accion entregar(t: text) {
+        dato filas = csv.parse(t, separador)
+        si len(filas) == 0 => dar nulo
+        si titulos == nulo {
+            titulos = _titulos(filas[0], o)
+            si !o.sin_cabecera { filas = cortar(filas, 1) }
+            si !o.textos { clases = _clases(filas, len(titulos)) }
+        }
+        recibir(titulos, _a_mapas(titulos, filas, clases))
+    }
+    si !por_partes {
+        fijo b = bytes.leer(ruta)
+        entregar(bytes.a_texto(b, codificacion) si_falla bytes.a_texto(b, bytes.codificacion(b)))
+    } sino {
+        dato [desde, resto] = [0, ""]
+        dato sobra = bytes.nuevo()
+        bucle mientras desde < largo {
+            fijo parte = sobra + bytes.leer(ruta, desde, _TROZO)
+            desde += _TROZO
+            fijo corte = si desde >= largo { len(parte) } sino { _ultimo_salto(parte) + 1 }
+            sobra = cortar(parte, corte)
+            dato t = resto + bytes.a_texto(cortar(parte, 0, corte), codificacion)
+            resto = ""
+            # Un salto dentro de comillas no termina la fila: se corta en el último que esté fuera.
+            si desde < largo && len(split(t, "\"")) % 2 == 0 {
+                fijo trozos = split(t, "\"")
+                dato k = len(trozos) - 2
+                bucle mientras k >= 0 && !contains(trozos[k], "\n") { k -= 2 }
+                si k < 0 {
+                    resto = t
+                    si len(resto) > 20 * _TROZO => fallar("El CSV tiene unas comillas que nunca se cierran")
+                    t = ""
+                } sino {
+                    fijo lineas = split(trozos[k], "\n")
+                    fijo final = lineas[len(lineas) - 1]
+                    fijo cabeza = join([...cortar(trozos, 0, k), cortar(trozos[k], 0, len(trozos[k]) - len(final))], "\"")
+                    resto = cortar(t, len(cabeza))
+                    t = cabeza
+                }
+            }
+            si t != "" => entregar(t)
+        }
+        si resto != "" => entregar(resto)
+    }
+    si titulos == nulo => recibir([], [])
+}
+
+accion _ultimo_salto(b: bytes) -> int {
+    dato k = len(b) - 1
+    bucle mientras k >= 0 && b[k] != 10 { k -= 1 }
+    dar k
+}
+
+# ---- Los demás ----
+
+accion _leer_jsonl(ruta: text, o: map, recibir: any) {
+    fijo largo = fs.stat(ruta).size
+    dato [desde, numero] = [0, 0]
+    dato sobra = bytes.nuevo()
+    bucle mientras desde < largo {
+        fijo parte = sobra + bytes.leer(ruta, desde, _TROZO)
+        desde += _TROZO
+        fijo corte = si desde >= largo { len(parte) } sino { _ultimo_salto(parte) + 1 }
+        sobra = cortar(parte, corte)
+        fijo filas = []
+        bucle l en split(bytes.a_texto(cortar(parte, 0, corte), si o.codificacion == "" { "utf-8" } sino { o.codificacion }), "\n") {
+            numero += 1
+            si trim(l) != "" {
+                fijo v = json.parse(l) si_falla fallar("'{ruta}', línea {numero}: no es JSON")
+                push(filas, si type_of(v) == "map" { v } sino { { valor: v } })
+            }
+        }
+        si len(filas) > 0 => _entregar_mapas(filas, recibir)
+    }
+    si numero == 0 => recibir([], [])
+}
+
+accion _leer_xlsx(ruta: text, o: map, recibir: any) {
+    fijo libro = excel_abrir(ruta)
+    fijo cual = si type_of(o.hoja) == "int" { o.hoja } sino si o.hoja == "" { 0 } sino si contains(libro.nombres, o.hoja) { o.hoja } sino { int(o.hoja) - 1 si_falla o.hoja }
+    fijo m = libro.matriz(cual)
+    si len(m) == 0 {
+        recibir([], [])
+        dar nulo
+    }
+    fijo titulos = _titulos(m[0], o)
+    recibir(titulos, _a_mapas(titulos, si o.sin_cabecera { m } sino { cortar(m, 1) }, []))
+}
+
+accion _nombre_sql(t: text) -> text => "\"" + replace(t, "\"", "\"\"") + "\""
+
+accion _tablas(ruta: text) -> [text] => map(sqlite.query(ruta, "SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name"), \t => t.name)
+
+accion _leer_sqlite(ruta: text, o: map, recibir: any) {
+    fijo hay = _tablas(ruta)
+    si o.tabla == "" && len(hay) != 1 => fallar(si len(hay) == 0 { "'{ruta}' no tiene tablas" } sino { "'{ruta}' tiene varias tablas: elige una con --tabla ({join(hay, ", ")})" })
+    fijo tabla = si o.tabla == "" { hay[0] } sino { o.tabla }
+    si !contains(hay, tabla) => fallar("'{ruta}' no tiene la tabla '{tabla}'. Tiene: {join(hay, ", ")}")
+    fijo columnas = map(sqlite.query(ruta, "SELECT name FROM pragma_table_info(?)", [tabla]), \c => c.name)
+    dato desde = 0
+    bucle mientras verdadero {
+        fijo filas = sqlite.query(ruta, "SELECT * FROM {_nombre_sql(tabla)} LIMIT 20000 OFFSET ?", [desde])
+        si len(filas) > 0 || desde == 0 => recibir(columnas, filas)
+        si len(filas) < 20000 => parar
+        desde += 20000
+    }
+}
+
+accion _tabla_md(t: text, o: map) -> [any] {
+    fijo tablas = []
+    dato actual = []
+    bucle l en [...split(replace(t, "\r\n", "\n"), "\n"), ""] {
+        si contains(l, "|") {
+            fijo c = replace(trim(l), "\\|", "\0")
+            fijo sin_puntas = cortar(c, si starts_with(c, "|") { 1 } sino { 0 }, si ends_with(c, "|") && len(c) > 1 { -1 } sino { len(c) })
+            push(actual, map(split(sin_puntas, "|"), \x => replace(replace(trim(x), "\0", "|"), "<br>", "\n")))
+        } sino {
+            # Es una tabla si la segunda fila son guiones.
+            si len(actual) > 1 && len(filter(actual[1], \x => !regex.is_match("^:?-+:?$", x))) == 0 => push(tablas, [actual[0], ...cortar(actual, 2)])
+            actual = []
+        }
+    }
+    dar _elegir(tablas, o)
+}
+
+accion _tabla_html(b: bytes, o: map) -> [any] => _elegir(map(html_leer(b).todos("table"), \t => html_tabla(t)), o)
+
+accion _elegir(tablas: [any], o: map) -> [any] {
+    si len(tablas) == 0 => fallar("No se encontró ninguna tabla")
+    fijo n = si o.tabla == "" { 1 } sino { int(o.tabla) si_falla fallar("Aquí --tabla es un número: 1 es la primera") }
+    si n < 1 || n > len(tablas) => fallar("Hay {len(tablas)} tabla(s): no existe la {n}")
+    dar tablas[n - 1]
+}
+
+# ---------- Escribir ----------
+
+# Escribe una lista de mapas en el formato que diga el nombre del archivo.
+accion datos_escribir(ruta: text, filas: any, opciones_dadas: map = {}) {
+    fijo o = _completas(opciones_dadas)
+    fijo formato = datos_formato(ruta, o.a)
+    si contains(_LIBRES, formato) && type_of(filas) != "list" => dar _escribir_libre(ruta, formato, filas, o)
+    _guardar(ruta, formato, o, \recibir => _entregar_mapas(_como_filas(filas, ruta), recibir))
+}
+
+# Un archivo nuevo se escribe aparte y se pone en su lugar al terminar: si algo falla no queda uno
+# a medias.
+accion _con_archivo(ruta: text, o: map, trabajo: any) {
+    si fs.exists(ruta) && !o.reemplazar => fallar("Ya existe '{ruta}'. Para reemplazarlo usa \{ reemplazar: verdadero \}, o --reemplazar en la orden")
+    fijo aparte = "{ruta}.{crypto.random_hex(4)}.tmp"
+    intentar {
+        trabajo(aparte)
+        si fs.exists(ruta) => fs.remove(ruta)
+        fs.rename(aparte, ruta)
+    } si_falla motivo {
+        si fs.exists(aparte) => fs.remove(aparte)
+        fallar(motivo)
+    }
+}
+
+accion _escribir_libre(ruta: text, formato: text, valor: any, o: map) => _con_archivo(ruta, o, \aparte {
+    fs.write(aparte, segun formato {
+        "json" => _json(valor, 0) + "\n"
+        "yaml" => yaml_escribir(valor)
+        "toml" => toml_escribir(si type_of(valor) == "map" { valor } sino { { datos: valor } })
+        _ => xml_escribir(xml_de_datos("datos", valor))
+    })
+})
+
+# JSON con sangría, para que lo pueda leer una persona.
+accion _json(v: any, nivel: int) -> text {
+    fijo hay = type_of(v) == "list" || type_of(v) == "map"
+    si !hay || nivel > 50 || len(v) == 0 => dar json.stringify(v)
+    fijo margen = "\n" + join(map(0..nivel + 1, \_i => "  "), "")
+    fijo dentro = si type_of(v) == "list" { map(v, \x => _json(x, nivel + 1)) } sino { map(claves(v), \k => "{json.stringify(k)}: {_json(v[k], nivel + 1)}") }
+    fijo [abre, cierra] = si type_of(v) == "list" { ["[", "]"] } sino { ["\{", "\}"] }
+    dar abre + margen + join(dentro, "," + margen) + cortar(margen, 0, -2) + cierra
+}
+
+# Una celda como texto: las listas y los mapas, en JSON.
+accion _celda(v: any) -> text => segun type_of(v) { "void" => "", "text" => v, "list" => json.stringify(v), "map" => json.stringify(v), _ => text(v) }
+
+# Las filas llegan por grupos; cada formato tiene un comienzo, algo por fila y un final. Da cuántas
+# escribió.
+accion _guardar(ruta: text, formato: text, o: map, leer: any) -> int {
+    dato total = 0
+    si formato == "sqlite" => dar _guardar_sqlite(ruta, o, leer)
+    _con_archivo(ruta, o, \aparte {
+        dato columnas: any = nulo
+        fijo libro = excel_libro()
+        fijo hoja = libro.hoja(si o.hoja == "" { "Datos" } sino { text(o.hoja) })
+        fijo todas = []
+        accion sumar(t: text) => bytes.escribir(aparte, t, verdadero)
+        fijo separador = si o.separador != "" { replace(o.separador, "\\t", "\t") } sino si formato == "tsv" { "\t" } sino { "," }
+        leer(\nuevas, filas {
+            fijo primera = columnas == nulo
+            si primera {
+                columnas = nuevas
+                segun formato {
+                    "csv" | "tsv" => sumar(join(map(columnas, \c => _celda_csv(c, separador)), separador) + "\n")
+                    "json" => sumar("[")
+                    "xml" => sumar("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<datos>\n")
+                    "md" => sumar("| {join(map(columnas, \c => _celda_md(c)), " | ")} |\n|{join(map(columnas, \_c => " --- "), "|")}|\n")
+                    "html" => sumar("<table>\n<thead><tr>{join(map(columnas, \c => "<th>{web.escape(c)}</th>"), "")}</tr></thead>\n<tbody>\n")
+                    "xlsx" => hoja.cabeceras(columnas, filtro: verdadero)
+                    _ => {}
+                }
+            } sino si contains(["csv", "tsv", "md", "html", "xlsx"], formato) {
+                fijo otras = filter(nuevas, \c => !contains(columnas, c))
+                si len(otras) > 0 => fallar("Más adelante aparecen columnas que no estaban al comienzo ({join(otras, ", ")}): pásalo primero a json")
+            }
+            si len(filas) > 0 {
+                fijo de = \f, c => f[c] ?? nulo
+                segun formato {
+                    "csv" | "tsv" => sumar(join(map(filas, \f => join(map(columnas, \c => _celda_csv(_celda(de(f, c)), separador)), separador)), "\n") + "\n")
+                    "jsonl" => sumar(join(map(filas, \f => json.stringify(f)), "\n") + "\n")
+                    "json" => sumar((si total == 0 { "\n  " } sino { ",\n  " }) + join(map(filas, \f => json.stringify(f)), ",\n  "))
+                    "yaml" => sumar(yaml_escribir(filas))
+                    "xml" => sumar(join(map(filas, \f => "  " + xml_escribir(xml_de_datos("fila", f), sangria: 0, cabecera: falso) + "\n"), ""))
+                    "md" => sumar(join(map(filas, \f => "| {join(map(columnas, \c => _celda_md(_celda(de(f, c)))), " | ")} |\n"), ""))
+                    "html" => sumar(join(map(filas, \f => "<tr>{join(map(columnas, \c => "<td>{web.escape(_celda(de(f, c)))}</td>"), "")}</tr>\n"), ""))
+                    "xlsx" => {
+                        bucle f en filas {
+                            hoja.fila(map(columnas, \c {
+                                fijo v = de(f, c)
+                                dar si type_of(v) == "text" && regex.is_match("^[12][0-9]\{3\}-[01][0-9]-[0-3][0-9]( [0-2][0-9]:[0-5][0-9]:[0-5][0-9])?$", v) { excel_fecha(v) si_falla v } sino si contains(["list", "map"], type_of(v)) { json.stringify(v) } sino { v }
+                            }))
+                        }
+                    }
+                    _ => { bucle f en filas { push(todas, f) } }
+                }
+            }
+            total += len(filas)
+        })
+        segun formato {
+            "json" => sumar(si total == 0 { "]\n" } sino { "\n]\n" })
+            "xml" => sumar("</datos>\n")
+            "html" => sumar("</tbody>\n</table>\n")
+            "yaml" => { si total == 0 => sumar("[]\n") }
+            "toml" => sumar(toml_escribir({ datos: todas }))
+            "xlsx" => libro.guardar(aparte)
+            _ => { si !fs.exists(aparte) => sumar("") }
+        }
+    })
+    dar total
+}
+
+accion _celda_csv(t: text, separador: text) -> text =>
+    si contains(t, separador) || contains(t, "\"") || contains(t, "\n") || contains(t, "\r") || t != trim(t) { "\"{replace(t, "\"", "\"\"")}\"" } sino { t }
+
+accion _celda_md(t: text) -> text => replace(replace(replace(t, "|", "\\|"), "\r", ""), "\n", "<br>")
+
+accion _guardar_sqlite(ruta: text, o: map, leer: any) -> int {
+    fijo tabla = si o.tabla == "" { regex.replace("[^A-Za-z0-9_áéíóúñÁÉÍÓÚÑ]+", "_", regex.replace("[.][^.]*$", "", path.name(ruta))) } sino { o.tabla }
+    fijo existe = fs.exists(ruta) && contains(_tablas(ruta), tabla)
+    si existe && !o.reemplazar => fallar("'{ruta}' ya tiene la tabla '{tabla}'. Para reemplazarla usa \{ reemplazar: verdadero \}, o elige otra con \{ tabla: \"otra\" \}. En la orden son --reemplazar y --tabla")
+    dato total = 0
+    dato columnas: any = nulo
+    sqlite.transaction(ruta, \() {
+        si existe => sqlite.exec(ruta, "DROP TABLE {_nombre_sql(tabla)}")
+        leer(\nuevas, filas {
+            si columnas == nulo {
+                columnas = nuevas
+                si len(columnas) == 0 => fallar("No hay columnas que guardar")
+                # El tipo de cada columna sale de sus primeros valores.
+                fijo tipos = map(columnas, \c {
+                    fijo clases = map(filter(filas, \f => (f[c] ?? nulo) != nulo), \f => type_of(f[c]))
+                    dar si len(clases) == 0 { "TEXT" } sino si len(filter(clases, \t => t != "int" && t != "bool")) == 0 { "INTEGER" } sino si len(filter(clases, \t => t != "int" && t != "float")) == 0 { "REAL" } sino { "TEXT" }
+                })
+                sqlite.exec(ruta, "CREATE TABLE {_nombre_sql(tabla)} ({join(map(0..len(columnas), \i => "{_nombre_sql(columnas[i])} {tipos[i]}"), ", ")})")
+            } sino {
+                fijo otras = filter(nuevas, \c => !contains(columnas, c))
+                bucle c en otras {
+                    sqlite.exec(ruta, "ALTER TABLE {_nombre_sql(tabla)} ADD COLUMN {_nombre_sql(c)}")
+                    push(columnas, c)
+                }
+            }
+            # Varias filas por orden, sin pasar del máximo de datos que admite SQLite.
+            fijo por_vez = math.max(1, 900 / len(columnas))
+            fijo marca = "({join(map(columnas, \_c => "?"), ", ")})"
+            bucle desde en 0..len(filas) paso por_vez {
+                fijo grupo = cortar(filas, desde, desde + por_vez)
+                fijo datos = []
+                bucle f en grupo {
+                    bucle c en columnas {
+                        fijo v = f[c] ?? nulo
+                        push(datos, si type_of(v) == "bool" { int(v) } sino si contains(["list", "map"], type_of(v)) { json.stringify(v) } sino { v })
+                    }
+                }
+                sqlite.exec(ruta, "INSERT INTO {_nombre_sql(tabla)} ({join(map(columnas, \c => _nombre_sql(c)), ", ")}) VALUES {join(map(grupo, \_f => marca), ", ")}", datos)
+            }
+            total += len(filas)
+        })
+    })
+    dar total
+}
+
+# ---------- Convertir ----------
+
+# Pasa un archivo a otro formato. Da { filas, de, a }; 'filas' es -1 si no eran filas sino un valor
+# cualquiera, como una configuración. Opciones: de, a (formatos), hoja, tabla, separador,
+# codificacion, sin_cabecera, textos (no cambiar cifras por números) y reemplazar.
+accion datos_convertir(entrada: text, salida: text, opciones_dadas: map = {}) -> map {
+    fijo o = _completas(opciones_dadas)
+    fijo [de, a] = [datos_formato(entrada, o.de), datos_formato(salida, o.a)]
+    si !fs.exists(entrada) => fallar("No existe el archivo '{entrada}'")
+    # El separador, la codificación, la hoja y la tabla son de la entrada, salvo que no los use.
+    fijo de_salida = { ...o, separador: si contains(["csv", "tsv", "txt"], de) { "" } sino { o.separador }, hoja: si de == "xlsx" { "" } sino { o.hoja }, tabla: si contains(["sqlite", "md", "html"], de) { "" } sino { o.tabla } }
+    si contains(_LIBRES, de) && contains(_LIBRES, a) {
+        fijo v = _leer_libre(entrada, de, o)
+        si type_of(v) != "list" || a == "toml" {
+            _escribir_libre(salida, a, v, de_salida)
+            dar { filas: -1, de: de, a: a }
+        }
+        si a != "xml" {
+            _escribir_libre(salida, a, v, de_salida)
+            dar { filas: len(v), de: de, a: a }
+        }
+    }
+    dar { filas: _guardar(salida, a, de_salida, \recibir => _leer(entrada, de, o, recibir)), de: de, a: a }
+}
+
+# La orden "umbrix convertir-datos".
+accion datos_orden() {
+    fijo pedido = argumentos("umbrix convertir-datos", "Pasa datos de un formato a otro: csv, tsv, json, jsonl, yaml, xml, toml, xlsx, sqlite, md y html.")
+        .posicional("entrada", "Archivo que se lee")
+        .posicional("salida", "Archivo que se crea; su nombre dice el formato")
+        .opcion("de", "Formato de la entrada, si su nombre no lo dice", defecto: "")
+        .opcion("a", "Formato de la salida, si su nombre no lo dice", defecto: "")
+        .opcion("hoja", "Hoja del Excel, por nombre o número", defecto: "")
+        .opcion("tabla", "Tabla de SQLite, o cuál de las tablas de una página (1 es la primera)", defecto: "")
+        .opcion("separador", "Separador del CSV; sin esto se descubre", defecto: "")
+        .opcion("codificacion", "Codificación de la entrada; sin esto se descubre", defecto: "")
+        .bandera("sin-cabecera", "La primera fila ya son datos")
+        .bandera("textos", "Deja las cifras como están escritas, sin pasarlas a números")
+        .bandera("reemplazar", "Reemplaza la salida si ya existe", corta: "r")
+        .leer()
+    fijo o = {}
+    bucle k en claves(_NORMALES) { o[k] = pedido[k] }
+    fijo r = intentar(\() => datos_convertir(pedido.entrada, pedido.salida, o))
+    si !r.ok {
+        decir "No se pudo convertir: {r.error}"
+        os.exit(1)
+    }
+    decir "Listo: '{pedido.salida}' ({r.valor.a}{si r.valor.filas >= 0 { ", {r.valor.filas:miles} filas" } sino { "" }})"
+}

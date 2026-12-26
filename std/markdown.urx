@@ -1,0 +1,634 @@
+###
+  std/markdown.urx — Convertir Markdown en HTML seguro
+
+    usar "std/markdown"
+    decir markdown_a_html("# Hola\n\nUn **texto** con [enlace](https://ejemplo.com)")
+    fs.write("nota.html", markdown_pagina("Mi nota", fs.read("nota.md")))
+
+  Entiende títulos, párrafos, **negrita**, *cursiva*, ~~tachado~~, `código`, bloques de código con
+  ``` y su lenguaje, listas (también numeradas, unas dentro de otras y con casillas [x]), citas,
+  tablas, enlaces, imágenes, líneas --- y direcciones sueltas como https://ejemplo.com.
+
+  Se puede usar con lo que escribió otra persona: el HTML que traiga se ve como texto y nunca se
+  ejecuta, y los enlaces solo pueden ser http, https, mailto, tel o de la misma página.
+
+  Los títulos llevan un id para enlazarlos (#mi-titulo); markdown_indice() los da todos.
+###
+
+fijo _MAX_NIVEL = 50
+
+accion markdown_a_html(contenido: text) -> text {
+    fijo doc = { refs: {}, ids: {}, titulos: [] }
+    dar _bloques(_preparar(contenido, doc), falso, doc, 0)
+}
+
+# Los títulos del texto: [{ nivel, texto, id }].
+accion markdown_indice(contenido: text) -> [map] {
+    fijo doc = { refs: {}, ids: {}, titulos: [] }
+    _bloques(_preparar(contenido, doc), falso, doc, 0)
+    dar doc.titulos
+}
+
+# Una página completa, con un estilo sencillo que también sirve para imprimir.
+accion markdown_pagina(titulo: text, contenido: text) -> text {
+    fijo estilo = "body\{font:17px/1.65 system-ui,sans-serif;max-width:46rem;margin:2.5rem auto;padding:0 1rem;color:#1f2933\}h1,h2,h3\{line-height:1.25\}a\{color:#1565c0\}img\{max-width:100%\}code\{background:#f1f3f5;padding:.1em .35em;border-radius:4px;font-size:.92em\}pre\{background:#f1f3f5;padding:1rem;border-radius:8px;overflow:auto\}pre code\{padding:0;background:none\}blockquote\{margin:1em 0;padding:.1em 1em;border-left:4px solid #cfd8dc;color:#52606d\}table\{border-collapse:collapse;display:block;overflow:auto\}th,td\{border:1px solid #cfd8dc;padding:.4em .7em\}th\{background:#f1f3f5\}hr\{border:0;border-top:1px solid #cfd8dc\}"
+    dar "<!DOCTYPE html>\n<html lang=\"es\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{web.escape(titulo)}</title><style>{estilo}</style></head>\n<body>\n{markdown_a_html(contenido)}</body></html>\n"
+}
+
+# ---------- Preparar ----------
+
+accion _preparar(contenido: text, doc: map) -> [text] {
+    fijo limpio = replace(replace(replace(contenido, "\r\n", "\n"), "\r", "\n"), "\0", caracter(0xFFFD))
+    fijo r = []
+    dato cerca = ""
+    bucle l en split(limpio, "\n") {
+        fijo linea = si contains(l, "\t") { _sin_tabulaciones(l) } sino { l }
+        # "[nombre]: dirección" dice adónde va [texto][nombre]. Dentro de un bloque de código no.
+        si contains(linea, "```") || contains(linea, "~~~") {
+            fijo m = regex.search("^ *(`\{3,\}|~\{3,\})", linea)
+            si m != nulo { cerca = si cerca == "" { m.grupos[0] } sino si starts_with(m.grupos[0], cerca) { "" } sino { cerca } }
+        }
+        fijo ref = si cerca == "" && contains(linea, "]:") { regex.search("^ \{0,3\}\\[([^\\]]+)\\]: *<?([^\\s>]+)>?(?: +[\"'(](.*)[\"')])? *$", linea) } sino { nulo }
+        si ref != nulo {
+            fijo clave = _clave_ref(ref.grupos[0])
+            si !contains(doc.refs, clave) { doc.refs[clave] = { url: ref.grupos[1], titulo: ref.grupos[2] ?? "" } }
+        } sino {
+            push(r, linea)
+        }
+    }
+    dar r
+}
+
+accion _clave_ref(t: text) -> text => lower(trim(regex.replace("\\s+", " ", t)))
+
+accion _sin_tabulaciones(l: text) -> text {
+    dato r = ""
+    bucle i, parte en split(l, "\t") {
+        si i > 0 { r += _repetir(" ", 4 - len(r) % 4) }
+        r += parte
+    }
+    dar r
+}
+
+accion _repetir(t: text, n: int) -> text => join(map(0..n, \_i => t), "")
+
+accion _sangria(l: text) -> int {
+    dato n = 0
+    bucle mientras n < len(l) && l[n] == " " { n += 1 }
+    dar n
+}
+
+# ---------- Bloques ----------
+
+fijo _RAYA = "^ \{0,3\}(?:(?:\\* *)\{3,\}|(?:- *)\{3,\}|(?:_ *)\{3,\})$"
+fijo _MARCA = "^( \{0,3\})([-+*]|[0-9]\{1,9\}[.)])( +|$)"
+fijo _TITULO = "^ \{0,3\}(#\{1,6\})(?: +(.*))?$"
+fijo _CERCA = "^( \{0,3\})(`\{3,\}|~\{3,\}) *([^`]*)$"
+fijo _DIVISION = "^ *\\|? *:?-+:? *(\\| *:?-+:? *)*\\|? *$"
+
+# Si una línea empieza otro bloque y corta el párrafo anterior.
+accion _corta(l: text) -> bool {
+    fijo n = _sangria(l)
+    si n > 3 || n >= len(l) => dar falso
+    fijo c = l[n]
+    si c == ">" => dar verdadero
+    si c == "#" => dar regex.is_match(_TITULO, l)
+    si c == "`" || c == "~" => dar regex.is_match(_CERCA, l)
+    si !contains("-+*_0123456789", c) => dar falso
+    si regex.is_match(_RAYA, l) => dar verdadero
+    # Una lista numerada solo interrumpe si parte en 1, y ninguna si está vacía.
+    dar regex.is_match("^ \{0,3\}(?:[-+*]|1[.)]) +\\S", l)
+}
+
+accion _bloques(lineas: [text], apretado: bool, doc: map, nivel: int) -> text {
+    fijo r = []
+    fijo total = len(lineas)
+    dato i = 0
+    bucle mientras i < total {
+        fijo l = lineas[i]
+        si trim(l) == "" {
+            i += 1
+            seguir
+        }
+        fijo n = _sangria(l)
+        si n >= 4 {
+            # Un bloque de código con sangría.
+            fijo suyas = []
+            bucle mientras i < total && (trim(lineas[i]) == "" || _sangria(lineas[i]) >= 4) {
+                push(suyas, cortar(lineas[i], 4))
+                i += 1
+            }
+            bucle mientras trim(suyas[len(suyas) - 1]) == "" { pop(suyas) }
+            push(r, "<pre><code>{web.escape(join(suyas, "\n"))}\n</code></pre>\n")
+            seguir
+        }
+        fijo c = l[n]
+        si c == "`" || c == "~" {
+            fijo m = regex.search(_CERCA, l)
+            si m != nulo {
+                fijo [_margen, marca, idioma] = m.grupos
+                fijo suyas = []
+                i += 1
+                bucle mientras i < total && !_cierra(lineas[i], marca) {
+                    push(suyas, cortar(lineas[i], int(math.min(n, _sangria(lineas[i])))))
+                    i += 1
+                }
+                i += 1
+                fijo cual = regex.replace("[^A-Za-z0-9_+#.-].*$", "", trim(idioma))
+                push(r, "<pre><code{si cual == "" { "" } sino { " class=\"language-{web.escape(cual)}\"" }}>{web.escape(join(suyas, "\n"))}{si len(suyas) > 0 { "\n" } sino { "" }}</code></pre>\n")
+                seguir
+            }
+        }
+        si c == "#" {
+            fijo m = regex.search(_TITULO, l)
+            si m != nulo {
+                push(r, _titulo(len(m.grupos[0]), regex.replace("(^| )#+ *$", "", m.grupos[1] ?? ""), doc))
+                i += 1
+                seguir
+            }
+        }
+        si c == ">" {
+            fijo suyas = []
+            bucle mientras i < total {
+                fijo x = lineas[i]
+                fijo k = _sangria(x)
+                si k < 4 && k < len(x) && x[k] == ">" {
+                    fijo resto = cortar(x, k + 1)
+                    push(suyas, si starts_with(resto, " ") { cortar(resto, 1) } sino { resto })
+                } sino {
+                    # Un párrafo de la cita puede seguir sin repetir el ">".
+                    si trim(x) == "" || len(suyas) == 0 || trim(suyas[len(suyas) - 1]) == "" || _corta(x) || !_termina_en_parrafo(suyas) => parar
+                    # Con sangría, para que no se lea como el comienzo de otra cosa.
+                    push(suyas, "    " + trim(x) + _corte(x))
+                }
+                i += 1
+            }
+            push(r, "<blockquote>\n{si nivel < _MAX_NIVEL { _bloques(suyas, falso, doc, nivel + 1) } sino { web.escape(join(suyas, "\n")) }}</blockquote>\n")
+            seguir
+        }
+        si contains("-*_", c) && regex.is_match(_RAYA, l) {
+            push(r, "<hr />\n")
+            i += 1
+            seguir
+        }
+        si contains("-+*0123456789", c) && regex.is_match(_MARCA, l) {
+            fijo [html, sigue] = _lista(lineas, i, doc, nivel)
+            push(r, html)
+            i = sigue
+            seguir
+        }
+        si _empieza_tabla(lineas, i) {
+            fijo [titulos, lados] = [_celdas(l), _celdas(lineas[i + 1])]
+            i += 2
+            fijo filas = []
+            bucle mientras i < total && trim(lineas[i]) != "" && !_corta(lineas[i]) {
+                push(filas, _celdas(lineas[i]))
+                i += 1
+            }
+            push(r, _tabla(titulos, lados, filas, doc))
+            seguir
+        }
+        # Un párrafo sigue hasta una línea vacía o hasta otro bloque.
+        fijo suyas = [trim(l) + _corte(l)]
+        i += 1
+        dato grado = 0
+        bucle mientras i < total && trim(lineas[i]) != "" {
+            si _sangria(lineas[i]) < 4 && regex.is_match("^ \{0,3\}(=+|-+) *$", lineas[i]) {
+                grado = si contains(lineas[i], "=") { 1 } sino { 2 }
+                i += 1
+                parar
+            }
+            si _corta(lineas[i]) || _empieza_tabla(lineas, i) => parar
+            push(suyas, trim(lineas[i]) + _corte(lineas[i]))
+            i += 1
+        }
+        fijo junto = trim(join(suyas, "\n"))
+        si grado > 0 {
+            push(r, _titulo(grado, junto, doc))
+        } sino {
+            fijo html = markdown_linea(junto, doc)
+            push(r, si apretado { html + "\n" } sino { "<p>{html}</p>\n" })
+        }
+    }
+    dar join(r, "")
+}
+
+# Dos espacios al final de una línea piden un salto.
+accion _corte(l: text) -> text => si ends_with(l, "  ") { "  " } sino { "" }
+
+accion _cierra(l: text, marca: text) -> bool {
+    fijo t = trim(l)
+    dar starts_with(t, marca) && _sangria(l) < 4 && replace(t, marca[0], "") == ""
+}
+
+accion _termina_en_parrafo(suyas: [text]) -> bool {
+    fijo ultima = suyas[len(suyas) - 1]
+    si regex.is_match("^ *(```|~~~|#|    )", ultima) || regex.is_match(_RAYA, ultima) => dar falso
+    # Dentro de un bloque de código abierto no hay párrafos.
+    dar len(filter(suyas, \x => regex.is_match("^ *(```|~~~)", x))) % 2 == 0
+}
+
+accion _titulo(grado: int, contenido: text, doc: map) -> text {
+    fijo html = markdown_linea(trim(contenido), doc)
+    fijo plano = replace(replace(replace(replace(replace(regex.replace("<[^>]*>", "", html), "&lt;", "<"), "&gt;", ">"), "&quot;", "\""), "&#39;", "'"), "&amp;", "&")
+    fijo base = trim(regex.replace("[^a-z0-9ñáéíóúü_]+", " ", lower(plano))) |> replace(" ", "-")
+    fijo corto = si base == "" { "seccion" } sino { base }
+    doc.ids[corto] = (doc.ids[corto] ?? 0) + 1
+    fijo id = si doc.ids[corto] == 1 { corto } sino { "{corto}-{doc.ids[corto]}" }
+    push(doc.titulos, { nivel: grado, texto: plano, id: id })
+    dar "<h{grado} id=\"{web.escape(id)}\">{html}</h{grado}>\n"
+}
+
+accion _lista(lineas: [text], desde: int, doc: map, nivel: int) -> [any] {
+    fijo primera = regex.search(_MARCA, lineas[desde]).grupos[1]
+    fijo clase = primera[len(primera) - 1]
+    fijo numerada = clase == "." || clase == ")"
+    fijo partes = []
+    dato i = desde
+    dato suelta = falso
+    dato hubo_vacia = falso
+    fijo total = len(lineas)
+    bucle mientras i < total {
+        fijo l = lineas[i]
+        fijo m = regex.search(_MARCA, l)
+        si m == nulo || regex.is_match(_RAYA, l) => parar
+        fijo [margen, marca, aire] = m.grupos
+        si marca[len(marca) - 1] != clase => parar
+        si hubo_vacia { suelta = verdadero }
+        hubo_vacia = falso
+        # Lo de adentro empieza donde empieza el texto; con 5 espacios o más, es código.
+        fijo ancho = len(margen) + len(marca) + (si len(aire) == 0 || len(aire) > 4 { 1 } sino { len(aire) })
+        fijo suyas = [cortar(l, ancho)]
+        i += 1
+        dato vacias = 0
+        bucle mientras i < total {
+            fijo x = lineas[i]
+            si trim(x) == "" {
+                vacias += 1
+                push(suyas, "")
+            } sino si _sangria(x) >= ancho {
+                si vacias == 1 && len(suyas) == 2 && trim(suyas[0]) == "" => parar
+                vacias = 0
+                push(suyas, cortar(x, ancho))
+            } sino si vacias == 0 && !_corta(x) && !regex.is_match(_MARCA, x) && trim(suyas[len(suyas) - 1]) != "" && _termina_en_parrafo(suyas) {
+                push(suyas, "    " + trim(x) + _corte(x))
+            } sino {
+                parar
+            }
+            i += 1
+        }
+        hubo_vacia = vacias > 0
+        bucle vacias { pop(suyas) }
+        si _tiene_hueco(suyas) { suelta = verdadero }
+        push(partes, suyas)
+    }
+    fijo elementos = map(partes, \suyas {
+        fijo casilla = regex.search("^\\[([ xX])\\] +", si len(suyas) > 0 { suyas[0] } sino { "" })
+        si casilla != nulo { suyas[0] = cortar(suyas[0], casilla.fin) }
+        fijo dentro = si nivel < _MAX_NIVEL { _bloques(suyas, !suelta, doc, nivel + 1) } sino { web.escape(join(suyas, "\n")) }
+        fijo marca = si casilla == nulo { "" } sino { "<input type=\"checkbox\" disabled=\"\"{si casilla.grupos[0] == " " { "" } sino { " checked=\"\"" }} /> " }
+        # Una lista apretada con un solo texto queda en una línea.
+        fijo limpio = si !suelta && ends_with(dentro, "\n") && !ends_with(dentro, ">\n") { cortar(dentro, 0, -1) } sino { dentro }
+        dar "<li>{marca}{si starts_with(limpio, "<p>") || regex.is_match("^<(ul|ol|pre|blockquote|h[1-6]|table|hr)", limpio) { "\n" } sino { "" }}{limpio}</li>\n"
+    })
+    fijo inicio = si numerada { int(cortar(primera, 0, -1)) } sino { 1 }
+    fijo etiqueta = si numerada { "ol" } sino { "ul" }
+    dar ["<{etiqueta}{si inicio != 1 { " start=\"{inicio}\"" } sino { "" }}>\n{join(elementos, "")}</{etiqueta}>\n", i]
+}
+
+# Si hay una línea vacía entre dos partes de un mismo elemento, que no sea dentro de otra lista
+# ni de un bloque de código.
+accion _tiene_hueco(suyas: [text]) -> bool {
+    dato en_codigo = falso
+    dato dentro = falso
+    dato empezo = falso
+    bucle k, x en suyas {
+        si trim(x) != "" { empezo = verdadero }
+        si regex.is_match("^(```|~~~)", x) { en_codigo = !en_codigo }
+        si trim(x) != "" && _sangria(x) == 0 { dentro = regex.is_match(_MARCA, x) }
+        si trim(x) == "" && empezo && !en_codigo && k + 1 < len(suyas) {
+            dato j = k + 1
+            bucle mientras j < len(suyas) && trim(suyas[j]) == "" { j += 1 }
+            si j < len(suyas) && (!dentro || _sangria(suyas[j]) == 0) => dar verdadero
+        }
+    }
+    dar falso
+}
+
+# Una línea con barras y, debajo, una de guiones con las mismas columnas.
+accion _empieza_tabla(lineas: [text], i: int) -> bool =>
+    contains(lineas[i], "|") && i + 1 < len(lineas) && contains(lineas[i + 1], "|") && contains(lineas[i + 1], "-") && regex.is_match(_DIVISION, lineas[i + 1]) && len(_celdas(lineas[i])) == len(_celdas(lineas[i + 1]))
+
+accion _celdas(l: text) -> [text] {
+    # "\|" es una barra de verdad, y no separa.
+    fijo t = replace(trim(l), "\\|", "\0")
+    fijo sin_puntas = cortar(t, si starts_with(t, "|") { 1 } sino { 0 }, si ends_with(t, "|") && len(t) > 1 { -1 } sino { len(t) })
+    dar map(split(sin_puntas, "|"), \c => replace(trim(c), "\0", "|"))
+}
+
+accion _tabla(titulos: [text], lados: [text], filas: any, doc: map) -> text {
+    fijo estilos = map(lados, \d => si starts_with(d, ":") && ends_with(d, ":") { " style=\"text-align:center\"" } sino si ends_with(d, ":") { " style=\"text-align:right\"" } sino si starts_with(d, ":") { " style=\"text-align:left\"" } sino { "" })
+    fijo fila = \celdas, etiqueta => "<tr>\n" + join(map(0..len(titulos), \k => "<{etiqueta}{estilos[k]}>{markdown_linea(celdas[k] ?? "", doc)}</{etiqueta}>\n"), "") + "</tr>\n"
+    dar "<table>\n<thead>\n{fila(titulos, "th")}</thead>\n" + (si len(filas) == 0 { "" } sino { "<tbody>\n{join(map(filas, \f => fila(f, "td")), "")}</tbody>\n" }) + "</table>\n"
+}
+
+# ---------- Dentro de una línea ----------
+
+fijo _SIGNOS = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`\{|\}~"
+# Lo que puede empezar algo: lo demás se copia.
+fijo _ESPECIALES = "\\`*_~[]!<&\n:h "
+
+accion _es_signo(c: text) -> bool => contains(_SIGNOS, c) || contains("¡¿«»“”‘’–—…", c)
+
+# Una dirección que se puede enlazar, o "" si podría ejecutar algo.
+accion markdown_direccion(url: text) -> text {
+    fijo t = trim(url)
+    # Los navegadores ignoran las letras invisibles: "java\tscript:" también sería código.
+    si len(filter(split(t, ""), \c => codigo(c) < 32 || codigo(c) == 127)) > 0 => dar ""
+    fijo esquema = regex.search("^([a-zA-Z][a-zA-Z0-9+.-]*):", t)
+    dar si esquema == nulo || contains(["http", "https", "mailto", "tel"], lower(esquema.grupos[0])) { t } sino { "" }
+}
+
+accion _href(url: text) -> text => web.escape(replace(replace(replace(markdown_direccion(url), " ", "%20"), "\\", "%5C"), "`", "%60"))
+
+# El HTML de una sola línea de Markdown, sin párrafo: para un título o una celda.
+accion markdown_linea(contenido: text, doc: any = nulo) -> text {
+    fijo s = split(contenido, "")
+    fijo total = len(s)
+    # Trozos de HTML ya listos, y dónde quedaron las marcas que todavía no tienen pareja.
+    fijo partes: [text] = []
+    fijo marcas = []
+    fijo corchetes = []
+    dato i = 0
+    dato plano = 0
+    accion guardar_plano(hasta: int) { si hasta > plano => push(partes, web.escape(join(cortar(s, plano, hasta), ""))) }
+    bucle mientras i < total {
+        fijo c = s[i]
+        si !contains(_ESPECIALES, c) {
+            i += 1
+            seguir
+        }
+        fijo inicio = i
+        dato nuevo: any = nulo
+        si c == "\\" {
+            si i + 1 < total && s[i + 1] == "\n" {
+                nuevo = "<br />\n"
+                i += 2
+            } sino si i + 1 < total && contains(_SIGNOS, s[i + 1]) {
+                nuevo = web.escape(s[i + 1])
+                i += 2
+            }
+        } sino si c == "`" {
+            dato largo = 1
+            bucle mientras i + largo < total && s[i + largo] == "`" { largo += 1 }
+            fijo fin = _otra_comilla(s, i + largo, largo)
+            si fin < 0 {
+                nuevo = _repetir("`", largo)
+                i += largo
+            } sino {
+                dato dentro = replace(join(cortar(s, i + largo, fin), ""), "\n", " ")
+                si starts_with(dentro, " ") && ends_with(dentro, " ") && trim(dentro) != "" { dentro = cortar(dentro, 1, -1) }
+                nuevo = "<code>{web.escape(dentro)}</code>"
+                i = fin + largo
+            }
+        } sino si c == "*" || c == "_" || c == "~" {
+            dato largo = 1
+            bucle mientras i + largo < total && s[i + largo] == c { largo += 1 }
+            fijo antes = si i == 0 { " " } sino { s[i - 1] }
+            fijo despues = si i + largo >= total { " " } sino { s[i + largo] }
+            fijo [blanco_a, blanco_d, signo_a, signo_d] = [trim(antes) == "", trim(despues) == "", _es_signo(antes), _es_signo(despues)]
+            fijo por_izquierda = !blanco_d && (!signo_d || blanco_a || signo_a)
+            fijo por_derecha = !blanco_a && (!signo_a || blanco_d || signo_d)
+            guardar_plano(i)
+            push(partes, _repetir(c, largo))
+            si c != "~" || largo == 2 {
+                push(marcas, {
+                    signo: c, queda: largo, largo: largo, parte: len(partes) - 1, activa: verdadero,
+                    # "_" en medio de una palabra, como en mi_variable, no es cursiva.
+                    abre: por_izquierda && (c != "_" || !por_derecha || signo_a), cierra: por_derecha && (c != "_" || !por_izquierda || signo_d)
+                })
+            }
+            i += largo
+            plano = i
+            seguir
+        } sino si c == "[" || (c == "!" && i + 1 < total && s[i + 1] == "[") {
+            guardar_plano(i)
+            fijo es_imagen = c == "!"
+            push(partes, si es_imagen { "![" } sino { "[" })
+            i += si es_imagen { 2 } sino { 1 }
+            push(corchetes, { imagen: es_imagen, parte: len(partes) - 1, marcas: len(marcas), desde: i, activo: verdadero })
+            plano = i
+            seguir
+        } sino si c == "]" {
+            si len(corchetes) > 0 {
+                fijo b = pop(corchetes)
+                fijo destino = si b.activo { _destino(s, i, b.desde, doc) } sino { nulo }
+                si destino != nulo {
+                    guardar_plano(i)
+                    _parejas(partes, marcas, b.marcas)
+                    bucle mientras len(marcas) > b.marcas { pop(marcas) }
+                    fijo dentro = join(cortar(partes, b.parte + 1), "")
+                    bucle mientras len(partes) > b.parte { pop(partes) }
+                    fijo titulo = si destino.titulo == "" { "" } sino { " title=\"{web.escape(destino.titulo)}\"" }
+                    push(partes, si b.imagen { "<img src=\"{_href(destino.url)}\" alt=\"{regex.replace("<[^>]*>", "", dentro)}\"{titulo} />" } sino { "<a href=\"{_href(destino.url)}\"{titulo}>{dentro}</a>" })
+                    # Un enlace no puede tener otro adentro.
+                    si !b.imagen { bucle x en corchetes { si !x.imagen { x.activo = falso } } }
+                    i = destino.fin
+                    plano = i
+                    seguir
+                }
+            }
+        } sino si c == "<" {
+            dato k = i + 1
+            bucle mientras k < total && k - i < 2000 && s[k] != ">" && s[k] != "<" && trim(s[k]) != "" { k += 1 }
+            si k < total && s[k] == ">" {
+                fijo dentro = join(cortar(s, i + 1, k), "")
+                si regex.is_match("^(https?|mailto|tel):", lower(dentro)) {
+                    nuevo = "<a href=\"{_href(dentro)}\">{web.escape(dentro)}</a>"
+                } sino si regex.is_match("^[A-Za-z0-9.+_-]+@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)+$", dentro) {
+                    nuevo = "<a href=\"mailto:{web.escape(dentro)}\">{web.escape(dentro)}</a>"
+                }
+                si nuevo != nulo { i = k + 1 }
+            }
+        } sino si c == "&" {
+            fijo m = regex.search("^&(#[0-9]\{1,7\}|#[xX][0-9a-fA-F]\{1,6\}|[a-zA-Z][a-zA-Z0-9]\{1,30\});", join(cortar(s, i, i + 34), ""))
+            si m != nulo {
+                nuevo = m.texto
+                i += len(m.texto)
+            }
+        } sino si c == "\n" {
+            # Dos espacios antes del salto lo hacen visible.
+            dato k = i
+            bucle mientras k > plano && s[k - 1] == " " { k -= 1 }
+            guardar_plano(k)
+            push(partes, si i - k >= 2 { "<br />\n" } sino { "\n" })
+            i += 1
+            plano = i
+            seguir
+        } sino si c == "h" && (i == 0 || trim(s[i - 1]) == "" || contains("(*_~", s[i - 1])) && len(filter(corchetes, \b => b.activo && !b.imagen)) == 0 {
+            # Una dirección suelta.
+            dato k = i
+            bucle mientras k < total && trim(s[k]) != "" && s[k] != "<" { k += 1 }
+            dato url = join(cortar(s, i, k), "")
+            si regex.is_match("^https?://[^\\s/?#]+", url) {
+                url = regex.replace("[?!.,:*_~'\";]+$", "", url)
+                si ends_with(url, ")") && len(split(url, ")")) > len(split(url, "(")) { url = cortar(url, 0, -1) }
+                nuevo = "<a href=\"{_href(url)}\">{web.escape(url)}</a>"
+                i += len(url)
+            }
+        }
+        si nuevo == nulo {
+            i = inicio + 1
+        } sino {
+            guardar_plano(inicio)
+            push(partes, nuevo)
+            plano = i
+        }
+    }
+    guardar_plano(total)
+    _parejas(partes, marcas, 0)
+    dar join(partes, "")
+}
+
+accion _otra_comilla(s: [text], desde: int, largo: int) -> int {
+    dato k = desde
+    bucle mientras k < len(s) {
+        si s[k] == "`" {
+            dato n = 1
+            bucle mientras k + n < len(s) && s[k + n] == "`" { n += 1 }
+            si n == largo => dar k
+            k += n
+        } sino {
+            k += 1
+        }
+    }
+    dar -1
+}
+
+# Lo que sigue a "]": "(dirección "título")", "[nombre]" o nada si el texto es un nombre.
+accion _destino(s: [text], cierre: int, desde: int, doc: any) {
+    fijo total = len(s)
+    # Una dirección muy larga es un error o una trampa: buscar su final en todo el texto una y
+    # otra vez lo haría lentísimo.
+    fijo tope = math.min(total, cierre + 5000)
+    dato k = cierre + 1
+    si k < total && s[k] == "(" {
+        k += 1
+        bucle mientras k < total && trim(s[k]) == "" { k += 1 }
+        dato url = ""
+        si k < total && s[k] == "<" {
+            fijo inicio = k + 1
+            bucle mientras k < tope && s[k] != ">" && s[k] != "\n" { k += 1 }
+            si k >= tope || s[k] != ">" => dar nulo
+            url = join(cortar(s, inicio, k), "")
+            k += 1
+        } sino {
+            fijo inicio = k
+            dato abiertos = 0
+            bucle mientras k < tope && trim(s[k]) != "" {
+                si s[k] == "\\" && k + 1 < tope { k += 1 } sino si s[k] == "(" {
+                    abiertos += 1
+                    si abiertos > 32 => dar nulo
+                } sino si s[k] == ")" {
+                    si abiertos == 0 => parar
+                    abiertos -= 1
+                }
+                k += 1
+            }
+            url = _sin_barras(join(cortar(s, inicio, k), ""))
+        }
+        fijo antes = k
+        bucle mientras k < total && trim(s[k]) == "" { k += 1 }
+        dato titulo = ""
+        si k > antes && k < total && contains("\"'(", s[k]) {
+            fijo fin = si s[k] == "(" { ")" } sino { s[k] }
+            fijo inicio = k + 1
+            k += 1
+            bucle mientras k < tope && s[k] != fin { k += si s[k] == "\\" { 2 } sino { 1 } }
+            si k >= tope => dar nulo
+            titulo = _sin_barras(join(cortar(s, inicio, k), ""))
+            k += 1
+            bucle mientras k < total && trim(s[k]) == "" { k += 1 }
+        }
+        si k < total && s[k] == ")" => dar { url: url, titulo: titulo, fin: k + 1 }
+    }
+    si doc == nulo => dar nulo
+    dato clave = join(cortar(s, desde, cierre), "")
+    dato fin = cierre + 1
+    si cierre + 1 < total && s[cierre + 1] == "[" {
+        dato j = cierre + 2
+        fijo tope = math.min(total, cierre + 1000)
+        bucle mientras j < tope && s[j] != "]" { j += 1 }
+        si j < tope {
+            si j > cierre + 2 { clave = join(cortar(s, cierre + 2, j), "") }
+            fin = j + 1
+        }
+    }
+    fijo ref = doc.refs[_clave_ref(clave)] ?? nulo
+    dar si ref == nulo { nulo } sino { { url: ref.url, titulo: ref.titulo, fin: fin } }
+}
+
+accion _sin_barras(t: text) -> text {
+    si !contains(t, "\\") => dar t
+    fijo r = []
+    dato saltar = falso
+    fijo s = split(t, "")
+    bucle k, c en s {
+        si c == "\\" && !saltar && k + 1 < len(s) && contains(_SIGNOS, s[k + 1]) { saltar = verdadero } sino {
+            push(r, c)
+            saltar = falso
+        }
+    }
+    dar join(r, "")
+}
+
+# Une cada marca que cierra con la que la abre, como indica CommonMark, y las cambia por
+# etiquetas. Solo mira las que están desde 'primera'.
+accion _parejas(partes: [text], marcas: [any], primera: int) {
+    # Hasta dónde ya se buscó sin encontrar, para no repetirlo en cada marca.
+    fijo piso = {}
+    fijo [abiertas, cerradas] = [{}, {}]
+    dato k = primera
+    bucle mientras k < len(marcas) {
+        fijo m = marcas[k]
+        si !m.cierra || !m.activa {
+            k += 1
+            seguir
+        }
+        fijo clave = "{m.signo}{m.abre}{m.largo % 3}"
+        dato j = k - 1
+        fijo limite = piso[clave] ?? primera - 1
+        dato hallada = falso
+        bucle mientras j > limite && !hallada {
+            fijo o = marcas[j]
+            hallada = o.activa && o.abre && o.signo == m.signo && o.queda > 0 && !((o.cierra || m.abre) && (o.largo + m.largo) % 3 == 0 && !(o.largo % 3 == 0 && m.largo % 3 == 0)) && (m.signo != "~" || o.queda == m.queda)
+            si !hallada { j -= 1 }
+        }
+        si !hallada {
+            piso[clave] = k - 1
+            si !m.abre { m.activa = falso }
+            k += 1
+            seguir
+        }
+        fijo o = marcas[j]
+        fijo doble = o.queda >= 2 && m.queda >= 2
+        fijo etiqueta = si m.signo == "~" { "del" } sino si doble { "strong" } sino { "em" }
+        fijo usa = si doble { 2 } sino { 1 }
+        abiertas[text(o.parte)] = "<{etiqueta}>" + (abiertas[text(o.parte)] ?? "")
+        cerradas[text(m.parte)] = (cerradas[text(m.parte)] ?? "") + "</{etiqueta}>"
+        o.queda -= usa
+        m.queda -= usa
+        # Lo que quedó entre las dos ya no puede formar pareja con lo de afuera.
+        bucle x en j + 1..k { marcas[x].activa = falso }
+        si o.queda == 0 { o.activa = falso }
+        si m.queda == 0 {
+            m.activa = falso
+            k += 1
+        }
+    }
+    bucle x en primera..len(marcas) {
+        fijo m = marcas[x]
+        fijo sitio = text(m.parte)
+        si contains(abiertas, sitio) || contains(cerradas, sitio) { partes[m.parte] = (cerradas[sitio] ?? "") + _repetir(m.signo, m.queda) + (abiertas[sitio] ?? "") }
+    }
+}

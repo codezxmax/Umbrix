@@ -1,0 +1,17 @@
+s = "Hola Mundo"
+print(s.upper(), s.lower(), s.title(), s.swapcase())
+print(len(s), s[0], s[-1], s[1:4], s[:4], s[5:], s[::-1], s[::2])
+print(s.replace("o", "0"), s.find("Mundo"), s.find("zzz"), s.index("M"))
+print(s.startswith("Hola"), s.endswith("x"), "Mun" in s, "zz" not in s)
+print("  espacios  ".strip() + "|", "xxhxx".strip("x"), "  a".lstrip(), "b  ".rstrip() + "|")
+print("a,b,c".split(","), "uno dos  tres".split(), "-".join(["a", "b", "c"]))
+print("abc" * 3, "-" * 20)
+print("42".zfill(5), "hi".center(10, "*"), "izq".ljust(6) + "|", "der".rjust(6))
+print("123".isdigit(), "abc".isalpha(), "ab1".isalnum(), " ".isspace(), "ABC".isupper())
+print("banana".count("a"), "hola".capitalize())
+for letra in "abc":
+    print(letra, ord(letra), chr(ord(letra) + 1))
+print("línea1\nlínea2".splitlines())
+print("clave=valor=x".split("=", 1), "a-b-c".rsplit("-")[0] if False else "ok")
+print(repr("texto"), str(12) + "!", "%s tiene %d años y %.2f" % ("Leo", 5, 3.14159))
+print("{} + {} = {}".format(1, 2, 3), "{0}{1}{0}".format("a", "b"), "{n:>5}|".format(n=7))

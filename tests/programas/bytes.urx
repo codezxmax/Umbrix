@@ -1,0 +1,94 @@
+# Datos binarios: el intérprete, la web y Node deben mostrar lo mismo.
+
+fijo saludo = bytes.de_texto("Ñandú 😀")
+decir saludo
+decir [type_of(saludo), len(saludo), saludo[0], len(bytes.nuevo())]
+decir cortar(saludo, 0, 2)
+decir cortar(saludo, -4)
+decir reverse(cortar(saludo, 0, 3))
+decir bytes.a_texto(saludo)
+
+# Se cambian en su lugar, como una lista.
+fijo datos = bytes.de_lista([1, 2, 3])
+fijo mismo = datos
+datos[1] = 20
+push(datos, 255)
+decir [mismo, datos == mismo, datos == bytes.de_lista([1, 2, 3])]
+decir [pop(datos), quitar(datos, 0), len(datos)]
+dato suma = bytes.nuevo()
+bucle i en 0..20 { suma += bytes.de_lista([i]) }
+decir suma
+decir suma == bytes.unir([cortar(suma, 0, 5), bytes.a_lista(cortar(suma, 5))])
+
+# Y se recorren como una lista de números.
+bucle x en datos { decir x }
+bucle i, x en datos { decir "{i}: {x}" }
+decir map(datos, \x => x * 2)
+decir [sum(datos), contains(datos, 20), contains(datos, 21), posicion(suma, 7), posicion(suma, cortar(suma, 9, 11))]
+decir filter(suma, \x => x > 16)
+fijo [primero, ...resto] = datos
+decir [primero, resto, [...datos, 0]]
+decir segun datos {
+    [20, x] => "veinte y {x}"
+    _ => "otra cosa"
+}
+decir json.stringify({ d: datos })
+fijo copia = esperar(paralelo { dar datos })
+push(copia, 9)
+decir [copia, datos]
+
+# Codificaciones.
+fijo letras = "¡Señal: 5 €!"
+bucle c en ["utf-8", "utf-16", "UTF-16LE", "utf-16be", "windows-1252"] {
+    fijo escrito = bytes.de_texto(letras, c)
+    decir "{c}: {bytes.hex(escrito)} {bytes.a_texto(escrito, c) == letras} {bytes.codificacion(escrito)}"
+}
+decir bytes.a_texto(bytes.de_lista([0xf1, 0x80, 0x81, 0x9f]), "latin-1") == "ñ" + caracter(128) + caracter(129) + caracter(159)
+decir bytes.codificacion(bytes.nuevo())
+
+# Hexadecimal y bases.
+decir [bytes.hex("Umbrix"), bytes.a_texto(bytes.de_hex("55 6d 62"))]
+bucle t en ["", "f", "fo", "foo", "foobar", "¿Qué?"] {
+    fijo [b64, b32] = [bytes.base64(t), bytes.base32(t)]
+    decir "{b64} {b32} {bytes.base64(t, verdadero)} {bytes.a_texto(bytes.de_base64(b64)) == t} {bytes.a_texto(bytes.de_base32(b32)) == t}"
+}
+decir [bytes.crc32("123456789"), bytes.crc32("6789", bytes.crc32("12345")), bytes.adler32("Wikipedia")]
+decir bytes.sha256("abc")
+
+# Números, con el byte de menos peso primero o al revés.
+fijo caja = bytes.nuevo()
+bytes.agregar_entero(caja, 258, 2)
+bytes.agregar_entero(caja, 258, 2, verdadero)
+bytes.agregar_entero(caja, -2, 4)
+bytes.agregar_entero(caja, -9223372036854775807, 8, verdadero)
+bytes.agregar_decimal(caja, 1.5, 4)
+bytes.agregar_decimal(caja, math.pi, 8, verdadero)
+bytes.agregar(caja, "fin")
+bytes.agregar(caja, [1, 2])
+decir caja
+decir [bytes.entero(caja, 0, 2), bytes.entero(caja, 2, 2, verdadero), bytes.entero(caja, 4, 4), bytes.entero(caja, 4, 4, falso, verdadero)]
+decir [bytes.entero(caja, 8, 8, verdadero), bytes.decimal(caja, 16, 4), bytes.decimal(caja, 20, 8, verdadero)]
+decir [bytes.buscar(caja, "fin"), bytes.buscar(caja, [1, 2], 3), bytes.buscar(caja, "nada")]
+bytes.poner(caja, 0, "ABCD")
+bytes.poner_entero(caja, 4, 7, 4, verdadero)
+decir cortar(caja, 0, 8)
+
+# Los errores también son iguales.
+accion error(f: any) -> text => intentar(f).error
+decir error(\() { datos[0] = 256 })
+fijo letra: any = "a"
+decir error(\() { datos[0] = letra })
+decir error(\() => datos[9])
+decir error(\() => bytes.a_texto(bytes.de_lista([65, 195, 40])))
+decir error(\() => bytes.de_texto("日本", "windows-1252"))
+decir error(\() => bytes.de_texto("a", "morse"))
+decir error(\() => bytes.de_hex("abc"))
+decir error(\() => bytes.de_hex("xy"))
+decir error(\() => bytes.de_base64("Z"))
+decir error(\() => bytes.de_base64("Zg==Zg"))
+decir error(\() => bytes.entero(datos, 1, 4))
+decir error(\() => bytes.agregar_entero(caja, 300, 1))
+decir error(\() => bytes.hex(3))
+decir error(\() => bytes.crc32({}))
+decir error(\() => bytes.a_lista("texto"))
+decir error(\() => bytes.nuevo(-1))

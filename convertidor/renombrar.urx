@@ -1,0 +1,229 @@
+###
+  Cambia los nombres de un programa por otros, respetando cuáles son de cada acción. Sirve para
+  juntar varios archivos: lo que uno importa de otro pasa a ser el nombre de lo importado.
+###
+
+usar "arbol"
+usar "plan"
+
+# Lo que hay detrás de un nombre: otra expresión, o un archivo importado entero.
+opciones Detras {
+    Expresion(expr: Ex),
+    Modulo(ruta: text)
+}
+
+estructura Renombra {
+    # Lo que tiene un archivo importado con ese nombre, o nulo.
+    miembro: accion(text, text) -> Detras?,
+    # Los nombres que deja un 'import', o nulo si no es de un archivo del proyecto.
+    importado: accion(text, [Importado], any) -> map?
+
+    accion ordenes(self, varias: [Orden], mapa: map) -> [Orden] => map(varias, \o => self.orden(o, mapa))
+
+    accion orden(self, orden: Orden, mapa: map) -> Orden =>
+        Orden { clase: self.clase(orden.clase, mapa), linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado }
+
+    accion clase(self, clase: Or, mapa: map) -> Or {
+        fijo e = \x => self.expr(x, mapa)
+        fijo q = \x => si x == nulo { nulo } sino { self.expr(x, mapa) }
+        fijo b = \x => self.ordenes(x, mapa)
+        dar segun clase {
+            Or.Asigna(destinos, op, valor, tipo, cual) => Or.Asigna(map(destinos, e), op, q(valor), self.tipo(tipo, mapa), cual)
+            Or.Evalua(valor) => Or.Evalua(e(valor))
+            Or.Si(c, si_es, si_no) => Or.Si(e(c), b(si_es), b(si_no))
+            Or.Mientras(c, cuerpo, si_no) => Or.Mientras(e(c), b(cuerpo), b(si_no))
+            Or.HazMientras(cuerpo, c) => Or.HazMientras(b(cuerpo), e(c))
+            Or.Recorre(destino, origen, cuerpo, si_no, que) => Or.Recorre(e(destino), e(origen), b(cuerpo), b(si_no), que)
+            Or.Cuenta(inicio, c, avance, cuerpo) => Or.Cuenta(b(inicio), q(c), map(avance, e), b(cuerpo))
+            Or.Define(funcion) => Or.Define(self.funcion(funcion, self.nombre(funcion.nombre, mapa), mapa))
+            Or.DefineClase(definida) => Or.DefineClase(Clase {
+                nombre: self.nombre(definida.nombre, mapa), padres: map(definida.padres, e),
+                cuerpo: map(definida.cuerpo, \o => self.de_clase(o, mapa)), decoradores: map(definida.decoradores, e)
+            })
+            Or.Devuelve(valor) => Or.Devuelve(q(valor))
+            Or.Lanza(valor) => Or.Lanza(q(valor))
+            Or.Intenta(cuerpo, atrapados, si_no, al_final) => Or.Intenta(b(cuerpo), map(atrapados, \a => Atrapa {
+                clases: map(a.clases, e), nombre: a.nombre, cuerpo: self.ordenes(a.cuerpo, sin_nombres(mapa, si a.nombre == nulo { [] } sino { [a.nombre] }))
+            }), b(si_no), b(al_final))
+            Or.Con(abiertos, cuerpo) => Or.Con(self.pares(abiertos, mapa), b(cuerpo))
+            Or.Elige(sujeto, casos) => Or.Elige(e(sujeto), map(casos, \k => self.caso(k, mapa)))
+            Or.Importa(modulo, nombres, alias) => si self.importado(modulo, nombres, alias) == nulo { clase } sino { Or.Pasa }
+            Or.DeAfuera(nombres) => Or.DeAfuera(map(nombres, \n => self.nombre(n, mapa)))
+            Or.Afirma(c, mensaje) => Or.Afirma(e(c), q(mensaje))
+            Or.Borra(varios) => Or.Borra(map(varios, e))
+            Or.Bloque(cuerpo) => Or.Bloque(b(cuerpo))
+            _ => clase
+        }
+    }
+
+    accion nombre(self, nombre: text, mapa: map) -> text => segun mapa[nombre] ?? nulo {
+        Detras.Expresion(Ex.Nombre(otro)) => otro
+        _ => nombre
+    }
+
+    # Los campos y métodos de una clase conservan su nombre.
+    accion de_clase(self, orden: Orden, mapa: map) -> Orden {
+        fijo clase = segun orden.clase {
+            Or.Define(funcion) => Or.Define(self.funcion(funcion, funcion.nombre, mapa))
+            Or.Asigna(destinos, op, valor, tipo, cual) => Or.Asigna(destinos, op, si valor == nulo { nulo } sino { self.expr(valor, mapa) }, self.tipo(tipo, mapa), cual)
+            _ => self.clase(orden.clase, mapa)
+        }
+        dar Orden { clase: clase, linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado }
+    }
+
+    accion caso(self, caso: Caso, mapa: map) -> Caso {
+        fijo adentro = sin_nombres(mapa, nombres_de(caso.patron))
+        dar Caso {
+            patron: self.expr(caso.patron, adentro), condicion: si caso.condicion == nulo { nulo } sino { self.expr(caso.condicion, adentro) },
+            cuerpo: self.ordenes(caso.cuerpo, adentro), linea: caso.linea
+        }
+    }
+
+    accion funcion(self, funcion: Funcion, nombre: text, mapa: map) -> Funcion {
+        fijo adentro = sin_nombres(mapa, [...parametros_de(funcion), ...propias_de(funcion.cuerpo), ...definidas_en(funcion.cuerpo)])
+        bucle suyo, detras en self.importados_en(funcion.cuerpo) { adentro[suyo] = detras }
+        dar Funcion {
+            nombre: nombre,
+            parametros: map(funcion.parametros, \p => Parametro {
+                nombre: p.nombre, tipo: self.tipo(p.tipo, mapa), defecto: si p.defecto == nulo { nulo } sino { self.expr(p.defecto, mapa) },
+                clase: p.clase, solo_con_nombre: p.solo_con_nombre
+            }),
+            resultado: self.tipo(funcion.resultado, mapa),
+            cuerpo: self.ordenes(funcion.cuerpo, adentro),
+            valor: si funcion.valor == nulo { nulo } sino { self.expr(funcion.valor, adentro) },
+            decoradores: map(funcion.decoradores, \d => self.expr(d, mapa)),
+            es_asincrona: funcion.es_asincrona, marcas: funcion.marcas
+        }
+    }
+
+    # Lo que traen los 'import' de un bloque que son de archivos del proyecto.
+    accion importados_en(self, cuerpo: [Orden]) -> map {
+        fijo todos = {}
+        bucle importa en importaciones(cuerpo, falso) {
+            bucle nombre, detras en self.importado(importa.modulo, importa.nombres, importa.alias) ?? {} { todos[nombre] = detras }
+        }
+        dar todos
+    }
+
+    accion tipo(self, tipo: TipoEscrito?, mapa: map) -> TipoEscrito? => si tipo == nulo { nulo } sino { self.tipo_escrito(tipo, mapa) }
+
+    accion tipo_escrito(self, tipo: TipoEscrito, mapa: map) -> TipoEscrito {
+        fijo adentro = \varios => map(varios, \t => self.tipo_escrito(t, mapa))
+        # Los nombres de los campos no son tipos.
+        si tipo.nombre == "objeto" { dar TipoEscrito { nombre: "objeto", datos: map(tipo.datos, \c => TipoEscrito { nombre: c.nombre, datos: adentro(c.datos) }) } }
+        dar TipoEscrito { nombre: self.nombre(tipo.nombre, mapa), datos: adentro(tipo.datos) }
+    }
+
+    accion pares(self, varios: [Par], mapa: map) -> [Par] =>
+        map(varios, \p => Par { clave: si p.clave == nulo { nulo } sino { self.expr(p.clave, mapa) }, valor: self.expr(p.valor, mapa) })
+
+    accion partes(self, varias: [Parte], mapa: map) -> [Parte] => map(varias, \p => segun p {
+        Parte.Valor(expr, conversion, formato) => Parte.Valor(self.expr(expr, mapa), conversion, self.partes(formato, mapa))
+        _ => p
+    })
+
+    # El archivo que hay detrás de 'precios' o 'util.precios'. Vacío si no es uno.
+    accion modulo_de(self, expr: Ex, mapa: map) -> text => segun expr {
+        Ex.Nombre(nombre) => segun mapa[nombre] ?? nulo { Detras.Modulo(ruta) => ruta, _ => "" }
+        Ex.Campo(objeto, nombre, _) => self.modulo_en(self.modulo_de(objeto, mapa), nombre)
+        _ => ""
+    }
+
+    accion modulo_en(self, base: text, nombre: text) -> text => si base == "" { "" } sino {
+        segun self.miembro(base, nombre) { Detras.Modulo(ruta) => ruta, _ => "" }
+    }
+
+    accion campo(self, objeto: Ex, nombre: text, opcional: bool, mapa: map) -> Ex {
+        fijo modulo = self.modulo_de(objeto, mapa)
+        si modulo == "" { dar Ex.Campo(self.expr(objeto, mapa), nombre, opcional) }
+        dar segun self.miembro(modulo, nombre) {
+            Detras.Expresion(otra) => otra
+            Detras.Modulo(_) => Ex.Raro("el archivo '{nombre}' usado como un valor")
+            _ => Ex.Raro("'{nombre}', que no está en '{modulo}'")
+        }
+    }
+
+    accion comprension(self, que: text, clave: Ex?, valor: Ex, vueltas: [Vuelta], mapa: map) -> Ex {
+        fijo adentro = sin_nombres(mapa, reducir(vueltas, [], \todos, v => [...todos, ...nombres_de(v.destino)]))
+        fijo nuevas: [Vuelta] = []
+        bucle i, v en vueltas {
+            # Lo que recorre la primera vuelta se calcula afuera.
+            fijo origen = self.expr(v.origen, si i == 0 { mapa } sino { adentro })
+            push(nuevas, Vuelta { destino: v.destino, origen: origen, condiciones: map(v.condiciones, \c => self.expr(c, adentro)) })
+        }
+        dar Ex.Comprension(que, si clave == nulo { nulo } sino { self.expr(clave, adentro) }, self.expr(valor, adentro), nuevas)
+    }
+
+    accion expr(self, expr: Ex, mapa: map) -> Ex {
+        fijo e = \x => self.expr(x, mapa)
+        fijo q = \x => si x == nulo { nulo } sino { self.expr(x, mapa) }
+        fijo varias = \x => map(x, e)
+        dar segun expr {
+            Ex.Nombre(nombre) => segun mapa[nombre] ?? nulo {
+                Detras.Expresion(otra) => otra
+                Detras.Modulo(_) => Ex.Raro("el archivo '{nombre}' usado como un valor")
+                _ => expr
+            }
+            Ex.Campo(objeto, nombre, opcional) => self.campo(objeto, nombre, opcional, mapa)
+            Ex.Plantilla(partes) => Ex.Plantilla(self.partes(partes, mapa))
+            Ex.Lista(v) => Ex.Lista(varias(v))
+            Ex.Tupla(v) => Ex.Tupla(varias(v))
+            Ex.Conjunto(v) => Ex.Conjunto(varias(v))
+            Ex.Mapa(v) => Ex.Mapa(self.pares(v, mapa))
+            Ex.Esparcido(v, m) => Ex.Esparcido(e(v), m)
+            Ex.Indice(o, i, opcional) => Ex.Indice(e(o), e(i), opcional)
+            Ex.Corte(o, x, y, z) => Ex.Corte(e(o), q(x), q(y), q(z))
+            Ex.Llamada(f, datos, con_nombre, opcional) => Ex.Llamada(e(f), varias(datos), self.pares(con_nombre, mapa), opcional)
+            Ex.Nueva(clase, datos) => Ex.Nueva(e(clase), varias(datos))
+            Ex.Unaria(op, v) => Ex.Unaria(op, e(v))
+            Ex.Binaria(x, op, y) => Ex.Binaria(e(x), op, e(y))
+            Ex.Logica(x, op, y) => Ex.Logica(e(x), op, e(y))
+            Ex.Compara(x, resto) => Ex.Compara(e(x), map(resto, \r => Comparado { op: r.op, valor: e(r.valor) }))
+            Ex.Eleccion(x, y, z) => Ex.Eleccion(e(x), e(y), e(z))
+            Ex.Anonima(funcion) => Ex.Anonima(self.funcion(funcion, funcion.nombre, mapa))
+            Ex.Comprension(que, clave, valor, vueltas) => self.comprension(que, clave, valor, vueltas, mapa)
+            Ex.AsignaValor(destino, op, valor) => Ex.AsignaValor(e(destino), op, e(valor))
+            Ex.Cambia(destino, op, antes) => Ex.Cambia(e(destino), op, antes)
+            Ex.Espera(v) => Ex.Espera(e(v))
+            Ex.Produce(v, de_otro) => Ex.Produce(q(v), de_otro)
+            Ex.ConDefecto(destino, defecto) => Ex.ConDefecto(e(destino), e(defecto))
+            _ => expr
+        }
+    }
+}
+
+accion sin_nombres(mapa: map, nombres: [text]) -> map {
+    fijo quedan = { ...mapa }
+    bucle nombre en nombres { si contains(quedan, nombre) { quitar(quedan, nombre) } }
+    dar quedan
+}
+
+# Las acciones y clases que define un bloque, sin las de adentro de otras.
+accion definidas_en(cuerpo: [Orden]) -> [text] {
+    fijo nombres: [text] = []
+    bucle orden en cuerpo {
+        segun orden.clase {
+            Or.Define(funcion) => push(nombres, funcion.nombre)
+            Or.DefineClase(definida) => push(nombres, definida.nombre)
+            _ => { bucle bloque en bloques_de(orden) { bucle nombre en definidas_en(bloque) { push(nombres, nombre) } } }
+        }
+    }
+    dar nombres
+}
+
+# Los 'import' de un bloque. Con 'en_todo', también los que están dentro de acciones y clases.
+accion importaciones(cuerpo: [Orden], en_todo: bool) -> [map] {
+    fijo todas: [map] = []
+    accion mirar(ordenes: [Orden]) {
+        bucle orden en ordenes {
+            segun orden.clase {
+                Or.Importa(modulo, nombres, alias) => push(todas, { modulo, nombres, alias, linea: orden.linea })
+                Or.Define(funcion) => si en_todo { mirar(funcion.cuerpo) }
+                Or.DefineClase(definida) => si en_todo { mirar(definida.cuerpo) }
+                _ => { bucle bloque en bloques_de(orden) { mirar(bloque) } }
+            }
+        }
+    }
+    mirar(cuerpo)
+    dar todas
+}

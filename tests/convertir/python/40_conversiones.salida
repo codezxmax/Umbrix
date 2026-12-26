@@ -1,0 +1,7 @@
+1010 0b1010 10 0xff 255 0o10
+MCMXCIV MMXXIV
+[32.0, 77.0, 212.0]
+{0: 32.0, 25: 77.0, 100: 212.0}
+3.0 True 1 5.0 ['a', 'b', 'c'] (1, 2)
+int str list float NoneType
+01:02:05

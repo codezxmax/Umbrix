@@ -1,0 +1,60 @@
+# El tipo bytes, sus natives y std/bytes. La comparación entre el intérprete, la web y Node está
+# en tests/programas/bytes.urx.
+usar "std/test"
+usar "std/bytes"
+
+fijo e = EscritorBytes { grande: verdadero }
+e.entero(0x89504E47).entero(-1, 2).texto("Ñu", "latin-1").decimal(-2.5, 4).parte([0, 7]).alinear(8)
+test_igual("escritor", bytes.hex(e.datos), "89504e47ffffd175c02000000007" + "0000")
+fijo l = lector_bytes(e.datos, grande: verdadero)
+test_igual("lector", [l.entero(4), l.entero(2, con_signo: verdadero), l.texto(2, "latin-1"), l.decimal(4)], [0x89504E47, -1, "Ñu", -2.5])
+test_igual("lector: hasta un cero", [len(l.hasta()), l.pos, l.quedan()], [0, 13, 3])
+test_falla("lector: no lee de más", \() => l.tomar(4), "Se necesitan 4 byte(s) y quedan 3")
+test_falla("lector: entero incompleto", \() => l.entero(8), "No hay 8 byte(s)")
+test_falla("lector: campo sin final", \() => l.hasta(99), "No aparece")
+test_igual("escritores separados", [len(EscritorBytes {}.entero(1).datos), len(EscritorBytes {}.datos)], [4, 0])
+
+test_igual("volcar", split(bytes_volcar(bytes.de_texto("Hola\nUmbrix, qué tal"), 18), "\n"), [
+    "00000000  48 6f 6c 61 0a 55 6d 62 72 69 78 2c 20 71 75 c3  Hola.Umbrix, qu.",
+    "00000010  a9 20                                            . ",
+    "... y 3 bytes más"
+])
+
+# ---------- Compresión ----------
+fijo texto = bytes.de_texto(join(map(0..3000, \i => "fila {i % 40};valor {i}"), "\n"))
+bucle formato en ["zlib", "gzip", "deflate"] {
+    fijo veces = map([0, 1, 6, 9], \n => bytes.descomprimir(bytes.comprimir(texto, formato, n), formato) == texto)
+    test_igual("{formato}: todos los niveles", veces, [verdadero, verdadero, verdadero, verdadero])
+}
+test_verdad("comprime de verdad", len(bytes.comprimir(texto)) < len(texto) / 5)
+# Hechos con la zlib y el gzip de otros programas.
+fijo ajeno = "789c733cbc315f21af34b52c5f47a12c332511cc4e0400675608a1"
+test_igual("zlib de Python", bytes.a_texto(bytes.descomprimir(bytes.de_hex(ajeno))), "Año nuevo, vida nueva")
+test_igual("vacío", bytes.descomprimir(bytes.comprimir("")), bytes.nuevo())
+fijo bomba = bytes.comprimir(bytes.nuevo(20_000_000), "gzip", 9)
+test_verdad("bomba pequeña", len(bomba) < 40_000)
+test_falla("bomba detenida", \() => bytes.descomprimir(bomba, "gzip", 1_000_000), "pasa de 1000000 bytes")
+test_falla("gzip cortado", \() => bytes.descomprimir(cortar(bomba, 0, 5000), "gzip"), "dañados")
+fijo mala = bytes.comprimir(texto, "gzip")
+mala[len(mala) - 6] = 255 - mala[len(mala) - 6]
+test_falla("suma de control", \() => bytes.descomprimir(mala), "dañados")
+test_falla("formato desconocido", \() => bytes.comprimir(texto, "rar"), "Compresión desconocida 'rar'")
+
+# ---------- Archivos ----------
+fijo carpeta = "tests/.bytes ñ {crypto.random_hex(4)}"
+fs.mkdir(carpeta)
+fijo [claro, chico, vuelta] = map(["a.txt", "a.txt.gz", "b.txt"], \n => path.join(carpeta, n))
+bytes.escribir(claro, texto)
+test_igual("gzip de archivos", [gzip_comprimir(claro, chico) < len(texto), gzip_descomprimir(chico, vuelta)], [verdadero, len(texto)])
+test_igual("archivo igual", bytes.leer(vuelta), texto)
+test_falla("gzip con máximo", \() => gzip_descomprimir(chico, vuelta, maximo: 100), "pasa de 100 bytes")
+test_igual("leer una parte", bytes.a_texto(bytes.leer(claro, 5, 6)), "0;valo")
+test_igual("leer el final", bytes.a_texto(bytes.leer(claro, -4)), "2999")
+fs.remove_dir(carpeta, verdadero)
+
+# ---------- Los binarios como lista de int siguen sirviendo ----------
+test_igual("lista: hex", bytes.hex([1, 255]), "01ff")
+test_igual("lista: descomprimir", bytes.descomprimir(bytes.a_lista(bytes.comprimir("hola"))), bytes.de_texto("hola"))
+test_falla("lista: fuera de rango", \() => bytes.sha256([256]), "Un byte va de 0 a 255, no 256")
+
+test_resumen()

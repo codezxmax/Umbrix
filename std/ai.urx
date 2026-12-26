@@ -1,9 +1,945 @@
 ###
-  std/ai.urx — Cliente de IA escrito 100% en Umbrix (.urx)
-  Compatible con Ollama local y endpoints REST compatibles con OpenAI.
+  std/ai.urx — Hablar con modelos de inteligencia artificial, siempre de la misma forma
+
+    usar "std/ai"
+    fijo ia = ia_conectar("anthropic", os.env("IA_MODELO"))
+    decir ia_preguntar(ia, "Explica en una frase qué es un decreto")
+
+    fijo charla = ia_conversar(ia, "Eres un profesor de historia. Respuestas cortas.")
+    decir charla.preguntar("¿Quién fue Gabriela Mistral?")
+    charla.preguntar("¿Y qué premio ganó?", al_recibir: \trozo => print(trozo))
+
+    fijo ficha = ia_estructurada(ia, "Ana, 30 años, vive en Talca", { nombre: "text", edad: "int?" })
+    decir ficha.edad + 1
+
+  El servicio es uno de estos, y el modelo lo eliges siempre tú:
+    openai       clave en OPENAI_API_KEY
+    anthropic    clave en ANTHROPIC_API_KEY
+    gemini       clave en GEMINI_API_KEY
+    ollama       modelos en tu propio equipo, sin clave
+    compatible   cualquier otro con el formato de OpenAI ("chat completions"):
+                 ia_conectar("compatible", modelo, { url: "https://.../v1", clave_de: "MI_CLAVE" })
+
+  Opciones de ia_conectar, en un mapa:
+    url               otra dirección para el servicio
+    clave_de          variable de entorno donde está la clave
+    archivo_clave     archivo que solo contiene la clave, en vez de la variable
+    espera            segundos que se espera una respuesta (300)
+    reintentos        cuántas veces insistir si el servicio está ocupado (3), cada vez más tarde
+    max_respuesta     tokens como máximo en cada respuesta
+    esfuerzo          cuánto piensa el modelo, si lo admite: "low", "medium", "high"...
+    limite_tokens     tokens que puede gastar esta conexión en total
+    precios           lo que cobra tu modelo por millón de tokens: { entrada: 3.0, salida: 15.0 }
+    limite_costo      gasto máximo, según esos precios
+    limite_segundos   tiempo máximo desde que se conectó
+    extra             campos que se agregan al pedido tal cual, para lo propio de cada servicio
+    cabeceras         cabeceras que se agregan al pedido
+
+  La clave nunca va en el programa: se lee al usarla, no se guarda en la conexión, no se
+  muestra en los errores y solo viaja por https (o dentro de tu equipo).
+
+  Lo que contesta un modelo es texto de otra persona: escápalo con web.escape() antes de
+  ponerlo en una página, pásalo en la lista de valores de una consulta SQL y nunca lo uses
+  como una orden del sistema.
 ###
 
-# Un modelo puede tardar, pero un servidor que no contesta no debe dejar el programa parado.
+# Las direcciones de cada servicio y la forma en que habla.
+fijo _SERVICIOS = {
+    openai: { url: "https://api.openai.com/v1", clave_de: "OPENAI_API_KEY", forma: "chat" },
+    anthropic: { url: "https://api.anthropic.com", clave_de: "ANTHROPIC_API_KEY", forma: "anthropic" },
+    gemini: {
+        url: "https://generativelanguage.googleapis.com/v1beta", clave_de: "GEMINI_API_KEY", forma: "gemini"
+    },
+    ollama: { url: "http://127.0.0.1:11434/v1", clave_de: "", forma: "chat" },
+    compatible: { url: "", clave_de: "", forma: "chat" }
+}
+
+# La versión del formato de Anthropic que se escribe aquí.
+fijo _VERSION_ANTHROPIC = "2026-10-21"
+
+# Lo que se conoce como "ocupado, prueba después".
+fijo _PASAJEROS = [408, 409, 429, 500, 502, 503, 504, 529]
+fijo _ESPERA_MAXIMA_MS = 60000
+
+# Lo gastado por una conexión.
+estructura UsoIa {
+    pedidos: int = 0
+    entrada: int = 0
+    salida: int = 0
+    desde: int = time.now()
+
+    accion tokens(self) -> int => self.entrada + self.salida
+    accion segundos(self) -> int => (time.now() - self.desde) / 1000
+}
+
+# Una conexión con un servicio. Se crea con ia_conectar().
+estructura Ia {
+    servicio: text
+    modelo: text
+    forma: text
+    url: text
+    clave_de: text = ""
+    archivo_clave: text = ""
+    espera: int = 300
+    reintentos: int = 3
+    max_respuesta: int? = nulo
+    esfuerzo: text = ""
+    limite_tokens: int? = nulo
+    precios: map = {}
+    limite_costo: any = nulo
+    limite_segundos: int? = nulo
+    extra: map = {}
+    cabeceras: map = {}
+    uso: UsoIa = UsoIa {}
+    # Quién hace el pedido y quién espera. Las pruebas ponen los suyos.
+    transporte: any = _pedir
+    dormir: any = _dormir
+
+    accion a_texto(self) -> text => "{self.servicio}: {self.modelo}"
+
+    # Lo gastado hasta ahora, según los precios que diste. 0.0 si no los diste.
+    accion costo(self) -> float {
+        fijo entrada = float(self.precios["entrada"] ?? 0)
+        fijo salida = float(self.precios["salida"] ?? 0)
+        dar (float(self.uso.entrada) * entrada + float(self.uso.salida) * salida) / 1000000.0
+    }
+
+    # Envía una lista de mensajes y da la respuesta completa. Es lo que usan las demás
+    # acciones; sirve para controlar cada detalle. Opciones: sistema, herramientas, esquema y
+    # al_recibir, que recibe cada trozo de texto apenas llega y corta si da falso.
+    accion enviar(self, mensajes: [any], opciones: map = {}) -> RespuestaIa => _enviar(self, mensajes, opciones)
+}
+
+# Lo que contestó el modelo.
+estructura RespuestaIa {
+    texto: text = ""
+    # Las herramientas que pide usar: { id, nombre, datos }.
+    llamadas: [any] = []
+    # Por qué terminó: "fin", "herramientas", "largo", "rechazo", "esquema" o "cortado".
+    motivo: text = "fin"
+    entrada: int = 0
+    salida: int = 0
+    # La respuesta como la escribió el servicio, para devolvérsela sin cambios.
+    crudo: any = nulo
+
+    # El texto listo para ponerlo en una página: nada de lo que diga es HTML.
+    accion html(self) -> text => replace(web.escape(self.texto), "\n", "<br>\n")
+}
+
+accion ia_conectar(servicio: text, modelo: text, opciones: map = {}) -> Ia {
+    fijo base = _SERVICIOS[servicio] ?? fallar("No se conoce el servicio '{servicio}'. Hay: {join(claves(_SERVICIOS), ", ")}")
+    si trim(modelo) == "" { fallar("Di qué modelo usar: ia_conectar(\"{servicio}\", \"nombre-del-modelo\")") }
+    si !regex.is_match("^[\\w./:@+-]+$", modelo) { fallar("'{modelo}' no sirve como nombre de modelo") }
+    fijo ia = Ia {
+        servicio: servicio, modelo: modelo, forma: base.forma, url: base.url, clave_de: base.clave_de
+    }
+    bucle nombre, valor en opciones {
+        segun nombre {
+            "url" => ia.url = text(valor)
+            "clave_de" => ia.clave_de = text(valor)
+            "archivo_clave" => ia.archivo_clave = text(valor)
+            "espera" => ia.espera = _positivo(nombre, valor)
+            "reintentos" => ia.reintentos = _entero(nombre, valor)
+            "max_respuesta" => ia.max_respuesta = _positivo(nombre, valor)
+            "esfuerzo" => ia.esfuerzo = text(valor)
+            "limite_tokens" => ia.limite_tokens = _positivo(nombre, valor)
+            "precios" => ia.precios = valor
+            "limite_costo" => ia.limite_costo = float(valor)
+            "limite_segundos" => ia.limite_segundos = _positivo(nombre, valor)
+            "extra" => ia.extra = valor
+            "cabeceras" => ia.cabeceras = valor
+            "transporte" => ia.transporte = valor
+            "dormir" => ia.dormir = valor
+            _ => fallar("ia_conectar no tiene la opción '{nombre}'")
+        }
+    }
+    si ia.limite_costo != nulo && len(ia.precios) == 0 {
+        fallar("Para usar limite_costo di los precios de tu modelo: precios: \{ entrada: 3.0, salida: 15.0 \}")
+    }
+    si ends_with(ia.url, "/") { ia.url = cortar(ia.url, 0, -1) }
+    si ia.url == "" { fallar("Con el servicio 'compatible' hay que decir su dirección: \{ url: \"https://.../v1\" \}") }
+    dar ia
+}
+
+accion _entero(nombre: text, valor: any) -> int {
+    fijo n = int(valor) ?? -1
+    si n < 0 { fallar("La opción '{nombre}' es un número entero desde 0") }
+    dar n
+}
+
+accion _positivo(nombre: text, valor: any) -> int {
+    fijo n = _entero(nombre, valor)
+    si n == 0 { fallar("La opción '{nombre}' es un número entero desde 1") }
+    dar n
+}
+
+# ---------- Preguntar ----------
+
+# Una sola pregunta, sin recordar nada. 'imagenes' es una lista de ia_imagen().
+accion ia_preguntar(ia: Ia, pregunta: text, sistema: text = "", imagenes: [any] = [], al_recibir: any = nulo) -> text {
+    fijo charla = ia_conversar(ia, sistema)
+    dar charla.preguntar(pregunta, imagenes, al_recibir)
+}
+
+# Una conversación: cada pregunta recuerda las anteriores.
+estructura ConversacionIa {
+    ia: Ia
+    sistema: text = ""
+    # Se puede guardar con json.stringify y dársela después a ia_conversar.
+    mensajes: [any] = []
+    ultima: RespuestaIa? = nulo
+
+    accion preguntar(self, pregunta: text, imagenes: [any] = [], al_recibir: any = nulo) -> text {
+        fijo opciones = { sistema: self.sistema, al_recibir: al_recibir }
+        fijo r = self.ia.enviar([...self.mensajes, ia_mensaje("persona", pregunta, imagenes)], opciones)
+        self.ultima = r
+        si r.motivo == "rechazo" { fallar("El modelo no quiso responder. {r.texto}") }
+        si r.motivo == "largo" {
+            fallar("La respuesta se cortó porque era muy larga. Sube max_respuesta o pide algo más corto")
+        }
+        # Solo se recuerda lo que salió bien.
+        push(self.mensajes, ia_mensaje("persona", pregunta, imagenes))
+        push(self.mensajes, ia_mensaje_de(self.ia, r))
+        dar r.texto
+    }
+
+    accion olvidar(self) { self.mensajes = [] }
+}
+
+accion ia_conversar(ia: Ia, sistema: text = "", mensajes: [any] = []) -> ConversacionIa =>
+    ConversacionIa { ia: ia, sistema: sistema, mensajes: [...mensajes] }
+
+# Un mensaje para enviar(). El rol es "persona", "ia" o "resultado".
+accion ia_mensaje(rol: text, texto: text, imagenes: [any] = []) -> map => { rol, texto, imagenes }
+
+# La respuesta como mensaje, para seguir la conversación.
+accion ia_mensaje_de(ia: Ia, r: RespuestaIa) -> map =>
+    { rol: "ia", texto: r.texto, llamadas: r.llamadas, crudo: r.crudo, de: ia.forma }
+
+# ---------- Imágenes ----------
+
+# Una imagen de un archivo PNG, JPEG, GIF o WebP, para acompañar una pregunta.
+accion ia_imagen(ruta: text) -> map => ia_imagen_de(fs.read_bytes(ruta))
+
+accion ia_imagen_de(bytes: [int]) -> map {
+    fijo comienza = \firma => cortar(bytes, 0, len(firma)) == firma
+    fijo tipo = si comienza([137, 80, 78, 71]) { "image/png" } sino si comienza([255, 216, 255]) {
+        "image/jpeg"
+    } sino si comienza([71, 73, 70, 56]) { "image/gif" } sino si comienza([82, 73, 70, 70]) && cortar(bytes, 8, 12) == [87, 69, 66, 80] {
+        "image/webp"
+    } sino { fallar("Solo se admiten imágenes PNG, JPEG, GIF o WebP") }
+    dar { tipo, datos: _base64(bytes) }
+}
+
+fijo _LETRAS_64 = split("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", "")
+
+accion _base64(bytes: [int]) -> text {
+    fijo partes: [text] = []
+    fijo n = len(bytes)
+    bucle i en 0..n paso 3 {
+        fijo hay_dos = i + 1 < n
+        fijo hay_tres = i + 2 < n
+        fijo junto = bytes[i] * 65536 + (si hay_dos { bytes[i + 1] } sino { 0 }) * 256 + (si hay_tres { bytes[i + 2] } sino { 0 })
+        fijo tercera = si hay_dos { _LETRAS_64[junto / 64 % 64] } sino { "=" }
+        fijo cuarta = si hay_tres { _LETRAS_64[junto % 64] } sino { "=" }
+        push(partes, _LETRAS_64[junto / 262144] + _LETRAS_64[junto / 4096 % 64] + tercera + cuarta)
+    }
+    dar join(partes, "")
+}
+
+# ---------- Respuestas con una forma obligatoria ----------
+
+# Da los datos pedidos como un mapa revisado. La descripción dice qué es cada campo:
+#   { nombre: "text", edad: "int?: en años", animo: "uno de: bien, mal", notas: ["float"], casa: { calle: "text" } }
+# Un tipo con ? puede venir como nulo, y lo que sigue a ':' se le explica al modelo. Con
+# 'forma', una acción recibe los datos y da tu estructura; si falla, su mensaje se le
+# cuenta al modelo para que corrija:
+#   ia_estructurada(ia, texto, { edad: "int" }, forma: \d => Persona { edad: d.edad })
+accion ia_estructurada(ia: Ia, pregunta: text, descripcion: map, forma: any = nulo, sistema: text = "", imagenes: [any] = [], intentos: int = 3) {
+    fijo esquema = ia_esquema(descripcion)
+    fijo indicaciones = "{sistema}\n\nResponde solo con un JSON que cumpla este esquema, sin nada antes ni después:\n{json.stringify(esquema)}"
+    dato mensajes = [ia_mensaje("persona", pregunta, imagenes)]
+    dato problema = ""
+    bucle intentos {
+        fijo r = ia.enviar(mensajes, { sistema: trim(indicaciones), esquema: esquema })
+        si r.motivo == "rechazo" { fallar("El modelo no quiso responder. {r.texto}") }
+        si r.motivo == "largo" { fallar("La respuesta se cortó porque era muy larga. Sube max_respuesta") }
+        si r.motivo == "esquema" {
+            problema = "el servicio no logró la forma pedida"
+            seguir
+        }
+        fijo datos = json.parse(_solo_json(r.texto)) ?? nulo
+        fijo errores = si datos == nulo { ["no es un JSON"] } sino { ia_errores(datos, descripcion) }
+        si len(errores) == 0 {
+            si forma == nulo { dar datos }
+            fijo intento = intentar(\() => forma(datos))
+            si intento.ok { dar intento.valor }
+            push(errores, intento.error)
+        }
+        problema = join(errores, "; ")
+        mensajes = [
+            ...mensajes, ia_mensaje_de(ia, r),
+            ia_mensaje("persona", "Esa respuesta no sirve: {problema}. Escríbela de nuevo entera y corregida.")
+        ]
+    }
+    fallar("El modelo no dio los datos con la forma pedida después de {intentos} intentos: {problema}")
+}
+
+# Algunos modelos rodean el JSON con explicaciones o con ```.
+accion _solo_json(texto: text) -> text {
+    fijo limpio = trim(texto)
+    si starts_with(limpio, "\{") { dar limpio }
+    fijo desde = posicion(limpio, "\{")
+    dato hasta = -1
+    bucle i, letra en limpio { si letra == "}" { hasta = i } }
+    dar si desde >= 0 && hasta > desde { cortar(limpio, desde, hasta + 1) } sino { limpio }
+}
+
+fijo _TIPOS = { text: "string", int: "integer", float: "number", bool: "boolean" }
+
+# "int?: en años" es { tipo: "int", opcional: verdadero, explicacion: "en años", valores: [] }.
+accion _leer_tipo(escrito: text) -> map {
+    si starts_with(escrito, "uno de:") {
+        fijo valores = split(cortar(escrito, 7), ",") |> map(trim) |> filter(\v => v != "")
+        si len(valores) == 0 { fallar("Después de 'uno de:' van los valores, separados por comas") }
+        dar { tipo: "text", opcional: falso, explicacion: "", valores }
+    }
+    fijo corte = posicion(escrito, ":")
+    fijo tipo = trim(si corte < 0 { escrito } sino { cortar(escrito, 0, corte) })
+    fijo explicacion = si corte < 0 { "" } sino { trim(cortar(escrito, corte + 1)) }
+    fijo opcional = ends_with(tipo, "?")
+    fijo simple = si opcional { cortar(tipo, 0, -1) } sino { tipo }
+    si !contains(_TIPOS, simple) {
+        fallar("'{escrito}' no es un tipo que se pueda pedir: usa text, int, float, bool, 'uno de: a, b', una lista o un mapa")
+    }
+    dar { tipo: simple, opcional, explicacion, valores: [] }
+}
+
+# El JSON Schema de una descripción.
+accion ia_esquema(descripcion: any) -> map => segun type_of(descripcion) {
+    "map" => {
+        type: "object", properties: _cada_campo(descripcion), required: claves(descripcion),
+        additionalProperties: falso
+    }
+    "list" => {
+        type: "array", items: ia_esquema(descripcion[0] ?? fallar("Una lista dice de qué es: [\"text\"]"))
+    }
+    "text" => _esquema_simple(_leer_tipo(descripcion))
+    _ => fallar("Una descripción se escribe con textos, listas y mapas")
+}
+
+accion _cada_campo(descripcion: map) -> map {
+    fijo campos: map = {}
+    bucle nombre, valor en descripcion { campos[nombre] = ia_esquema(valor) }
+    dar campos
+}
+
+accion _esquema_simple(t: map) -> map {
+    fijo nombre = _TIPOS[t.tipo]
+    fijo esquema: map = { type: si t.opcional { [nombre, "null"] } sino { nombre } }
+    si len(t.valores) > 0 { esquema["enum"] = t.valores }
+    si t.explicacion != "" { esquema.description = t.explicacion }
+    dar esquema
+}
+
+# Lo que no calza entre unos datos y su descripción, en palabras. Vacío si todo está bien.
+accion ia_errores(datos: any, descripcion: any, lugar: text = "la respuesta") -> [text] {
+    fijo clase = type_of(datos)
+    si type_of(descripcion) == "map" {
+        si clase != "map" { dar ["{lugar} debe ser un objeto"] }
+        fijo errores: [text] = []
+        bucle nombre, esperado en descripcion {
+            fijo aqui = si lugar == "la respuesta" { nombre } sino { "{lugar}.{nombre}" }
+            si !contains(datos, nombre) { push(errores, "falta {aqui}") } sino {
+                bucle e en ia_errores(datos[nombre], esperado, aqui) { push(errores, e) }
+            }
+        }
+        bucle nombre en claves(datos) {
+            si !contains(descripcion, nombre) { push(errores, "sobra '{nombre}' en {lugar}") }
+        }
+        dar errores
+    }
+    si type_of(descripcion) == "list" {
+        si clase != "list" { dar ["{lugar} debe ser una lista"] }
+        fijo errores: [text] = []
+        bucle i, elemento en datos {
+            bucle e en ia_errores(elemento, descripcion[0], "{lugar}[{i}]") { push(errores, e) }
+        }
+        dar errores
+    }
+    fijo t = _leer_tipo(descripcion)
+    si clase == "void" { dar si t.opcional { [] } sino { ["{lugar} no puede faltar"] } }
+    # Un decimal puede llegar escrito sin su punto.
+    fijo calza = clase == t.tipo || (t.tipo == "float" && clase == "int")
+    si !calza { dar ["{lugar} debe ser {_TIPOS[t.tipo]}, no {clase}"] }
+    si len(t.valores) > 0 && !contains(t.valores, datos) {
+        dar ["{lugar} debe ser uno de: {join(t.valores, ", ")}"]
+    }
+    dar []
+}
+
+# ---------- Vectores ----------
+
+# Un vector de números por cada texto: los de textos que significan algo parecido quedan
+# cerca. La conexión debe ser con un modelo de embeddings.
+accion ia_vectores(ia: Ia, textos: [text]) -> [[float]] {
+    si len(textos) == 0 { dar [] }
+    segun ia.forma {
+        "chat" => {
+            fijo datos = _hablar(ia, "{ia.url}/embeddings", { model: ia.modelo, input: textos, ...ia.extra }, nulo)
+            _anotar(ia, datos["usage"]?.prompt_tokens ?? 0, 0)
+            fijo filas = ordenar_por(datos["data"] ?? [], \d => d["index"] ?? 0)
+            dar _revisar_vectores(map(filas, \d => d.embedding), textos)
+        }
+        "gemini" => {
+            fijo pedidos = map(textos, \t => {
+                model: "models/{ia.modelo}", content: { parts: [{ text: t }] }, ...ia.extra
+            })
+            fijo datos = _hablar(ia, "{ia.url}/models/{ia.modelo}:batchEmbedContents", { requests: pedidos }, nulo)
+            _anotar(ia, 0, 0)
+            dar _revisar_vectores(map(datos["embeddings"] ?? [], \e => e["values"]), textos)
+        }
+        _ => fallar("El servicio '{ia.servicio}' no ofrece vectores. Usa openai, gemini, ollama o compatible con un modelo de embeddings")
+    }
+}
+
+accion _revisar_vectores(vectores: [any], textos: [text]) -> [[float]] {
+    si len(vectores) != len(textos) { fallar("El servicio dio {len(vectores)} vectores para {len(textos)} textos") }
+    dar map(vectores, \v => map(v, \x => float(x)))
+}
+
+# ---------- El camino de un pedido ----------
+
+accion _enviar(ia: Ia, mensajes: [any], opciones: map) -> RespuestaIa {
+    si len(mensajes) == 0 { fallar("No hay ningún mensaje que enviar") }
+    fijo al_recibir = opciones["al_recibir"] ?? nulo
+    fijo pedido = segun ia.forma {
+        "chat" => _pedido_chat(ia, mensajes, opciones)
+        "anthropic" => _pedido_anthropic(ia, mensajes, opciones)
+        _ => _pedido_gemini(ia, mensajes, opciones)
+    }
+    fijo datos = _hablar(ia, pedido.url, { ...pedido.cuerpo, ...ia.extra }, al_recibir)
+    fijo r = segun ia.forma {
+        "chat" => _leer_chat(datos)
+        "anthropic" => _leer_anthropic(datos)
+        _ => _leer_gemini(datos)
+    }
+    _anotar(ia, r.entrada, r.salida)
+    dar si datos["_cortado"] ?? falso { RespuestaIa { texto: r.texto, motivo: "cortado", entrada: r.entrada, salida: r.salida } } sino { r }
+}
+
+accion _anotar(ia: Ia, entrada: int, salida: int) {
+    ia.uso.pedidos += 1
+    ia.uso.entrada += entrada
+    ia.uso.salida += salida
+}
+
+accion _revisar_limites(ia: Ia) {
+    fijo { limite_tokens, limite_costo, limite_segundos } = ia
+    si limite_tokens != nulo && ia.uso.tokens() >= limite_tokens {
+        fallar("Se alcanzó el límite de {limite_tokens} tokens de esta conexión")
+    }
+    si limite_costo != nulo && ia.costo() >= limite_costo {
+        fallar("Se alcanzó el gasto máximo de esta conexión ({ia.costo():.4} de {limite_costo})")
+    }
+    si limite_segundos != nulo && ia.uso.segundos() >= limite_segundos {
+        fallar("Se acabó el tiempo de esta conexión ({limite_segundos} segundos)")
+    }
+}
+
+accion _clave(ia: Ia) -> text {
+    si ia.archivo_clave != "" {
+        fijo leida = trim(fs.read(ia.archivo_clave) ?? "")
+        si leida == "" { fallar("No se pudo leer la clave del archivo '{ia.archivo_clave}'") }
+        dar leida
+    }
+    si ia.clave_de == "" { dar "" }
+    fijo clave = trim(os.env(ia.clave_de) ?? "")
+    si clave == "" {
+        fallar("Falta la clave de {ia.servicio}: ponla en la variable de entorno {ia.clave_de}. No la escribas en el programa")
+    }
+    dar clave
+}
+
+accion _cabeceras(ia: Ia, clave: text) -> map {
+    fijo cabeceras: map = { "Content-Type": "application/json" }
+    si ia.forma == "anthropic" { cabeceras["anthropic-version"] = _VERSION_ANTHROPIC }
+    si clave != "" {
+        segun ia.forma {
+            "anthropic" => cabeceras["x-api-key"] = clave
+            "gemini" => cabeceras["x-goog-api-key"] = clave
+            _ => cabeceras["Authorization"] = "Bearer {clave}"
+        }
+    }
+    dar { ...cabeceras, ...ia.cabeceras }
+}
+
+# Las redirecciones no se siguen: la clave es para esa dirección y ninguna otra.
+accion _pedir(url: text, cabeceras: map, cuerpo: map, espera: int, al_recibir: any) =>
+    http.stream("POST", url, { headers: cabeceras, body: cuerpo, timeout: espera }, al_recibir)
+
+accion _dormir(ms: int) { time.sleep(ms) }
+
+accion _es_local(url: text) -> bool => regex.is_match("^http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?(/|$)", url)
+
+# Hace el pedido, insiste si el servicio está ocupado y da su respuesta como si hubiera
+# llegado entera, también cuando llega de a poco.
+accion _hablar(ia: Ia, url: text, cuerpo: map, al_recibir: any) -> map {
+    fijo clave = _clave(ia)
+    si clave != "" && !starts_with(url, "https://") && !_es_local(url) {
+        fallar("La clave solo se envía por https, y '{url}' no lo es")
+    }
+    fijo cabeceras = _cabeceras(ia, clave)
+    dato intento = 0
+    bucle mientras verdadero {
+        _revisar_limites(ia)
+        dato espera = ia.espera
+        fijo limite = ia.limite_segundos
+        si limite != nulo { espera = int(math.max(1, math.min(espera, limite - ia.uso.segundos()))) }
+        # Los trozos de una respuesta que llega de a poco.
+        fijo flujo = _Flujo { forma: ia.forma, al_recibir: al_recibir }
+        fijo escuchar = si al_recibir == nulo { nulo } sino { \linea => flujo.recibir(linea) }
+        fijo r = intentar(\() => ia.transporte(url, cabeceras, cuerpo, espera, escuchar))
+        dato problema = ""
+        dato pausa = -1
+        si !r.ok {
+            problema = "No se pudo hablar con {ia.servicio}. {_sin_clave(r.error, clave)}"
+        } sino si r.valor.status >= 200 && r.valor.status < 300 {
+            fijo datos = si al_recibir == nulo { json.parse(r.valor.body) ?? nulo } sino { flujo.completa() }
+            si type_of(datos) == "map" && datos["_error"] == nulo ?? verdadero { dar datos }
+            problema = si type_of(datos) == "map" { "{ia.servicio}: {_sin_clave(datos["_error"], clave)}" } sino {
+                "{ia.servicio} no contestó con un JSON. ¿Es correcta la dirección {ia.url}?"
+            }
+        } sino {
+            problema = _explicar(ia, r.valor.status, r.valor.body, clave)
+            si !contains(_PASAJEROS, r.valor.status) { fallar(problema) }
+            pausa = (int(r.valor["headers"]["retry-after"]) ?? -1) * 1000
+        }
+        # Lo que la persona ya leyó no se puede repetir.
+        si intento >= ia.reintentos || flujo.empezo { fallar(problema) }
+        fijo creciente = int(1000.0 * math.pow(2, math.min(intento, 10)) * (0.5 + math.random() / 2))
+        ia.dormir(int(math.min(_ESPERA_MAXIMA_MS, si pausa >= 0 { pausa } sino { creciente })))
+        intento += 1
+    }
+}
+
+accion _sin_clave(mensaje: any, clave: text) -> text {
+    fijo texto = text(mensaje)
+    dar si clave == "" { texto } sino { replace(texto, clave, "***") }
+}
+
+accion _explicar(ia: Ia, codigo: int, cuerpo: text, clave: text) -> text {
+    fijo datos = json.parse(cuerpo) ?? {}
+    fijo detalle = datos["error"]["message"] ?? datos["error"] ?? datos["message"] ?? cuerpo
+    fijo motivo = segun codigo {
+        400 | 422 => "{ia.servicio} no aceptó el pedido"
+        401 | 403 => "{ia.servicio} no aceptó la clave{si ia.archivo_clave != "" { " de {ia.archivo_clave}" } sino si ia.clave_de != "" { " de {ia.clave_de}" } sino { "" }}"
+        404 => "{ia.servicio} no conoce el modelo '{ia.modelo}' o la dirección {ia.url}"
+        413 => "El pedido es demasiado grande para {ia.servicio}"
+        429 => "{ia.servicio} recibió demasiados pedidos, o se acabó el saldo"
+        _ => "{ia.servicio} respondió con el código {codigo}"
+    }
+    dar "{motivo}. {cortar(_sin_clave(detalle, clave), 0, 500)}"
+}
+
+# ---------- Respuestas que llegan de a poco ----------
+
+# Junta los eventos de un servicio hasta tener la misma respuesta que daría de una vez.
+estructura _Flujo {
+    forma: text
+    al_recibir: any
+    empezo: bool = falso
+    termino: bool = falso
+    cortado: bool = falso
+    error: text = ""
+    texto: text = ""
+    # Lo que se va juntando: bloques, llamadas o partes, según el servicio.
+    piezas: [any] = []
+    motivo: any = nulo
+    uso: map = {}
+
+    # Da falso para no seguir escuchando.
+    accion recibir(self, linea: text) -> bool {
+        si !starts_with(linea, "data:") { dar verdadero }
+        fijo escrito = trim(cortar(linea, 5))
+        si escrito == "" { dar verdadero }
+        si escrito == "[DONE]" {
+            self.termino = verdadero
+            dar verdadero
+        }
+        fijo datos = json.parse(escrito) ?? nulo
+        si type_of(datos) != "map" { dar verdadero }
+        si contains(datos, "error") && datos.error != nulo {
+            self.error = text(datos.error["message"] ?? datos.error)
+            dar falso
+        }
+        segun self.forma {
+            "chat" => self.trozo_chat(datos)
+            "anthropic" => self.trozo_anthropic(datos)
+            _ => self.trozo_gemini(datos)
+        }
+        dar !self.cortado
+    }
+
+    accion mostrar(self, trozo: text) {
+        si trozo == "" { dar nulo }
+        self.empezo = verdadero
+        self.texto += trozo
+        si self.al_recibir(trozo) == falso { self.cortado = verdadero }
+    }
+
+    accion trozo_chat(self, datos: map) {
+        si type_of(datos["usage"] ?? nulo) == "map" { self.uso = datos.usage }
+        fijo opcion = datos["choices"][0] ?? nulo
+        si opcion == nulo { dar nulo }
+        fijo nuevo = opcion["delta"] ?? {}
+        self.mostrar(text(nuevo["content"] ?? ""))
+        bucle parte en nuevo["tool_calls"] ?? [] {
+            fijo i = parte["index"] ?? 0
+            bucle mientras len(self.piezas) <= i { push(self.piezas, { id: "", type: "function", function: { name: "", arguments: "" } }) }
+            fijo pieza = self.piezas[i]
+            si (parte["id"] ?? "") != "" { pieza.id = parte.id }
+            pieza.function.name += parte["function"]["name"] ?? ""
+            pieza.function.arguments += parte["function"]["arguments"] ?? ""
+        }
+        si (opcion["finish_reason"] ?? nulo) != nulo {
+            self.motivo = opcion.finish_reason
+            self.termino = verdadero
+        }
+    }
+
+    accion trozo_anthropic(self, datos: map) {
+        segun datos["type"] ?? "" {
+            "message_start" => self.uso = datos["message"]["usage"] ?? {}
+            "content_block_start" => push(self.piezas, { ...datos.content_block })
+            "content_block_delta" => {
+                fijo pieza = self.piezas[len(self.piezas) - 1]
+                fijo cambio = datos.delta
+                segun cambio["type"] ?? "" {
+                    "text_delta" => {
+                        pieza.text += cambio.text
+                        self.mostrar(cambio.text)
+                    }
+                    "input_json_delta" => pieza["_escrito"] = (pieza["_escrito"] ?? "") + cambio.partial_json
+                    "thinking_delta" => pieza.thinking += cambio.thinking
+                    "signature_delta" => pieza.signature = cambio.signature
+                    _ => nulo
+                }
+            }
+            "message_delta" => {
+                self.motivo = datos["delta"]["stop_reason"] ?? self.motivo
+                self.uso = { ...self.uso, ...(datos["usage"] ?? {}) }
+            }
+            "message_stop" => self.termino = verdadero
+            _ => nulo
+        }
+    }
+
+    accion trozo_gemini(self, datos: map) {
+        si contains(datos, "usageMetadata") { self.uso = datos.usageMetadata }
+        fijo opcion = datos["candidates"][0] ?? nulo
+        si opcion == nulo { dar nulo }
+        bucle parte en opcion["content"]["parts"] ?? [] {
+            push(self.piezas, parte)
+            si !(parte["thought"] ?? falso) { self.mostrar(text(parte["text"] ?? "")) }
+        }
+        si contains(opcion, "finishReason") {
+            self.motivo = opcion.finishReason
+            self.termino = verdadero
+        }
+    }
+
+    # La respuesta entera, en el formato del servicio.
+    accion completa(self) -> map {
+        si self.error != "" { dar { _error: self.error } }
+        si !self.termino && !self.cortado { dar { _error: "La respuesta se cortó antes de terminar" } }
+        fijo datos: map = segun self.forma {
+            "chat" => {
+                choices: [{ finish_reason: self.motivo, message: { role: "assistant", content: self.texto, tool_calls: self.piezas } }],
+                usage: self.uso
+            }
+            "anthropic" => { content: map(self.piezas, _bloque_terminado), stop_reason: self.motivo, usage: self.uso }
+            _ => {
+                candidates: [{ content: { role: "model", parts: _juntar_partes(self.piezas) }, finishReason: self.motivo }],
+                usageMetadata: self.uso
+            }
+        }
+        si self.cortado { datos["_cortado"] = verdadero }
+        dar datos
+    }
+}
+
+accion _bloque_terminado(bloque: map) -> map {
+    si !contains(bloque, "_escrito") { dar bloque }
+    fijo escrito = quitar(bloque, "_escrito")
+    # Un dato a medias no se puede usar: queda en nulo y quien lo lea lo sabrá.
+    bloque.input = json.parse(si escrito == "" { "\{\}" } sino { escrito }) ?? nulo
+    dar bloque
+}
+
+# Los textos seguidos son uno solo, salvo los que traen una firma, que se devuelven tal cual.
+accion _juntar_partes(partes: [any]) -> [any] {
+    fijo juntas: [any] = []
+    bucle parte en partes {
+        fijo anterior = juntas[len(juntas) - 1] ?? {}
+        fijo es_texto = claves(parte) == ["text"]
+        si es_texto && claves(anterior) == ["text"] { anterior.text += parte.text } sino { push(juntas, { ...parte }) }
+    }
+    dar juntas
+}
+
+# ---------- El formato de OpenAI y compatibles ----------
+
+accion _pedido_chat(ia: Ia, mensajes: [any], opciones: map) -> map {
+    fijo todos: [any] = []
+    fijo sistema = opciones["sistema"] ?? ""
+    si sistema != "" { push(todos, { role: "system", content: sistema }) }
+    bucle m en mensajes {
+        segun m.rol {
+            "persona" => {
+                fijo imagenes = map(m["imagenes"] ?? [], \i => {
+                    type: "image_url", image_url: { url: "data:{i.tipo};base64,{i.datos}" }
+                })
+                fijo contenido = si len(imagenes) == 0 { m.texto } sino { [{ type: "text", text: m.texto }, ...imagenes] }
+                push(todos, { role: "user", content: contenido })
+            }
+            "ia" => push(todos, _mensaje_chat(m))
+            _ => {
+                bucle r en m.resultados {
+                    fijo contenido = si r.error { "Error: {r.texto}" } sino { r.texto }
+                    push(todos, { role: "tool", tool_call_id: r.id, content: contenido })
+                }
+            }
+        }
+    }
+    fijo cuerpo: map = { model: ia.modelo, messages: todos }
+    fijo maximo = ia.max_respuesta
+    si maximo != nulo { cuerpo[si ia.servicio == "openai" { "max_completion_tokens" } sino { "max_tokens" }] = maximo }
+    si ia.esfuerzo != "" { cuerpo.reasoning_effort = ia.esfuerzo }
+    fijo herramientas = opciones["herramientas"] ?? []
+    si len(herramientas) > 0 {
+        cuerpo.tools = map(herramientas, \h => {
+            type: "function", function: { name: h.nombre, description: h.descripcion, parameters: h.esquema }
+        })
+    }
+    # No todos los compatibles lo entienden; la forma se pide también con palabras.
+    si contains(opciones, "esquema") && ia.servicio != "compatible" {
+        cuerpo.response_format = {
+            type: "json_schema", json_schema: { name: "respuesta", strict: verdadero, schema: opciones.esquema }
+        }
+    }
+    si (opciones["al_recibir"] ?? nulo) != nulo {
+        cuerpo.stream = verdadero
+        cuerpo.stream_options = { include_usage: verdadero }
+    }
+    dar { url: "{ia.url}/chat/completions", cuerpo }
+}
+
+accion _mensaje_chat(m: map) -> map {
+    si (m["de"] ?? "") == "chat" && m.crudo != nulo { dar m.crudo }
+    fijo mensaje: map = { role: "assistant", content: m.texto }
+    fijo llamadas = m["llamadas"] ?? []
+    si len(llamadas) > 0 {
+        mensaje.tool_calls = map(llamadas, \l => {
+            id: l.id, type: "function", function: { name: l.nombre, arguments: json.stringify(l.datos) }
+        })
+    }
+    dar mensaje
+}
+
+accion _leer_chat(datos: map) -> RespuestaIa {
+    fijo opcion = datos["choices"][0] ?? fallar("La respuesta no trae ningún mensaje: {cortar(json.stringify(datos), 0, 300)}")
+    fijo mensaje = opcion["message"] ?? {}
+    fijo contenido = mensaje["content"] ?? ""
+    # Algunos dan una lista de partes en vez de un texto.
+    fijo texto = si type_of(contenido) == "list" { join(map(contenido, \p => p["text"] ?? ""), "") } sino { text(contenido) }
+    fijo pedidas = mensaje["tool_calls"] ?? []
+    fijo llamadas = map(pedidas, \l => {
+        id: l["id"] ?? crypto.uuid(), nombre: l["function"]["name"] ?? "",
+        datos: _datos_de(l["function"]["arguments"] ?? "")
+    })
+    fijo rechazo = mensaje["refusal"] ?? ""
+    fijo motivo = segun opcion["finish_reason"] ?? "stop" {
+        "length" => "largo"
+        "content_filter" => "rechazo"
+        _ => si rechazo != "" { "rechazo" } sino si len(llamadas) > 0 { "herramientas" } sino { "fin" }
+    }
+    fijo crudo: map = { role: "assistant", content: contenido }
+    si len(pedidas) > 0 { crudo.tool_calls = pedidas }
+    fijo uso = datos["usage"] ?? {}
+    dar RespuestaIa {
+        texto: si rechazo != "" { rechazo } sino { texto }, llamadas: llamadas, motivo: motivo, crudo: crudo,
+        entrada: uso["prompt_tokens"] ?? 0, salida: uso["completion_tokens"] ?? 0
+    }
+}
+
+# Los datos de una llamada: un mapa, o nulo si llegaron mal escritos.
+accion _datos_de(escrito: any) {
+    si type_of(escrito) == "map" { dar escrito }
+    fijo datos = json.parse(si trim(text(escrito)) == "" { "\{\}" } sino { text(escrito) }) ?? nulo
+    dar si type_of(datos) == "map" { datos } sino { nulo }
+}
+
+# ---------- El formato de Anthropic ----------
+
+accion _pedido_anthropic(ia: Ia, mensajes: [any], opciones: map) -> map {
+    fijo todos = map(mensajes, \m => segun m.rol {
+        "persona" => { role: "user", content: _contenido_anthropic(m) }
+        "ia" => { role: "assistant", content: _bloques_anthropic(m) }
+        _ => {
+            # Todos los resultados van juntos en un mismo mensaje.
+            role: "user",
+            content: map(m.resultados, \r => { type: "tool_result", tool_use_id: r.id, content: r.texto, is_error: r.error })
+        }
+    })
+    fijo cuerpo: map = { model: ia.modelo, max_tokens: ia.max_respuesta ?? 16000, messages: todos }
+    fijo sistema = opciones["sistema"] ?? ""
+    si sistema != "" { cuerpo.system = sistema }
+    fijo herramientas = opciones["herramientas"] ?? []
+    si len(herramientas) > 0 {
+        cuerpo.tools = map(herramientas, \h => { name: h.nombre, description: h.descripcion, input_schema: h.esquema })
+    }
+    fijo salida: map = {}
+    si ia.esfuerzo != "" { salida.effort = ia.esfuerzo }
+    si contains(opciones, "esquema") { salida.format = { type: "json_schema", schema: opciones.esquema } }
+    si len(salida) > 0 { cuerpo.output_config = salida }
+    si (opciones["al_recibir"] ?? nulo) != nulo { cuerpo.stream = verdadero }
+    dar { url: "{ia.url}/v1/messages", cuerpo }
+}
+
+accion _contenido_anthropic(m: map) {
+    fijo imagenes = map(m["imagenes"] ?? [], \i => {
+        type: "image", source: { type: "base64", media_type: i.tipo, data: i.datos }
+    })
+    dar si len(imagenes) == 0 { m.texto } sino { [...imagenes, { type: "text", text: m.texto }] }
+}
+
+# Los bloques vuelven sin cambios: algunos llevan una firma que el servicio comprueba.
+accion _bloques_anthropic(m: map) -> [any] {
+    si (m["de"] ?? "") == "anthropic" && m.crudo != nulo { dar m.crudo }
+    fijo bloques: [any] = []
+    si m.texto != "" { push(bloques, { type: "text", text: m.texto }) }
+    bucle l en m["llamadas"] ?? [] { push(bloques, { type: "tool_use", id: l.id, name: l.nombre, input: l.datos }) }
+    dar bloques
+}
+
+accion _leer_anthropic(datos: map) -> RespuestaIa {
+    fijo bloques = datos["content"] ?? fallar("La respuesta no trae contenido: {cortar(json.stringify(datos), 0, 300)}")
+    fijo motivo = segun datos["stop_reason"] ?? "end_turn" {
+        "tool_use" => "herramientas"
+        "max_tokens" | "model_context_window_exceeded" => "largo"
+        "refusal" => "rechazo"
+        "schema_enforcement_failed" => "esquema"
+        _ => "fin"
+    }
+    fijo textos = filter(bloques, \b => b["type"] == "text" ?? falso) |> map(\b => b.text)
+    # Solo se usan las herramientas cuando terminó de pedirlas.
+    fijo pedidas = si motivo == "herramientas" { filter(bloques, \b => b["type"] == "tool_use" ?? falso) } sino { [] }
+    fijo uso = datos["usage"] ?? {}
+    dar RespuestaIa {
+        texto: join(textos, ""), motivo: motivo, crudo: bloques,
+        llamadas: map(pedidas, \b => { id: b.id, nombre: b.name, datos: _datos_de(b["input"] ?? "x") }),
+        entrada: (uso["input_tokens"] ?? 0) + (uso["cache_creation_input_tokens"] ?? 0) + (uso["cache_read_input_tokens"] ?? 0),
+        salida: uso["output_tokens"] ?? 0
+    }
+}
+
+# ---------- El formato de Gemini ----------
+
+accion _pedido_gemini(ia: Ia, mensajes: [any], opciones: map) -> map {
+    si ia.esfuerzo != "" { fallar("Con gemini, lo que piensa el modelo se elige con 'extra' (generationConfig.thinkingConfig)") }
+    fijo todos = map(mensajes, \m => segun m.rol {
+        "persona" => {
+            role: "user",
+            parts: [...map(m["imagenes"] ?? [], \i => { inlineData: { mimeType: i.tipo, data: i.datos } }), { text: m.texto }]
+        }
+        "ia" => { role: "model", parts: _partes_gemini(m) }
+        _ => {
+            role: "user",
+            parts: map(m.resultados, \r => {
+                functionResponse: { id: r.id, name: r.nombre, response: si r.error { { error: r.texto } } sino { { result: r.texto } } }
+            })
+        }
+    })
+    fijo cuerpo: map = { contents: todos }
+    fijo sistema = opciones["sistema"] ?? ""
+    si sistema != "" { cuerpo.systemInstruction = { parts: [{ text: sistema }] } }
+    fijo herramientas = opciones["herramientas"] ?? []
+    si len(herramientas) > 0 {
+        cuerpo.tools = [{
+            functionDeclarations: map(herramientas, \h => { name: h.nombre, description: h.descripcion, parameters: _esquema_gemini(h.esquema) })
+        }]
+    }
+    fijo generacion: map = {}
+    fijo maximo = ia.max_respuesta
+    si maximo != nulo { generacion.maxOutputTokens = maximo }
+    si contains(opciones, "esquema") {
+        generacion.responseMimeType = "application/json"
+        generacion.responseSchema = _esquema_gemini(opciones.esquema)
+    }
+    si len(generacion) > 0 { cuerpo.generationConfig = generacion }
+    fijo orden = si (opciones["al_recibir"] ?? nulo) == nulo { "generateContent" } sino { "streamGenerateContent?alt=sse" }
+    dar { url: "{ia.url}/models/{ia.modelo}:{orden}", cuerpo }
+}
+
+accion _partes_gemini(m: map) -> [any] {
+    si (m["de"] ?? "") == "gemini" && m.crudo != nulo { dar m.crudo }
+    fijo partes: [any] = []
+    si m.texto != "" { push(partes, { text: m.texto }) }
+    bucle l en m["llamadas"] ?? [] { push(partes, { functionCall: { id: l.id, name: l.nombre, args: l.datos } }) }
+    dar partes
+}
+
+# Gemini usa una parte de JSON Schema: sin additionalProperties, y con 'nullable'.
+accion _esquema_gemini(esquema: any) {
+    si type_of(esquema) == "list" { dar map(esquema, _esquema_gemini) }
+    si type_of(esquema) != "map" { dar esquema }
+    fijo salida: map = {}
+    bucle nombre, valor en esquema {
+        segun nombre {
+            "additionalProperties" => nulo
+            "type" si type_of(valor) == "list" => {
+                salida["type"] = valor[0]
+                salida.nullable = verdadero
+            }
+            # Los nombres de los campos son de la persona: solo se convierte lo que contienen.
+            "properties" => {
+                fijo campos: map = {}
+                bucle campo, suyo en valor { campos[campo] = _esquema_gemini(suyo) }
+                salida["properties"] = campos
+            }
+            _ => salida[nombre] = _esquema_gemini(valor)
+        }
+    }
+    dar salida
+}
+
+accion _leer_gemini(datos: map) -> RespuestaIa {
+    fijo uso = datos["usageMetadata"] ?? {}
+    fijo entrada = uso["promptTokenCount"] ?? 0
+    fijo salida = (uso["candidatesTokenCount"] ?? 0) + (uso["thoughtsTokenCount"] ?? 0)
+    fijo opcion = datos["candidates"][0] ?? nulo
+    si opcion == nulo {
+        fijo causa = datos["promptFeedback"]["blockReason"] ?? "sin explicación"
+        dar RespuestaIa { texto: "Bloqueado: {causa}", motivo: "rechazo", entrada: entrada, salida: salida }
+    }
+    fijo partes = opcion["content"]["parts"] ?? []
+    fijo textos = filter(partes, \p => contains(p, "text") && !(p["thought"] ?? falso)) |> map(\p => p.text)
+    fijo pedidas = filter(partes, \p => contains(p, "functionCall")) |> map(\p => p.functionCall)
+    fijo motivo = segun opcion["finishReason"] ?? "STOP" {
+        "STOP" => si len(pedidas) > 0 { "herramientas" } sino { "fin" }
+        "MAX_TOKENS" => "largo"
+        _ => "rechazo"
+    }
+    dar RespuestaIa {
+        texto: join(textos, ""), motivo: motivo, crudo: partes, entrada: entrada, salida: salida,
+        llamadas: map(pedidas, \f => { id: f["id"] ?? "", nombre: f.name, datos: _datos_de(f["args"] ?? {}) })
+    }
+}
+
+# ---------- Lo de antes ----------
+# Siguen funcionando para los programas que ya las usan. Para algo nuevo usa ia_conectar().
+
 fijo _ESPERA_S = 300
 
 accion ai_ollama(modelo: text, prompt: text) -> text {

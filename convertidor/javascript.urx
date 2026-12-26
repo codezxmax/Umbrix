@@ -1,0 +1,651 @@
+###
+  Lo propio de JavaScript y TypeScript al pasarlos a Umbrix. El resto está en conversor.urx, y lo
+  que no se puede saber al convertir lo resuelve std/como_javascript al ejecutar.
+###
+
+usar "arbol"
+usar "ayudas"
+usar "clases_python"
+usar "conversor"
+usar "escritura"
+usar "javascript_llamadas"
+usar "javascript_preparar"
+usar "javascript_sintaxis"
+usar "javascript_tipos"
+usar "plan"
+usar "tipos"
+
+# Convierte las órdenes de los archivos de un programa, una detrás de otra. 'de_var' son las
+# variables declaradas con 'var'.
+accion convertir_ordenes_javascript(ordenes: [Orden], archivos: [Archivo], de_var: [text]) -> [Conversion] =>
+    convertir_con(Conversor {
+        idioma: JavaScript { vacias: _nacen_vacias(ordenes), preguntadas: _preguntadas(ordenes), de_la_accion: de_var }, archivos: archivos, clases: clases_de_python(ordenes)
+    }, ordenes)
+
+# Las variables por las que el programa pregunta si son undefined o null.
+accion _preguntadas(ordenes: [Orden]) -> map {
+    fijo nombres = {}
+    fijo es_nada = \e => e == Ex.Nada || e == Ex.Nombre("undefined")
+    fijo mirar = \e {
+        segun e {
+            Ex.Compara(Ex.Nombre(nombre), [{ valor }]) si es_nada(valor) => nombres[nombre] = verdadero
+            Ex.Compara(izq, [{ valor: Ex.Nombre(nombre) }]) si es_nada(izq) => nombres[nombre] = verdadero
+            Ex.Logica(Ex.Nombre(nombre), _, _) | Ex.Unaria("!", Ex.Nombre(nombre)) | Ex.Eleccion(Ex.Nombre(nombre), _, _) => nombres[nombre] = verdadero
+            Ex.Campo(Ex.Nombre(nombre), _, verdadero) | Ex.Indice(Ex.Nombre(nombre), _, verdadero) => nombres[nombre] = verdadero
+            _ => {}
+        }
+    }
+    cada_expresion(ordenes, mirar)
+    fijo en_condicion = \o {
+        segun o.clase {
+            Or.Si(Ex.Nombre(nombre), _, _) | Or.Mientras(Ex.Nombre(nombre), _, _) => nombres[nombre] = verdadero
+            _ => {}
+        }
+        dar falso
+    }
+    accion en_ordenes(varias: [Orden]) {
+        alguna(varias, en_condicion, \_o => verdadero)
+        bucle orden en varias {
+            segun orden.clase {
+                Or.Define(funcion) => en_ordenes(funcion.cuerpo)
+                Or.DefineClase(definida) => en_ordenes(definida.cuerpo)
+                _ => { bucle bloque en bloques_de(orden) { en_ordenes(bloque) } }
+            }
+        }
+    }
+    en_ordenes(ordenes)
+    dar nombres
+}
+
+# Los nombres de las listas que nacen vacías: en 'lista[i] = x' puede ser un lugar nuevo.
+accion _nacen_vacias(ordenes: [Orden]) -> map {
+    fijo nombres = {}
+    accion mirar(varias: [Orden]) {
+        bucle orden en varias {
+            segun orden.clase {
+                Or.Asigna(destinos, _, valor, _, _) => {
+                    fijo es_vacia = segun valor { Ex.Lista(v) => len(v) == 0, Ex.Nueva(Ex.Nombre("Array"), _) => verdadero, _ => falso }
+                    si !es_vacia { seguir }
+                    bucle destino en destinos {
+                        segun destino {
+                            Ex.Nombre(nombre) => nombres[nombre] = verdadero
+                            Ex.Campo(_, nombre, _) => nombres["." + nombre] = verdadero
+                            _ => {}
+                        }
+                    }
+                }
+                Or.Define(funcion) => mirar(funcion.cuerpo)
+                Or.DefineClase(definida) => mirar(definida.cuerpo)
+                _ => { bucle bloque en bloques_de(orden) { mirar(bloque) } }
+            }
+        }
+    }
+    mirar(ordenes)
+    dar nombres
+}
+
+accion _es_indice(expr: Ex) -> bool => segun expr {
+    Ex.Indice(_, _, falso) => verdadero
+    _ => falso
+}
+
+estructura JavaScript {
+    # Los tipos con nombre de TypeScript.
+    tipos: map = {},
+    lenguaje: text = "JavaScript",
+    modulo: text = "std/como_javascript",
+    prefijo: text = "js_",
+    puente: text = "js",
+    # El programa deja cosas para después: setTimeout o promesas.
+    con_cola: bool = falso,
+    preguntadas: map = {},
+    # Las variables de 'var', que no son de un bloque.
+    de_la_accion: any = [],
+    # Las listas que nacen vacías y se llenan por posición.
+    vacias: map = {},
+    # 'for (const k in objeto)': k es una clave de objeto, así que objeto[k] existe.
+    claves_de: map = {}
+
+    accion al_abrir(self, archivo: Archivo) { self.tipos = archivo.tipos }
+
+    accion al_cerrar(self, c, archivo: Archivo) {
+        si self.con_cola && archivo.es_final {
+            c.poner("")
+            c.poner("# Lo que quedó para después: setTimeout y promesas.")
+            c.poner(c.con_ayuda("js_terminar()", CUALQUIERA).t)
+        }
+    }
+
+    accion tipo_anotado(self, c, escrito: TipoEscrito?) -> Tipo => tipo_de_typescript(escrito, self.tipos, c.clases, 0)
+
+    # ---------- Valores ----------
+
+    # Un valor que se guarda o se da: si falta es undefined, y no un error.
+    accion valor(self, c, expr: Ex, esperado: Tipo) -> Codigo {
+        segun expr {
+            Ex.Indice(objeto, _, falso) => {
+                fijo de = c.tipo_de_expr(objeto)
+                si de.n == "mapa" { dar self.quizas(c, expr) }
+            }
+            Ex.Campo(objeto, nombre, falso) => {
+                fijo de = c.tipo_de_expr(objeto)
+                si contains(["mapa", "?"], de.n) && !contains(de.campos, nombre) { dar self.quizas(c, expr) }
+            }
+            _ => {}
+        }
+        dar c.expr(expr, esperado)
+    }
+
+    # 'const x = lista[i]' solo cuenta con que falte si después se pregunta por x.
+    accion valor_para(self, c, destino: Ex, expr: Ex, esperado: Tipo) -> Codigo => segun destino {
+        Ex.Nombre(nombre) si contains(self.preguntadas, nombre) && _es_indice(expr) => self.quizas(c, expr)
+        _ => self.valor(c, expr, esperado)
+    }
+
+    # Un valor que puede no estar: 'lista[i] ?? nulo'.
+    accion quizas(self, c, expr: Ex) -> Codigo {
+        fijo codigo = c.expr(expr)
+        segun expr {
+            Ex.Indice(objeto, indice, falso) => {
+                si contains(codigo.t, " ?? ") || starts_with(codigo.t, "js_en(") { dar codigo }
+                si self.es_clave(c, objeto, indice) { dar codigo }
+            }
+            Ex.Campo(objeto, nombre, falso) => {
+                fijo de = c.tipo_de_expr(objeto)
+                si !contains(["mapa", "?"], de.n) || contains(de.campos, nombre) || nombre == "length" || ends_with(codigo.t, ")") { dar codigo }
+            }
+            _ => dar codigo
+        }
+        dar cod("{con_fuerza(codigo, 6)} ?? nulo", unir_tipos(codigo.tipo, INDEFINIDO), 5)
+    }
+
+    accion es_clave(self, c, objeto: Ex, indice: Ex) -> bool => segun indice {
+        Ex.Nombre(nombre) => (self.claves_de[nombre] ?? "") == c.expr(objeto).t
+        _ => falso
+    }
+
+    accion orden_sola(self, c, expr: Ex) -> Codigo => orden_de_js(self, c, expr)
+
+    accion otra(self, c, expr: Ex, esperado: Tipo) -> Codigo {
+        segun expr {
+            Ex.Regular(patron, marcas) => dar regular_escrita(c, patron, marcas)
+            Ex.Nueva(clase, datos) => dar nueva_de_js(self, c, clase, datos)
+            Ex.Campo(objeto, nombre, _) => {
+                fijo de = c.expr(objeto)
+                si de.tipo.n == "-" { dar cod("{con_fuerza(de, 100)}?.{nombre}", NADA_AUN) }
+                fijo sin = c.expr(Ex.Campo(objeto, nombre, falso))
+                fijo base = con_fuerza(de, 100)
+                # Un campo que quizás tampoco esté.
+                si sin.t == "{base}.{nombre}" {
+                    fijo puede_faltar = contains(["mapa", "?"], de.tipo.n) && !contains(de.tipo.campos, nombre)
+                    fijo escrito = cod("{base}?.{nombre}", unir_tipos(sin.tipo, INDEFINIDO))
+                    dar si puede_faltar { cod(escrito.t + " ?? nulo", escrito.tipo, 5) } sino { escrito }
+                }
+                dar self.si_esta(c, objeto, \x => Ex.Campo(x, nombre, falso))
+            }
+            Ex.Indice(objeto, indice, _) => dar self.si_esta(c, objeto, \x => Ex.Indice(x, indice, falso))
+            Ex.Llamada(Ex.Campo(objeto, metodo, verdadero), datos, con_nombre, _) =>
+                dar self.si_esta(c, objeto, \x => Ex.Llamada(Ex.Campo(x, metodo, falso), datos, con_nombre, falso))
+            Ex.Llamada(Ex.Campo(objeto, metodo, _), datos, con_nombre, _) => {
+                fijo de = c.expr(objeto)
+                fijo sin = c.expr(Ex.Llamada(Ex.Campo(objeto, metodo, falso), datos, con_nombre, falso))
+                dar cod("si js_tiene({de.t}, \"{metodo}\") \{ {sin.t} \} sino \{ nulo \}", unir_tipos(sin.tipo, INDEFINIDO), 0)
+            }
+            Ex.Llamada(funcion, datos, con_nombre, _) => dar self.si_esta(c, funcion, \x => Ex.Llamada(x, datos, con_nombre, falso))
+            _ => dar c.raro("esta expresión")
+        }
+    }
+
+    # 'a?.b()': nulo si 'a' es nulo.
+    accion si_esta(self, c, objeto: Ex, resto: accion(Ex) -> Ex) -> Codigo {
+        fijo de = self.quizas(c, objeto)
+        si regex.is_match("^[\\w.]+$", de.t) {
+            fijo sin = self.quizas(c, resto(objeto))
+            dar cod("si {de.t} != nulo \{ {sin.t} \} sino \{ nulo \}", unir_tipos(sin.tipo, INDEFINIDO), 0)
+        }
+        push(c.ambito().tapados, { v: sin_nulo(de.tipo) })
+        fijo sin = self.quizas(c, resto(Ex.Nombre("v")))
+        pop(c.ambito().tapados)
+        dar cod("(\\v => si v != nulo \{ {sin.t} \} sino \{ nulo \})({de.t})", unir_tipos(sin.tipo, INDEFINIDO))
+    }
+
+    accion entero(self, c, cifras: text) -> Codigo {
+        fijo escrito = lower(cifras)
+        si starts_with(escrito, "0o") {
+            dar cod(text(reducir(split(cortar(escrito, 2), ""), 0, \total, x => total * 8 + int(x))), ENTERO)
+        }
+        fijo en_base = starts_with(escrito, "0x") || starts_with(escrito, "0b")
+        si !en_base && !intentar(\() => int(escrito)).ok { dar cod(escrito + ".0", DECIMAL) }
+        si en_base && len(escrito) > (si escrito[1] == "x" { 17 } sino { 65 }) { dar c.raro("el número {cifras}, que no cabe en 64 bits") }
+        dar cod(si en_base { escrito } sino { sin_ceros(escrito) }, ENTERO)
+    }
+
+    accion nombre(self, c, nombre: text) -> Codigo {
+        si nombre == "self" { dar cod("self", c.tipo_de("self")) }
+        si c.tipo_tapado(nombre) == nulo && c.clave_de(nombre) == nulo {
+            si contains(c.importados, nombre) { dar importado_de_js(self, c, c.importados[nombre], nombre) }
+            segun nombre {
+                "undefined" => dar cod("nulo", INDEFINIDO)
+                "NaN" => dar c.con_ayuda("JS_NAN", DECIMAL)
+                "Infinity" => dar c.con_ayuda("JS_INFINITO", DECIMAL)
+                "arguments" => dar c.raro("'arguments': escribe los parámetros, o '...datos'")
+                _ => {}
+            }
+            si c.tipo_de(nombre).n == "?" && contains(FUNCIONES_DE_JS, nombre) { dar self.accion_para(c, Ex.Nombre(nombre), []) }
+            si c.tipo_de(nombre).n == "?" && contains(GLOBALES_DE_JS, nombre) { dar c.raro("'{nombre}' usado como un valor") }
+            si c.tipo_de(nombre).n == "?" { dar c.raro("'{nombre}': el programa no dice de dónde sale") }
+            # Como valor, de una acción importa cuántos datos recibe. Si algunos son opcionales no
+            # se sabe con cuántos la llamarán.
+            fijo definida = c.accion_llamada(nombre)
+            si definida != nulo {
+                fijo exactos = len(filter(definida.funcion.parametros, \p => p.clase != "" || p.defecto != nulo)) == 0
+                dar cod(nombre_libre(nombre), Tipo { n: "accion anonima", d: [c.sabido("{definida.id}=")], nombre: si exactos { text(len(definida.funcion.parametros)) } sino { "" } })
+            }
+        }
+        dar cod(nombre_libre(nombre), c.tipo_de(nombre))
+    }
+
+    accion mapa(self, c, entradas: [Par], esperado: Tipo) -> Codigo {
+        dato valor = NADA_AUN
+        fijo campos = {}
+        dato se_sabe = verdadero
+        fijo calculadas = len(filter(entradas, \e => segun e.clave { nulo | Ex.Texto(_) => falso, _ => verdadero })) > 0
+        fijo escritas: [text] = []
+        bucle e en entradas {
+            si e.clave == nulo {
+                fijo otro = c.expr(e.valor)
+                se_sabe = se_sabe && len(otro.tipo.campos) > 0
+                bucle nombre, tipo en otro.tipo.campos { campos[nombre] = tipo }
+                valor = unir_tipos(valor, si otro.tipo.n == "mapa" { otro.tipo.dentro(1) } sino si otro.tipo.n == "-" { NADA_AUN } sino { CUALQUIERA })
+                fijo suyo = si otro.tipo.nulo || otro.tipo.n == "?" { "({con_fuerza(otro, 6)} ?? \{\})" } sino { con_fuerza(otro, 100) }
+                push(escritas, si calculadas { "...js_entradas({otro.t})" } sino { "...{suyo}" })
+                seguir
+            }
+            fijo clave = e.clave
+            fijo nombre = segun clave { Ex.Texto(n) => n, _ => nulo }
+            fijo suyo = si nombre != nulo && contains(esperado.campos, nombre) { esperado.campos[nombre] } sino { si esperado.n == "mapa" { esperado.dentro(1) } sino { NADA_AUN } }
+            fijo codigo = self.accion_o_valor(c, e.valor, suyo)
+            valor = unir_tipos(valor, codigo.tipo)
+            si nombre == nulo {
+                se_sabe = falso
+                push(escritas, "[{c.expr(clave).t}, {codigo.t}]")
+                seguir
+            }
+            campos[nombre] = codigo.tipo
+            push(escritas, si calculadas { "[{texto_escrito(nombre).t}, {codigo.t}]" } sino { "{_clave(nombre)}: {codigo.t}" })
+        }
+        fijo tipo = Tipo { n: "mapa", d: [TEXTO, valor], campos: si se_sabe { campos } sino { {} } }
+        si calculadas { dar c.con_ayuda(en_renglones("js_objeto([", escritas, "])"), tipo) }
+        dar cod(en_renglones("\{ ", escritas, " \}"), tipo)
+    }
+
+    # ---------- Verdadero, comparar y operar ----------
+
+    accion cierto(self, c, dado: Codigo) -> Codigo {
+        si dado.tipo.nulo && contains(SIEMPRE_CIERTOS, dado.tipo.n) { dar cod("{con_fuerza(dado, 50)} != nulo", LOGICO, 40) }
+        si !dado.tipo.nulo {
+            segun dado.tipo.n {
+                "bool" => dar dado
+                "int" => dar cod("{con_fuerza(dado, 50)} != 0", LOGICO, 40)
+                "text" => dar cod("{con_fuerza(dado, 50)} != \"\"", LOGICO, 40)
+                _ => {}
+            }
+        }
+        dar c.con_ayuda("js_cierto({dado.t})", LOGICO)
+    }
+
+    accion logica(self, c, izq: Ex, op: text, der: Ex, esperado: Tipo) -> Codigo {
+        fijo a = self.quizas(c, izq)
+        fijo b = c.expr(der, esperado)
+        fijo sin_rescate = si ends_with(a.t, " ?? nulo") { cortar(a.t, 0, len(a.t) - 8) } sino { "" }
+        si op == "??" {
+            fijo tipo = unir_tipos(sin_nulo(a.tipo), b.tipo)
+            si sin_rescate != "" { dar cod("{sin_rescate} ?? {con_fuerza(b, 6)}", tipo, 5) }
+            si regex.is_match("^[\\w.]+$", a.t) { dar cod("si {a.t} != nulo \{ {a.t} \} sino \{ {b.t} \}", tipo, 0) }
+            dar cod("(\\v => si v != nulo \{ v \} sino \{ {b.t} \})({a.t})", tipo)
+        }
+        si a.tipo.es(["bool"]) && b.tipo.es(["bool"]) { dar operar(a, op, b, LOGICO) }
+        fijo tipo = si op == "||" { unir_tipos(sin_nulo(a.tipo), b.tipo) } sino { unir_tipos(a.tipo, b.tipo) }
+        # 'cuentas[x] || 0' es 'cuentas[x] ?? 0', porque el otro valor falso también es 0.
+        fijo vacio = segun sin_nulo(a.tipo).n { "int" => "0", "text" => "\"\"", _ => nulo }
+        si op == "||" && sin_rescate != "" && (b.t == vacio || contains(["lista", "mapa", "-"], sin_nulo(a.tipo).n)) { dar cod("{sin_rescate} ?? {con_fuerza(b, 6)}", tipo, 5) }
+        si regex.is_match("^[\\w.]+$", a.t) {
+            fijo pregunta = self.cierto(c, a).t
+            dar cod(si op == "||" { "si {pregunta} \{ {a.t} \} sino \{ {b.t} \}" } sino { "si {pregunta} \{ {b.t} \} sino \{ {a.t} \}" }, tipo, 0)
+        }
+        si regex.is_match("^([\\w.]+|\"[^\"\{]*\"|\\[\\]|\\\{\\\})$", b.t) { dar c.con_ayuda("{si op == "||" { "js_o" } sino { "js_y" }}({a.t}, {b.t})", tipo) }
+        fijo pregunta = self.cierto(c, cod("v", a.tipo)).t
+        dar cod(si op == "||" { "(\\v => si {pregunta} \{ v \} sino \{ {b.t} \})({a.t})" } sino { "(\\v => si {pregunta} \{ {b.t} \} sino \{ v \})({a.t})" }, tipo)
+    }
+
+    accion una_comparacion(self, c, izq: Ex, op: text, der: Ex) -> Codigo {
+        si op == "in" { dar tiene_clave(c, c.expr(der), c.expr(izq)) }
+        si op == "instanceof" { dar es_de_clase_js(self, c, c.expr(izq), der) }
+        # typeof x === "string"
+        segun izq {
+            Ex.Unaria("typeof", suya) => segun der {
+                Ex.Texto(clase) => {
+                    fijo conocido = tipo_de_un_global(c, suya)
+                    si conocido != nulo { dar cod(si (conocido == clase) == !starts_with(op, "!") { "verdadero" } sino { "falso" }, LOGICO) }
+                    fijo pregunta = es_de_tipo_js(c, self.quizas(c, suya), clase)
+                    dar si starts_with(op, "!") { negar(pregunta) } sino { pregunta }
+                }
+                _ => {}
+            }
+            _ => {}
+        }
+        fijo a = self.quizas(c, izq)
+        fijo b = self.quizas(c, der)
+        fijo es_igual = contains(["===", "!==", "==", "!="], op)
+        si es_igual {
+            fijo signo = cortar(op, 0, 2)
+            fijo sin_convertir = len(op) == 3 || a.tipo.n == "nulo" || b.tipo.n == "nulo" || sin_nulo(a.tipo).n == sin_nulo(b.tipo).n && contains(["int", "text", "bool", "num", "float"], a.tipo.n)
+                || es_numero(a.tipo) && es_numero(b.tipo)
+            si contains(["lista", "mapa", "clase"], a.tipo.n) && contains(["lista", "mapa", "clase"], b.tipo.n) {
+                c.nota("'{op}' pregunta si son el mismo objeto; Umbrix compara lo que contienen")
+            }
+            si !sin_convertir && a.tipo.n != "-" && b.tipo.n != "-" {
+                fijo parecidos = c.con_ayuda("js_parecido({a.t}, {b.t})", LOGICO)
+                dar si signo == "==" { parecidos } sino { negar(parecidos) }
+            }
+            dar operar(a, signo, b, LOGICO)
+        }
+        fijo mismos = es_numero(a.tipo) && es_numero(b.tipo) || a.tipo.es(["text"]) && b.tipo.es(["text"])
+        si mismos || contains(["-", "?"], a.tipo.n) && contains(["-", "?", "int", "float", "num"], b.tipo.n) || contains(["-", "?"], b.tipo.n) && es_numero(a.tipo) {
+            dar operar(a, op, b, LOGICO)
+        }
+        fijo orden = c.con_ayuda("js_comparar({a.t}, {b.t})", ENTERO)
+        dar segun op {
+            "<" => cod("{orden.t} == -1", LOGICO, 40)
+            ">" => cod("{orden.t} == 1", LOGICO, 40)
+            _ => cod("contains([{si op == "<=" { "-1" } sino { "1" }}, 0], {orden.t})", LOGICO)
+        }
+    }
+
+    accion como_numero(self, c, dado: Codigo) -> Codigo {
+        si dado.tipo.es(["bool"]) { dar cod("int({dado.t})", ENTERO) }
+        si es_numero(dado.tipo) || contains(["-", "?"], dado.tipo.n) && !dado.tipo.nulo { dar dado }
+        dar c.con_ayuda("js_numero({dado.t})", NUMERO)
+    }
+
+    accion tipo_de_lo_escrito(self, c, valor: Ex) -> Codigo {
+        fijo conocido = tipo_de_un_global(c, valor)
+        dar si conocido == nulo { self.unaria(c, "typeof", self.quizas(c, valor)) } sino { texto_escrito(conocido) }
+    }
+
+    accion unaria(self, c, op: text, dado: Codigo) -> Codigo {
+        segun op {
+            # En JavaScript -0 no es 0.
+            "-" si dado.t == "0" => dar cod("-0.0", DECIMAL, 90)
+            "-" => {
+                fijo numero = self.como_numero(c, dado)
+                dar cod("-{con_fuerza(numero, 90)}", numero.tipo, 90)
+            }
+            "+" => dar si es_numero(dado.tipo) { dado } sino { c.con_ayuda("js_numero({dado.t})", NUMERO) }
+            "~" => dar c.con_ayuda("bits.no(js_a_32({dado.t}))", ENTERO)
+            "typeof" si dado.tipo.n == "nulo" && dado.tipo.vacio == "undefined" => dar texto_escrito("undefined")
+            "typeof" => dar si dado.tipo.nulo || dado.tipo.n == "?" { c.con_ayuda("js_tipo({dado.t})", TEXTO) } sino { texto_escrito(TIPOS_DE_JS[dado.tipo.n] ?? "object") }
+            _ => dar c.raro("'{op}' dentro de una expresión")
+        }
+    }
+
+    accion dos(self, c, izq: Ex, op: text, der: Ex) -> Codigo {
+        si op != "+" { dar self.binaria(c, c.expr(izq), op, c.expr(der), der) }
+        # "a" + b + c: desde que aparece un texto, todo lo demás se junta.
+        fijo partes: [Ex] = []
+        accion abrir(e: Ex) {
+            segun e {
+                Ex.Binaria(a, "+", b) => {
+                    abrir(a)
+                    push(partes, b)
+                }
+                _ => push(partes, e)
+            }
+        }
+        abrir(Ex.Binaria(izq, "+", der))
+        fijo codigos = map(partes, \p => c.expr(p))
+        fijo primer_texto = posicion(map(codigos, \x => x.tipo.es(["text"])), verdadero)
+        si primer_texto < 0 { dar self.binaria(c, c.expr(izq), op, c.expr(der), der) }
+        # 'a + b + "c"' suma primero a y b. En 'a + "c"' el texto ya es el segundo.
+        fijo sumados = si primer_texto <= 1 { 1 } sino { primer_texto }
+        dato todo = codigos[0]
+        bucle i en 1..sumados { todo = self.binaria(c, todo, "+", codigos[i]) }
+        fijo piezas: [any] = []
+        bucle i, codigo en [todo, ...cortar(codigos, sumados)] {
+            fijo parte = si i == 0 { partes[0] } sino { partes[sumados + i - 1] }
+            segun parte {
+                Ex.Texto(texto) si i > 0 || sumados == 1 => push(piezas, texto)
+                Ex.Plantilla(suyas) si i > 0 || sumados == 1 => { bucle pieza en c.piezas_de(suyas) { push(piezas, pieza) } }
+                _ => push(piezas, self.como_texto(c, codigo))
+            }
+        }
+        fijo hay_escrito = len(filter(piezas, \p => type_of(p) == "text")) > 0
+        fijo hay_otros = len(filter(piezas, \p => type_of(p) != "text" && !p.tipo.es(["text"]))) > 0
+        si !hay_escrito && !hay_otros { dar reducir(cortar(piezas, 1), piezas[0], \a, b => operar(a, "+", b, TEXTO)) }
+        dar plantilla(piezas)
+    }
+
+    accion binaria(self, c, a: Codigo, op: text, b: Codigo, der: Ex = Ex.Nada) -> Codigo {
+        si a.tipo.n == "ajeno" || b.tipo.n == "ajeno" { dar operar(a, op, b, Tipo { n: "ajeno" }) }
+        fijo numeros = es_numero(a.tipo) && es_numero(b.tipo)
+        fijo resultado = si a.tipo.n == "-" || b.tipo.n == "-" { si a.tipo.nombre == "num" || b.tipo.nombre == "num" { Tipo { n: "-", nombre: "num" } } sino { NADA_AUN } } sino si numeros {
+            si a.tipo.n == b.tipo.n { a.tipo } sino { NUMERO }
+        } sino {
+            NUMERO
+        }
+        fijo por_literal = regex.is_match("^[0-9.]*[1-9][0-9.]*$", b.t)
+        segun op {
+            "+" => {
+                si a.tipo.es(["text"]) || b.tipo.es(["text"]) {
+                    si a.tipo.es(["text"]) && b.tipo.es(["text"]) { dar operar(a, "+", b, TEXTO) }
+                    dar plantilla([self.como_texto(c, a), self.como_texto(c, b)])
+                }
+                fijo suma = \x => es_numero(x.tipo) || x.tipo.n == "-" || x.tipo.es(["bool"])
+                si suma(a) && suma(b) { dar operar(self.como_numero(c, a), "+", self.como_numero(c, b), resultado) }
+                dar c.con_ayuda("js_sumar({a.t}, {b.t})", CUALQUIERA)
+            }
+            "-" | "*" => {
+                si a.tipo.n == "fecha" || b.tipo.n == "fecha" { dar operar(self.como_numero(c, a), op, self.como_numero(c, b), ENTERO) }
+                dar operar(self.como_numero(c, a), op, self.como_numero(c, b), resultado)
+            }
+            "/" => {
+                si por_literal && !contains(["text", "bool"], a.tipo.n) && !a.tipo.nulo {
+                    fijo entre = si contains(b.t, ".") { b } sino { cod(b.t + ".0", DECIMAL) }
+                    dar operar(self.como_numero(c, a), "/", entre, DECIMAL)
+                }
+                dar c.con_ayuda("js_dividir({a.t}, {b.t})", NUMERO)
+            }
+            "%" => dar si por_literal && !a.tipo.nulo && !contains(["text", "bool"], a.tipo.n) { operar(a, "%", b, resultado) } sino {
+                c.con_ayuda("js_resto({a.t}, {b.t})", resultado)
+            }
+            "**" => dar si b.t == "2" && regex.is_match("^[\\w.]+$", a.t) && es_numero(a.tipo) { operar(a, "*", a, a.tipo) } sino {
+                c.con_ayuda("js_potencia({a.t}, {b.t})", si a.tipo.n == "int" && por_literal && b.tipo.n == "int" { NUMERO } sino { resultado })
+            }
+            "|" si b.t == "0" => dar c.con_ayuda("js_a_32({a.t})", ENTERO)
+            "&" | "|" | "^" | "<<" | ">>" | ">>>" => dar c.con_ayuda("js_bits(\"{op}\", {a.t}, {b.t})", ENTERO)
+            _ => dar c.raro("el operador '{op}'")
+        }
+    }
+
+    # ---------- Textos ----------
+
+    # Un valor como lo muestra `${valor}`.
+    accion como_texto(self, c, dado: Codigo) -> Codigo {
+        si dado.tipo.es(["text", "int", "bool"]) { dar dado }
+        si dado.tipo.n == "nulo" { dar texto_escrito(si dado.tipo.vacio == "" { "undefined" } sino { dado.tipo.vacio }) }
+        si dado.tipo.es(["error"]) { dar c.con_ayuda("js_error_escrito({dado.t})", TEXTO) }
+        si dado.tipo.es(["ajeno"]) { dar dado }
+        dar c.con_ayuda("js_texto({dado.t}{vacio_escrito(c, dado.tipo)})", TEXTO)
+    }
+
+    accion como_repr(self, c, dado: Codigo) -> Codigo => self.como_texto(c, dado)
+    accion con_formato(self, c, dado: Codigo, _formato: [Parte]) -> Codigo => self.como_texto(c, dado)
+
+    # ---------- Campos e índices ----------
+
+    accion campo(self, c, objeto: Ex, nombre: text) -> Codigo => campo_de_js(self, c, objeto, nombre)
+
+    accion indice(self, c, objeto: Ex, indice: Ex) -> Codigo {
+        fijo dentro = c.expr(objeto)
+        fijo base = con_fuerza(dentro, 100)
+        fijo i = c.expr(indice)
+        segun sin_nulo(dentro.tipo).n {
+            "lista" | "text" => {
+                fijo tipo = si dentro.tipo.n == "text" { TEXTO } sino { elemento_en(dentro.tipo, indice) }
+                si contains(["int", "-"], i.tipo.n) { dar cod("{base}[{i.t}]", tipo) }
+                dar c.con_ayuda("js_en({dentro.t}, {i.t})", unir_tipos(tipo, INDEFINIDO))
+            }
+            "mapa" => {
+                segun indice {
+                    Ex.Texto(nombre) => dar self.campo(c, objeto, nombre)
+                    _ => {}
+                }
+                fijo clave = si i.tipo.es(["text"]) { i.t } sino { self.como_texto(c, i) |> _como_plantilla }
+                dar cod("{base}[{clave}]", dentro.tipo.dentro(1))
+            }
+            "coincidencia" => dar cod("{base}.partes[{i.t}]", segun indice { Ex.Entero(cifras) => grupo_de(sin_nulo(dentro.tipo), int(cifras)), _ => partes_de(sin_nulo(dentro.tipo)).dentro() })
+            "ajeno" => dar cod("{base}[{i.t}]", dentro.tipo)
+            "-" => dar cod("{base}[{i.t}]", NADA_AUN)
+            "clase" => dar cod("{base}[{i.t}]")
+            _ => dar c.con_ayuda("js_en({dentro.t}, {i.t})", CUALQUIERA)
+        }
+    }
+
+    accion corte(self, c, _objeto: Ex, _desde: Ex?, _hasta: Ex?, _salto: Ex?) -> Codigo => c.raro("un corte")
+    accion comprension(self, c, _que: text, _clave: Ex?, _valor: Ex, _vueltas: [Vuelta], _esperado: Tipo) -> Codigo => c.raro("esta lista")
+    accion con(self, c, _abiertos: [Par], _cuerpo: [Orden], _lugar: text) => c.poner(c.raro("esta orden").t)
+    accion texto_de_datos(self, _c, _clase: any) {}
+
+    accion guarda_en(self, c, objeto: Ex, indice: Ex, valor: Codigo) {
+        fijo dentro = c.expr(objeto)
+        fijo base = con_fuerza(dentro, 100)
+        fijo i = c.expr(indice)
+        si dentro.tipo.n == "mapa" {
+            c.aprender(objeto, Tipo { n: "mapa", d: [TEXTO, valor.tipo] })
+            fijo clave = si i.tipo.es(["text"]) { i.t } sino { self.como_texto(c, i) |> _como_plantilla }
+            c.poner("{base}[{clave}] = {valor.t}")
+            dar
+        }
+        si dentro.tipo.n == "lista" {
+            c.aprender(objeto, lista_de(valor.tipo))
+            fijo nombre = segun objeto { Ex.Nombre(n) => n, Ex.Campo(_, n, _) => "." + n, _ => "?" }
+            si i.tipo.n == "int" && !contains(self.vacias, nombre) && nombre != "?" {
+                c.poner("{base}[{i.t}] = {valor.t}")
+                dar
+            }
+        }
+        si dentro.tipo.n == "ajeno" {
+            c.poner("{base}[{i.t}] = {valor.t}")
+            dar
+        }
+        c.ayuda = verdadero
+        c.poner("js_poner({dentro.t}, {i.t}, {valor.t})")
+    }
+
+    accion borra(self, c, valor: Ex) {
+        c.ayuda = verdadero
+        segun valor {
+            Ex.Campo(objeto, nombre, _) => c.poner("js_borrar({c.expr(objeto).t}, {texto_escrito(nombre).t})")
+            Ex.Indice(objeto, indice, _) => c.poner("js_borrar({c.expr(objeto).t}, {c.expr(indice).t})")
+            # 'lista.length = 0'
+            Ex.Llamada(Ex.Nombre(" largo"), [lista, cuantos], _, _) => c.poner("js_largo({c.expr(lista).t}, {c.expr(cuantos).t})")
+            _ => c.poner(c.raro("este 'delete'").t)
+        }
+    }
+
+    # ---------- Listas ----------
+
+    accion como_lista(self, c, expr: Ex, _en_bucle: bool = falso) -> Codigo => self.lista_de_codigo(c, c.expr(expr))
+
+    accion lista_de_codigo(self, c, dado: Codigo) -> Codigo {
+        si !dado.tipo.nulo {
+            segun dado.tipo.n {
+                "lista" => dar dado
+                "-" => dar cod(dado.t, lista_de(NADA_AUN), dado.f)
+                "text" => dar cod("split({dado.t}, \"\")", lista_de(TEXTO))
+                "jsmapa" => dar cod("{con_fuerza(dado, 100)}.entradas()", lista_de(lista_de(unir_tipos(dado.tipo.dentro(), dado.tipo.dentro(1)))))
+                "jsconjunto" => dar cod("{con_fuerza(dado, 100)}.elementos()", lista_de(dado.tipo.dentro()))
+                "coincidencia" => dar cod("{con_fuerza(dado, 100)}.partes", partes_de(dado.tipo))
+                _ => {}
+            }
+        }
+        dar c.con_ayuda("js_lista({dado.t})", lista_de(CUALQUIERA))
+    }
+
+    accion vuelta_de(self, c, destino: Ex, origen: Ex, que: text) -> map => vuelta_de_js(self, c, destino, origen, que)
+
+    # ---------- Errores ----------
+
+    accion lanza(self, c, valor: Ex?) {
+        si valor == nulo { dar }
+        c.poner("fallar({self.error_de(c, valor)})")
+    }
+
+    # El texto con que Umbrix lleva un error: "TypeError: el mensaje".
+    accion error_de(self, c, valor: Ex) -> text {
+        segun valor {
+            Ex.Nueva(Ex.Nombre(nombre), datos) | Ex.Llamada(Ex.Nombre(nombre), datos, _, _) si contains(ERRORES_DE_JS, nombre) => {
+                si len(datos) == 0 { dar "\"{nombre}: \"" }
+                si len(datos) > 1 { c.nota("el error lleva otros datos ('cause'), y aquí solo su mensaje") }
+                dar segun datos[0] {
+                    Ex.Texto(texto) => texto_escrito("{nombre}: {texto}").t
+                    Ex.Plantilla(partes) => plantilla(["{nombre}: ", ...c.piezas_de(partes)]).t
+                    _ => plantilla(["{nombre}: ", self.como_texto(c, c.expr(datos[0]))]).t
+                }
+            }
+            Ex.Llamada(Ex.Nombre(nombre), datos, _, _) si contains(c.clases, nombre) && c.clases[nombre].es_error => {
+                fijo clase = c.clases[nombre]
+                si clase.inicio != nulo { dar "mensaje_de_{nombre}({c.argumentos(clase.inicio.funcion, clase.inicio.id, datos, [], verdadero)})" }
+                # Sin constructor recibe el mensaje, como Error.
+                fijo con_mensaje = _con_constructor(c, clase)
+                si con_mensaje != "" { dar "replace(mensaje_de_{con_mensaje}({c.argumentos(c.clases[con_mensaje].inicio.funcion, c.clases[con_mensaje].inicio.id, datos, [], verdadero)}), \"{con_mensaje}: \", \"{nombre}: \")" }
+                dar si len(datos) == 0 { "\"{nombre}: \"" } sino { plantilla(["{nombre}: ", self.como_texto(c, c.expr(datos[0]))]).t }
+            }
+            _ => {
+                fijo codigo = c.expr(valor)
+                si contains(["mapa", "lista", "clase"], codigo.tipo.n) { c.nota("un error de Umbrix es un texto: quien lo atienda no recibe el objeto") }
+                dar si codigo.tipo.es(["text", "error"]) { codigo.t } sino { self.como_texto(c, codigo).t }
+            }
+        }
+    }
+
+    accion es_de_clase(self, _c, _nombre: text, _clases: [text]) -> text => "verdadero"
+
+    # ---------- Llamadas ----------
+
+    accion accion_o_valor(self, c, expr: Ex, esperado: Tipo) -> Codigo => segun expr {
+        Ex.Nombre(nombre) si es_accion_del_programa(c, nombre) => self.accion_para(c, expr, [])
+        # 'esDigito(texto[fin])' cuenta con recibir undefined al llegar al final.
+        Ex.Indice(_, _, falso) => self.quizas(c, expr)
+        _ => self.valor(c, expr, esperado)
+    }
+
+    accion accion_para(self, c, expr: Ex, tipos: [Tipo]) -> Codigo => accion_para_js(self, c, expr, tipos)
+
+    accion argumentos_de(self, c, metodo: any, datos: [Ex]) -> text => argumentos_de_metodo(c, metodo, datos)
+
+    # Un valor como lo muestra console.log.
+    accion mostrado(self, c, _expr: Ex, dado: Codigo) -> Codigo {
+        si contains(["int", "text", "bool", "nulo", "ajeno"], dado.tipo.n) && !dado.tipo.nulo { dar self.como_texto(c, dado) }
+        si dado.tipo.es(["error"]) {
+            c.nota("console.log de un error también muestra dónde pasó")
+            dar self.como_texto(c, dado)
+        }
+        dar c.con_ayuda("js_mostrar({dado.t}{vacio_escrito(c, dado.tipo)})", TEXTO)
+    }
+
+    accion llamada(self, c, funcion: Ex, datos: [Ex], _con_nombre: [Par], esperado: Tipo) -> Codigo => llamada_de_js(self, c, funcion, datos, esperado)
+}
+
+accion _con_constructor(c, clase: any) -> text {
+    dato actual = clase.padre
+    bucle mientras actual != "" && contains(c.clases, actual) {
+        si c.clases[actual].inicio != nulo { dar actual }
+        actual = c.clases[actual].padre
+    }
+    dar ""
+}
+
+accion _clave(nombre: text) -> text => si es_de_umbrix(nombre) { "\"{nombre}\"" } sino { clave_de_mapa(texto_escrito(nombre).t) }
+
+accion _como_plantilla(dado: Codigo) -> text => si dado.tipo.n == "text" { dado.t } sino { "\"\{{dado.t}\}\"" }

@@ -15,9 +15,12 @@ accion plantilla_render(plantilla: text, claves: any, valores: any) -> text {
 # Lo mismo desde un mapa: plantilla_datos("Hola {{nombre}}", { nombre: "Ana" })
 accion plantilla_datos(plantilla: text, datos: map) -> text => _rellenar(plantilla, datos, \v => text(v))
 
-# Para HTML: los valores se escapan, así lo que escribió una persona se ve como texto.
-# {{{clave}}} inserta un valor que ya es HTML.
-accion plantilla_html(plantilla: text, datos: map) -> text => _rellenar(plantilla, datos, \v => web.escape(v))
+# Para HTML: los valores se escapan, así lo que escribió una persona se ve como texto. Los que
+# vienen de html"..." (std/html) se insertan tal cual, igual que con {{{clave}}}.
+# La plantilla no debe tener marcas dentro de <script> ni en atributos como onclick o href:
+# ahí escapar no alcanza. Para eso usa html"...", que distingue cada lugar.
+accion plantilla_html(plantilla: text, datos: map) -> text =>
+    _rellenar(plantilla, datos, \v => si type_of(v) == "Html" { text(v) } sino { web.escape(v) })
 
 # Recorre la plantilla una sola vez: un valor que contenga {{otra}} no se vuelve a rellenar.
 accion _rellenar(plantilla: text, datos: map, mostrar: any) -> text {

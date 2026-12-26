@@ -1,0 +1,1571 @@
+###
+  Escribe en Umbrix el árbol de un programa en otro lenguaje: recorre las órdenes varias veces, y
+  en cada pasada aprende más del tipo de las variables. Solo cuenta el resultado de la última.
+
+  Aquí está lo que es igual para todos. Lo propio de cada lenguaje (qué hace '+', cómo se muestra
+  un valor, qué métodos tiene un texto) lo responde 'idioma': ver python.urx y javascript.urx.
+
+  Si algo no tiene equivalente, el programa queda con un 'fallar' en ese lugar y una nota que
+  empieza con 'REVISAR'. Nunca queda algo que haga otra cosa en silencio.
+###
+
+usar "arbol"
+usar "ayudas"
+usar "escritura"
+usar "plan"
+usar "tipos"
+
+estructura Conversion { codigo: text, notas: [Nota] }
+
+# Un archivo del programa: qué órdenes son suyas, y lo que se va escribiendo de él.
+estructura Archivo {
+    desde: int,
+    hasta: int,
+    fuente: [text],
+    # Los tipos con nombre de TypeScript.
+    tipos: map = {},
+    # Nadie lo importa: es uno de los que se ejecutan.
+    es_final: bool = verdadero,
+    hoja: Hoja = Hoja {},
+    notas: [Nota] = [],
+    ayuda: bool = falso,
+    conjuntos: bool = falso,
+    bibliotecas: map = {}
+}
+
+accion _cabeza_anonima(nombres: [text]) -> text => si len(nombres) == 0 { "\\()" } sino { "\\{join(nombres, ", ")}" }
+
+fijo _PASADAS = 12
+
+accion convertir_con(conversor: Conversor, ordenes: [Orden]) -> [Conversion] {
+    dato pasada = 0
+    bucle mientras pasada < _PASADAS {
+        fijo antes = conversor.huella()
+        conversor.pasar(ordenes)
+        pasada += 1
+        si conversor.huella() == antes {
+            si conversor.completa { parar }
+            # Lo que sigue sin saberse puede ser cualquier cosa.
+            bucle clave, tipo en conversor.tipos { conversor.tipos[clave] = _sin_pendientes(tipo) }
+            conversor.completa = verdadero
+        }
+    }
+    dar map(conversor.archivos, \a => Conversion { codigo: conversor.programa(a), notas: a.notas })
+}
+
+accion _sin_pendientes(tipo: Tipo) -> Tipo => si tipo.n == "-" { simple(si tipo.nombre == "num" { "num" } sino { "?" }) } sino si len(tipo.d) == 0 { tipo } sino {
+    # Una lista vacía que nunca recibe nada sigue siendo una lista.
+    Tipo { n: tipo.n, d: map(tipo.d, \x => si x.n == "-" { x } sino { _sin_pendientes(x) }), nombre: tipo.nombre, nulo: tipo.nulo, campos: tipo.campos, vacio: tipo.vacio }
+}
+
+# Una acción, o el programa mismo, con sus variables.
+estructura Ambito {
+    id: text,
+    plan: Plan,
+    funcion: Funcion? = nulo,
+    # Las acciones que define, por su nombre.
+    acciones: map = {},
+    parametros: [text] = [],
+    globales: [text] = [],
+    # Cuántas veces se ha declarado ya cada variable: 'i' en dos bucles son dos.
+    vigentes: map = {},
+    # Los nombres de una comprensión o una acción anónima, con su tipo.
+    tapados: [map] = [],
+    # Dentro de un generador, los valores se juntan en una lista.
+    genera: bool = falso,
+    clase: text = "",
+    origen: text = "",
+    # Dentro de '__next__', donde 'StopIteration' es terminar.
+    recorre: bool = falso
+}
+
+estructura Conversor {
+    idioma: any,
+    archivos: [Archivo],
+    fuente: [text] = [],
+    hoja: Hoja = Hoja {},
+    notas: [Nota] = [],
+    pendientes: [text] = [],
+    linea: int = 0,
+    # El camino de la orden que se escribe, y el del bloque donde está. Ver plan.urx.
+    aqui: [text] = [],
+    base: [text] = [],
+    clases: map = {},
+    # El tipo de cada variable, campo y resultado: lo aprendido antes y lo de esta pasada.
+    tipos: map = {},
+    nuevos: map = {},
+    ambitos: [Ambito] = [],
+    # Las variables de cada acción se reparten una vez: no cambian de una pasada a otra.
+    planes: map = {},
+    es_orden: bool = falso,
+    # Cuál de los archivos se está escribiendo.
+    numero: int = 0,
+    # Nombre en el programa -> "math" o "math.sqrt"
+    importados: map = {},
+    ayuda: bool = falso,
+    conjuntos: bool = falso,
+    bibliotecas: map = {},
+    errores: map = {},
+    temporales: int = 0,
+    # El nombre del error que se está atendiendo, para 'raise' solo.
+    atendidos: [text] = [],
+    hay_tuplas: bool = falso,
+    # Ya no se va a aprender nada más: lo que no se sabe puede ser cualquier cosa.
+    completa: bool = falso
+
+    accion huella(self) -> text => join(map(claves(self.tipos), \c => c + "=" + firma(self.tipos[c])), ";")
+
+    accion pasar(self, ordenes: [Orden]) {
+        self.nuevos = {}
+        self.importados = {}
+        push(self.ambitos, Ambito { id: "", plan: self.plan_de("", ordenes, []) })
+        self.definir_acciones(ordenes)
+        bucle i, archivo en self.archivos {
+            self.numero = i
+            self.pasar_archivo(archivo, ordenes)
+        }
+        pop(self.ambitos)
+        self.tipos = self.nuevos
+    }
+
+    accion plan_de(self, id: text, cuerpo: [Orden], ajenas: [text]) -> Plan {
+        si !contains(self.planes, id) { self.planes[id] = planear(cuerpo, ajenas, self.idioma.de_la_accion) }
+        dar self.planes[id]
+    }
+
+    # Lo que distingue a una acción de todas las demás, también de las de otros archivos.
+    accion id_de(self, funcion: Funcion, linea: int) -> text {
+        fijo afuera = self.ambito().id
+        dar "{si afuera == "" { "" } sino { afuera + ">" }}{funcion.nombre}@{linea}"
+    }
+
+    accion pasar_archivo(self, archivo: Archivo, ordenes: [Orden]) {
+        self.hoja = Hoja {}
+        self.notas = []
+        self.fuente = archivo.fuente
+        self.ayuda = falso
+        self.conjuntos = falso
+        self.bibliotecas = {}
+        self.temporales = 0
+        self.idioma.al_abrir(archivo)
+        bucle i en archivo.desde..archivo.hasta { self.orden(ordenes[i], [marca(ordenes[i], i)]) }
+        self.idioma.al_cerrar(self, archivo)
+        archivo.hoja = self.hoja
+        archivo.notas = self.notas
+        archivo.ayuda = self.ayuda
+        archivo.conjuntos = self.conjuntos
+        archivo.bibliotecas = self.bibliotecas
+    }
+
+    accion programa(self, archivo: Archivo) -> text {
+        fijo inicio: [text] = []
+        si archivo.ayuda { push(inicio, "usar \"{self.idioma.modulo}\"") }
+        si archivo.conjuntos { push(inicio, "usar \"std/conjunto\"") }
+        bucle nombre, modulo en archivo.bibliotecas { push(inicio, "usar {self.idioma.puente} \"{modulo}\" como {nombre}") }
+        fijo cuerpo = sin_saltos_al_inicio(archivo.hoja.renglones)
+        # El comentario que presenta el programa sigue siendo lo primero.
+        dato presentacion = 0
+        bucle mientras presentacion < len(cuerpo) && starts_with(cuerpo[presentacion], "#") { presentacion += 1 }
+        si presentacion < len(cuerpo) && cuerpo[presentacion] != "" { presentacion = 0 }
+        fijo antes = cortar(cuerpo, 0, presentacion)
+        fijo despues = sin_saltos_al_inicio(cortar(cuerpo, presentacion))
+        fijo partes = filter([antes, inicio, despues], \parte => len(parte) > 0)
+        dar join(map(partes, \parte => join(parte, "\n")), "\n\n") + "\n"
+    }
+
+    # ---------- Notas ----------
+    accion nota(self, texto: text) {
+        si !contains(self.pendientes, texto) { push(self.pendientes, texto) }
+    }
+
+    # Algo que no se sabe convertir: el programa se detiene ahí en vez de seguir mal.
+    accion raro(self, que: text) -> Codigo {
+        self.nota("no se convirtió {que}")
+        dar cod("fallar(\"Falta convertir, de la línea {self.linea}: {escapar(que)}\")", CUALQUIERA)
+    }
+
+    accion con_ayuda(self, texto: text, tipo: Tipo = simple("?")) -> Codigo {
+        self.ayuda = verdadero
+        dar cod(texto, tipo)
+    }
+
+    accion temporal(self, base: text) -> text {
+        self.temporales += 1
+        dar si self.temporales == 1 { base } sino { "{base}{self.temporales}" }
+    }
+
+    # ---------- Nombres ----------
+    accion ambito(self) -> Ambito => self.ambitos[len(self.ambitos) - 1]
+
+    accion clave_de(self, nombre: text) -> text? {
+        dato es_de_afuera = falso
+        bucle ambito en reverse(self.ambitos) {
+            si contains(ambito.globales, nombre) {
+                es_de_afuera = verdadero
+                seguir
+            }
+            si ambito.plan.tiene(nombre) || contains(ambito.parametros, nombre) {
+                # Cada declaración es otra variable, y puede tener otro tipo.
+                fijo cual = si (ambito.plan.veces[nombre] ?? 1) > 1 { "#{ambito.vigentes[nombre] ?? 0}" } sino { "" }
+                dar "{ambito.id}:{nombre}{cual}"
+            }
+        }
+        dar si es_de_afuera { ":" + nombre } sino { nulo }
+    }
+
+    accion tipo_tapado(self, nombre: text) -> Tipo? {
+        bucle ambito en reverse(self.ambitos) {
+            bucle nombres en reverse(ambito.tapados) { si contains(nombres, nombre) { dar nombres[nombre] } }
+            si ambito.plan.tiene(nombre) || contains(ambito.parametros, nombre) { dar nulo }
+        }
+        dar nulo
+    }
+
+    accion tipo_de(self, nombre: text) -> Tipo {
+        fijo tapado = self.tipo_tapado(nombre)
+        si tapado != nulo { dar tapado }
+        fijo clave = self.clave_de(nombre)
+        si clave != nulo { dar self.sabido(clave) }
+        si contains(self.clases, nombre) { dar Tipo { n: "clase misma", nombre: nombre } }
+        si self.accion_llamada(nombre) != nulo { dar Tipo { n: "accion", nombre: nombre } }
+        dar CUALQUIERA
+    }
+
+    # Cómo se llama en Umbrix el primer parámetro de un método: 'cls' o 'this' son 'self'.
+    accion es_el_objeto(self, nombre: text) -> bool {
+        bucle ambito en reverse(self.ambitos) {
+            si !contains(ambito.parametros, nombre) {
+                si ambito.plan.tiene(nombre) { dar falso }
+                seguir
+            }
+            si ambito.funcion == nulo || ambito.clase == "" || len(ambito.funcion.parametros) == 0 { dar falso }
+            dar nombres_de(ambito.funcion.parametros[0].nombre)[0] == nombre
+                && !contains(map(ambito.funcion.decoradores, nombre_de_decorador), "staticmethod")
+        }
+        dar falso
+    }
+
+    # Lo aprendido de una variable, un campo o un resultado.
+    accion sabido(self, clave: text) -> Tipo => self.tipos[clave] ?? si self.completa { CUALQUIERA } sino { NADA_AUN }
+
+    accion anotar(self, clave: text, tipo: Tipo) {
+        self.nuevos[clave] = unir_tipos(self.nuevos[clave] ?? NADA_AUN, tipo)
+    }
+
+    accion aprender(self, destino: Ex, tipo: Tipo) {
+        segun destino {
+            Ex.Nombre(nombre) => {
+                si self.tipo_tapado(nombre) != nulo { dar }
+                fijo clave = self.clave_de(nombre)
+                si clave != nulo { self.anotar(clave, tipo) }
+            }
+            Ex.Campo(objeto, nombre, _) => {
+                fijo de = self.tipo_de_expr(objeto)
+                si de.n == "clase" || de.n == "clase misma" { self.anotar("{self.clase_con(de.nombre, nombre)}.{nombre}", tipo) }
+            }
+            # 'd[k].append(v)' dice algo de lo que guarda d.
+            Ex.Indice(objeto, indice, _) => {
+                fijo de = self.tipo_de_expr(objeto)
+                si de.n == "mapa" { self.aprender(objeto, Tipo { n: "mapa", d: [self.tipo_de_expr(indice), tipo], nombre: de.nombre }) }
+                si de.n == "lista" { self.aprender(objeto, lista_de(tipo)) }
+            }
+            _ => {}
+        }
+    }
+
+    # Solo el tipo, sin escribir nada.
+    accion tipo_de_expr(self, expr: Ex) -> Tipo {
+        fijo pendientes = self.pendientes
+        fijo temporales = self.temporales
+        self.pendientes = []
+        fijo tipo = self.expr(expr).tipo
+        self.pendientes = pendientes
+        self.temporales = temporales
+        dar tipo
+    }
+
+    # La clase, entre esta y de las que hereda, que declara un campo.
+    accion clase_con(self, clase: text, campo: text) -> text {
+        dato actual = clase
+        bucle mientras actual != "" && contains(self.clases, actual) {
+            si contains(self.clases[actual].propios, campo) { dar actual }
+            actual = self.clases[actual].padre
+        }
+        dar clase
+    }
+
+    accion accion_llamada(self, nombre: text) -> map? {
+        bucle ambito en reverse(self.ambitos) {
+            si contains(ambito.acciones, nombre) { dar ambito.acciones[nombre] }
+            si ambito.plan.tiene(nombre) || contains(ambito.parametros, nombre) { dar nulo }
+        }
+        dar nulo
+    }
+
+    # Las acciones de un bloque se pueden usar antes de la línea donde se escriben.
+    accion definir_acciones(self, ordenes: [Orden]) {
+        fijo ambito = self.ambito()
+        accion mirar(varias: [Orden]) {
+            bucle orden en varias {
+                segun orden.clase {
+                    Or.Define(funcion) => ambito.acciones[funcion.nombre] = { funcion, id: self.id_de(funcion, orden.linea) }
+                    _ => { bucle bloque en bloques_de(orden) { mirar(bloque) } }
+                }
+            }
+        }
+        mirar(ordenes)
+    }
+
+    # ---------- Órdenes ----------
+    # Las órdenes de un bloque, que está en 'self.base'.
+    accion ordenes(self, varias: [Orden]) {
+        fijo antes = self.base
+        bucle i, orden en varias { self.orden(orden, [...antes, marca(orden, i)]) }
+        self.base = antes
+    }
+
+    # Lo que se escribe adentro está en ese bloque de la orden actual.
+    accion en_bloque(self, cual: text, adentro: accion()) {
+        fijo aqui = self.aqui
+        fijo base = self.base
+        self.base = [...aqui, cual]
+        adentro()
+        self.aqui = aqui
+        self.base = base
+    }
+
+    accion nacer(self, lugar: text) {
+        fijo ambito = self.ambito()
+        bucle nombre en ambito.plan.nacen[lugar] ?? [] { ambito.vigentes[nombre] = (ambito.vigentes[nombre] ?? 0) + 1 }
+    }
+
+    accion orden(self, orden: Orden, camino: [text]) {
+        si orden.linea > 0 { self.linea = orden.linea }
+        self.aqui = camino
+        fijo lugar = lugar_de(camino)
+        fijo por_declarar = self.por_declarar(lugar)
+        self.nacer(lugar)
+        fijo antes = self.hoja
+        fijo pendientes = self.pendientes
+        self.pendientes = []
+        self.hoja = Hoja { nivel: antes.nivel }
+        self.clase_de_orden(orden, lugar)
+        fijo escrita = self.hoja.renglones
+        self.hoja = antes
+        # Una línea en blanco donde el original la tenía.
+        fijo arriba = orden.linea - 1 - len(orden.antes)
+        si arriba > 0 && arriba <= len(self.fuente) && trim(self.fuente[arriba - 1]) == "" { antes.separar() }
+        bucle comentario en orden.antes { antes.poner(si comentario == "" { "#" } sino { "# {comentario}" }) }
+        fijo donde = orden.linea
+        bucle nota en self.pendientes {
+            antes.poner("# REVISAR: {nota}")
+            si len(filter(self.notas, \n => n.linea == donde && n.texto == nota)) == 0 { push(self.notas, Nota { linea: donde, texto: nota }) }
+        }
+        self.pendientes = pendientes
+        bucle variable en por_declarar { antes.poner("dato {nombre_libre(variable)}: any = nulo") }
+        fijo al_lado = orden.al_lado
+        bucle i, renglon en escrita {
+            fijo es_ultimo = i == (si len(escrita) > 1 && ends_with(escrita[0], "\{") { 0 } sino { len(escrita) - 1 })
+            push(antes.renglones, si es_ultimo && al_lado != nulo && al_lado != "" { "{renglon}  # {al_lado}" } sino { renglon })
+        }
+        si len(escrita) == 0 && al_lado != nulo && al_lado != "" { antes.poner("# {al_lado}") }
+    }
+
+    # Las variables que hay que declarar antes de esta orden, porque nacen dentro de ella y se
+    # usan después.
+    accion por_declarar(self, lugar: text) -> [text] {
+        fijo ambito = self.ambito()
+        fijo nombres = ambito.plan.antes[lugar] ?? []
+        bucle nombre en nombres { ambito.vigentes[nombre] = (ambito.vigentes[nombre] ?? 0) + 1 }
+        dar nombres
+    }
+
+    accion poner(self, texto: text) => self.hoja.poner(texto)
+
+    accion bloque(self, inicio: text, cuerpo: [Orden], cual: text, primero: accion() = \() => nulo) {
+        self.hoja.bloque(inicio, \() {
+            self.en_bloque(cual, \() {
+                primero()
+                self.ordenes(cuerpo)
+            })
+        })
+    }
+
+    accion clase_de_orden(self, orden: Orden, lugar: text) {
+        segun orden.clase {
+            Or.Asigna(destinos, op, valor, tipo, _) => self.asigna(destinos, op, valor, tipo, lugar)
+            Or.Evalua(valor) => self.evalua(valor)
+            Or.Si(condicion, entonces, si_no) => self.decide(condicion, entonces, si_no, lugar)
+            Or.Mientras(condicion, cuerpo, si_no) => self.repite(condicion, cuerpo, si_no)
+            Or.Recorre(destino, origen, cuerpo, si_no, que) => self.recorre(destino, origen, cuerpo, si_no, que)
+            Or.Define(funcion) => self.define(funcion, self.id_de(funcion, orden.linea), "")
+            Or.DefineClase(definida) => self.define_clase(definida)
+            Or.Devuelve(valor) => self.devuelve(valor)
+            Or.Lanza(valor) => self.idioma.lanza(self, valor)
+            Or.Intenta(cuerpo, atrapados, si_no, al_final) => self.intenta(cuerpo, atrapados, si_no, al_final)
+            Or.Con(abiertos, cuerpo) => self.idioma.con(self, abiertos, cuerpo, lugar)
+            Or.Elige(sujeto, casos) => self.elige(sujeto, casos)
+            Or.Importa(modulo, nombres, alias) => self.importa(modulo, nombres, alias)
+            Or.Afirma(condicion, mensaje) => {
+                fijo texto = si mensaje == nulo { cod("\"AssertionError: \"") } sino {
+                    plantilla(["AssertionError: ", self.idioma.como_texto(self, self.expr(mensaje))])
+                }
+                self.poner("si {negar(self.condicion(condicion)).t} \{ fallar({texto.t}) \}")
+            }
+            Or.Borra(valores) => { bucle valor en valores { self.idioma.borra(self, valor) } }
+            Or.Bloque(cuerpo) => self.en_bloque("bloque", \() { self.ordenes(cuerpo) })
+            Or.Parar => self.poner("parar")
+            Or.Seguir => self.poner("seguir")
+            Or.Pasa | Or.DeAfuera => {}
+            # La marca que dejó 'marcar_parar'.
+            Or.NoSe(bandera) si bandera != "" => self.poner("{bandera} = verdadero")
+            _ => self.poner(self.raro("esta orden").t)
+        }
+    }
+
+    # Una expresión sola. Un texto suelto es documentación.
+    accion evalua(self, valor: Ex) {
+        segun valor {
+            Ex.Texto(texto) => {
+                bucle linea en split(trim(texto), "\n") { self.poner(trim("# {trim(linea)}")) }
+            }
+            Ex.Nada => {}
+            Ex.Produce(dado, de_otro) => self.produce(dado, de_otro)
+            Ex.Espera(Ex.Produce(dado, de_otro)) => self.produce(dado, de_otro)
+            Ex.Comprension(_, _, _, _) => self.poner("fijo _hecho = {self.expr(valor).t}")
+            # 'x and print(x)' y 'print(1) if x else print(2)'
+            Ex.Logica(izq, "&&", der) => self.decide(izq, [Orden { clase: Or.Evalua(der), linea: self.linea }], [], lugar_de(self.aqui))
+            Ex.Logica(izq, "||", der) => self.decide(Ex.Unaria("!", izq), [Orden { clase: Or.Evalua(der), linea: self.linea }], [], lugar_de(self.aqui))
+            Ex.Eleccion(condicion, si_es, si_no) => self.decide(condicion, [Orden { clase: Or.Evalua(si_es), linea: self.linea }], [Orden { clase: Or.Evalua(si_no), linea: self.linea }], lugar_de(self.aqui))
+            _ => {
+                self.como_orden()
+                fijo codigo = self.idioma.orden_sola(self, valor)
+                si codigo.tipo.n != "vacio" { self.poner(codigo.t) }
+            }
+        }
+    }
+
+    accion produce(self, dado: Ex?, de_otro: bool) {
+        si dado == nulo {
+            self.poner("push(producidos, nulo)")
+            dar
+        }
+        fijo ambito = self.ambito()
+        si de_otro {
+            fijo lista = self.idioma.como_lista(self, dado)
+            self.anotar("{ambito.id}=", lista_de(lista.tipo.dentro()))
+            self.ayuda = verdadero
+            self.poner("{self.idioma.prefijo}extender(producidos, {lista.t})")
+            dar
+        }
+        fijo valor = self.expr(dado)
+        self.anotar("{ambito.id}=", lista_de(valor.tipo))
+        self.poner("push(producidos, {valor.t})")
+    }
+
+    # ---------- Asignaciones ----------
+    accion asigna(self, destinos: [Ex], op: text, valor: Ex?, tipo: TipoEscrito?, lugar: text) {
+        si valor == nulo {
+            # 'x: int' solo dice el tipo.
+            segun destinos[0] {
+                Ex.Nombre(nombre) => self.aprender(destinos[0], self.idioma.tipo_anotado(self, tipo))
+                _ => {}
+            }
+            dar
+        }
+        si op != "=" {
+            self.actualiza(destinos[0], cortar(op, 0, -1), valor)
+            dar
+        }
+        si len(destinos) == 1 {
+            self.asigna_uno(destinos[0], valor, tipo, lugar)
+            dar
+        }
+        # 'a = b = valor': el valor se calcula una vez.
+        fijo codigo = self.expr(valor)
+        fijo es_simple = regex.is_match("^[A-Za-z0-9_.\"]*$", codigo.t)
+        dato comun = codigo
+        si !es_simple {
+            fijo nombre = self.temporal("comun")
+            self.poner("fijo {nombre} = {codigo.t}")
+            comun = cod(nombre, codigo.tipo)
+        }
+        bucle destino en destinos { self.guarda(destino, comun, lugar) }
+    }
+
+    accion asigna_uno(self, destino: Ex, valor: Ex, tipo: TipoEscrito?, lugar: text) {
+        segun destino {
+            Ex.Tupla(varios) | Ex.Lista(varios) => self.reparte(varios, valor, lugar)
+            _ => {
+                fijo esperado = si tipo != nulo { unir_tipos(self.idioma.tipo_anotado(self, tipo), self.tipo_del_destino(destino)) } sino { self.tipo_del_destino(destino) }
+                # 'm = re.match(...)' y 'x = yield' necesitan ver la expresión completa.
+                self.guarda(destino, self.idioma.valor_para(self, destino, valor, esperado), lugar)
+            }
+        }
+    }
+
+    accion tipo_del_destino(self, destino: Ex) -> Tipo => segun destino {
+        Ex.Nombre(nombre) => self.tipo_de(nombre)
+        Ex.Campo(_, _, _) | Ex.Indice(_, _, _) => self.tipo_de_expr(destino)
+        _ => NADA_AUN
+    }
+
+    # Deja un valor en una variable, un campo o una posición.
+    accion guarda(self, destino: Ex, valor: Codigo, lugar: text) {
+        si valor.tipo.n == "vacio" { valor.tipo = NULO }
+        self.aprender(destino, valor.tipo)
+        segun destino {
+            Ex.Nombre(nombre) => {
+                fijo ambito = self.ambito()
+                fijo palabra = ambito.plan.declaran["{lugar}:{nombre}"] ?? ""
+                fijo suyo = nombre_libre(nombre)
+                si palabra == "" {
+                    self.poner("{suyo} = {valor.t}")
+                } sino {
+                    self.poner("{palabra} {suyo}{self.anotacion(nombre, valor.tipo, palabra == "dato")} = {valor.t}")
+                }
+            }
+            Ex.Campo(objeto, nombre, _) => {
+                fijo cambia = self.setter_de(objeto, nombre)
+                si cambia != nulo {
+                    self.poner("{cambia}({valor.t})")
+                    dar
+                }
+                fijo donde = self.campo_para_guardar(objeto, nombre)
+                self.poner(si donde == nulo { self.raro("guardar '{nombre}' en algo que no es un objeto").t } sino { "{donde} = {valor.t}" })
+            }
+            Ex.Indice(objeto, indice, _) => self.guarda_en(objeto, indice, valor)
+            Ex.Corte(objeto, nulo, nulo, nulo) => {
+                self.ayuda = verdadero
+                fijo lista = self.expr(objeto).t
+                self.poner("{self.idioma.prefijo}vaciar({lista})")
+                self.poner("{self.idioma.prefijo}extender({lista}, {valor.t})")
+            }
+            Ex.Tupla(varios) | Ex.Lista(varios) => self.reparte_codigo(varios, valor, lugar)
+            _ => self.poner(self.raro("asignar a este lugar").t)
+        }
+    }
+
+    # ': any' cuando la variable cambia de tipo, porque Umbrix lo deduce del primer valor.
+    accion anotacion(self, nombre: text, primero: Tipo, cambia: bool) -> text {
+        fijo suyo = self.tipo_de(nombre)
+        si primero.n == "nulo" && cambia { dar ": any" }
+        si firma(suyo) == firma(primero) || contains(["-", "?"], primero.n) { dar "" }
+        si primero.n == "lista" && suyo.n == "lista" { dar si primero.dentro().n == "-" { "" } sino { ": [any]" } }
+        si contains(["int", "float", "bool", "text", "lista"], primero.n) { dar ": any" }
+        # Nace con un tipo y después recibe otro.
+        si cambia && (suyo.n != primero.n || suyo.nulo) { dar ": any" }
+        dar ""
+    }
+
+    # La acción que hace lo que haría 'objeto.propiedad = valor', si la clase tiene una.
+    accion setter_de(self, objeto: Ex, nombre: text) -> text? {
+        fijo de = self.expr(objeto)
+        si de.tipo.n != "clase" { dar nulo }
+        fijo suyo = self.clases[de.tipo.nombre].busca("poner_{nombre}")
+        dar si suyo == nulo { nulo } sino { "{con_fuerza(de, 100)}.{suyo.escrito}" }
+    }
+
+    # Si una clase, o una de las que hereda, viene de afuera del programa.
+    accion hereda_de_afuera(self, clase: text) -> text {
+        dato actual = clase
+        bucle mientras contains(self.clases, actual) {
+            si len(self.clases[actual].padres_ajenos) > 0 { dar self.clases[actual].padres_ajenos[0] }
+            actual = self.clases[actual].padre
+        }
+        dar ""
+    }
+
+    # 'objeto.x = 1' desde afuera de la clase también es un campo suyo.
+    accion agregar_campo(self, clase: any, nombre: text) {
+        si contains(clase.todos_los_campos, nombre) || clase.es_enum || clase.es_error || clase.con_atributo(nombre) != "" || clase.busca(nombre) != nulo { dar }
+        push(clase.propios, nombre)
+        bucle otra en [clase.nombre, ...clases_que_heredan(self.clases, clase.nombre)] {
+            fijo suya = self.clases[otra]
+            si contains(suya.todos_los_campos, nombre) { seguir }
+            push(suya.todos_los_campos, nombre)
+            push(suya.campos, Campo { nombre: nombre })
+        }
+    }
+
+    # Nulo si a eso no se le puede guardar un campo.
+    accion campo_para_guardar(self, objeto: Ex, nombre: text) -> text? {
+        fijo de = self.expr(objeto)
+        si contains(["accion", "accion anonima", "error", "text"], de.tipo.n) { dar nulo }
+        si de.tipo.n == "clase misma" { dar self.atributo_de_clase(de.tipo.nombre, nombre) }
+        fijo clase = self.clases[de.tipo.nombre] ?? nulo
+        si de.tipo.n == "clase" && clase != nulo { self.agregar_campo(clase, nombre) }
+        si de.tipo.n == "clase" && clase != nulo && contains(clase.todas_las_propiedades, nombre) {
+            self.nota("asignar a la propiedad '{nombre}' llama a su 'setter' en {self.idioma.lenguaje}; aquí hay que llamar a una acción")
+        }
+        dar "{con_fuerza(de, 100)}.{nombre_de_campo(nombre)}"
+    }
+
+    accion guarda_en(self, objeto: Ex, indice: Ex, valor: Codigo) {
+        si self.idioma.lenguaje != "Python" {
+            self.idioma.guarda_en(self, objeto, indice, valor)
+            dar
+        }
+        fijo dentro = self.expr(objeto)
+        fijo i = self.expr(indice)
+        si dentro.tipo.n == "mapa" { self.aprender(objeto, Tipo { n: "mapa", d: [i.tipo, valor.tipo], nombre: dentro.tipo.nombre }) }
+        si dentro.tipo.n == "lista" { self.aprender(objeto, lista_de(valor.tipo)) }
+        si es_diccionario(dentro.tipo) {
+            self.poner("{con_fuerza(dentro, 100)}.poner({i.t}, {valor.t})")
+        } sino si dentro.tipo.n == "clase" {
+            self.poner("{con_fuerza(dentro, 100)}.poner({i.t}, {valor.t})")
+        } sino si es_mapa(dentro.tipo) && i.tipo.n == "text" || dentro.tipo.n == "lista" && !puede_ser_negativo(indice, i) {
+            self.poner("{con_fuerza(dentro, 100)}[{i.t}] = {valor.t}")
+        } sino si dentro.tipo.n == "ajeno" {
+            self.poner("{con_fuerza(dentro, 100)}[{i.t}] = {valor.t}")
+        } sino {
+            self.ayuda = verdadero
+            self.poner("py_poner({dentro.t}, {i.t}, {valor.t})")
+        }
+    }
+
+    # 'a, b = 1, 2' y 'a, *b = lista'
+    accion reparte(self, destinos: [Ex], valor: Ex, lugar: text) {
+        segun valor {
+            Ex.Tupla(valores) si len(valores) == len(destinos) && son_independientes(destinos, valores) => {
+                bucle i, destino en destinos { self.asigna_uno(destino, valores[i], nulo, lugar) }
+                dar
+            }
+            _ => {}
+        }
+        self.reparte_codigo(destinos, self.expr(valor), lugar)
+    }
+
+    accion reparte_codigo(self, destinos: [Ex], valor: Codigo, lugar: text) {
+        fijo ambito = self.ambito()
+        fijo lista = self.idioma.lista_de_codigo(self, valor)
+        fijo tipo_en = \i => segun valor.tipo.n {
+            "tupla" => valor.tipo.dentro(i)
+            _ => lista.tipo.dentro()
+        }
+        fijo resto = posicion(map(destinos, es_resto), verdadero)
+        # 'a, *b, c = lista': por partes.
+        si resto >= 0 && resto < len(destinos) - 1 {
+            fijo nombre = self.temporal("partes")
+            self.poner("fijo {nombre} = {lista.t}")
+            fijo despues = len(destinos) - resto - 1
+            bucle i, destino en destinos {
+                fijo codigo = si i < resto { cod("{nombre}[{i}]", tipo_en(i)) } sino si i == resto {
+                    cod("cortar({nombre}, {i}, len({nombre}) - {despues})", lista_de(lista.tipo.dentro()))
+                } sino {
+                    cod("{nombre}[len({nombre}) - {len(destinos) - i}]", tipo_en(i))
+                }
+                self.guarda(sin_asterisco(destino), codigo, lugar)
+            }
+            dar
+        }
+        # Todas nuevas: se declaran de una vez.
+        fijo nuevas = filter(destinos, \d => segun sin_asterisco(d) {
+            Ex.Nombre(nombre) => contains(ambito.plan.declaran, "{lugar}:{nombre}")
+            _ => falso
+        })
+        fijo nombres: [text] = []
+        si len(nuevas) == len(destinos) {
+            fijo cambian = filter(nuevas, \d => ambito.plan.declaran["{lugar}:{nombres_de(d)[0]}"] == "dato")
+            bucle i, destino en destinos {
+                fijo nombre = nombres_de(destino)[0]
+                fijo es_resto = es_resto(destino)
+                self.aprender(sin_asterisco(destino), si es_resto { lista_de(lista.tipo.dentro()) } sino { tipo_en(i) })
+                push(nombres, (si es_resto { "..." } sino { "" }) + nombre_libre(nombre))
+            }
+            self.poner("{si len(cambian) > 0 { "dato" } sino { "fijo" }} [{join(nombres, ", ")}] = {lista.t}")
+            dar
+        }
+        bucle destino en destinos { push(nombres, self.temporal("parte")) }
+        fijo escritos = map(0..len(destinos), \i => (si es_resto(destinos[i]) { "..." } sino { "" }) + nombres[i])
+        self.poner("fijo [{join(escritos, ", ")}] = {lista.t}")
+        bucle i, destino en destinos {
+            fijo tipo = si es_resto(destino) { lista_de(lista.tipo.dentro()) } sino { tipo_en(i) }
+            self.guarda(sin_asterisco(destino), cod(nombres[i], tipo), lugar)
+        }
+    }
+
+    # 'x += 1'
+    accion actualiza(self, destino: Ex, op: text, valor: Ex) {
+        fijo antes = self.expr(destino)
+        fijo otro = self.expr(valor)
+        fijo lista = antes.tipo.es(["lista"])
+        si op == "+" && lista && self.idioma.lenguaje == "Python" {
+            fijo elementos = self.idioma.lista_de_codigo(self, otro)
+            self.aprender(destino, lista_de(elementos.tipo.dentro()))
+            segun valor {
+                Ex.Lista([uno]) => self.poner("push({antes.t}, {self.expr(uno).t})")
+                _ => {
+                    self.ayuda = verdadero
+                    self.poner("{self.idioma.prefijo}extender({antes.t}, {elementos.t})")
+                }
+            }
+            dar
+        }
+        fijo resultado = self.idioma.binaria(self, antes, op, otro)
+        self.aprender(destino, resultado.tipo)
+        fijo directo = segun op {
+            "+" => (es_numero(antes.tipo) && es_numero(otro.tipo)) || (antes.tipo.n == "text" && otro.tipo.n == "text")
+            "-" | "*" => es_numero(antes.tipo) && es_numero(otro.tipo)
+            _ => falso
+        }
+        # 'x[f()] += 1' no se puede abreviar en Umbrix.
+        fijo es_directo = !contains(antes.t, "(") && (directo || (contains(["+", "-"], op) && contains(["?", "-"], antes.tipo.n) && !contains(["lista", "bool"], otro.tipo.n) && self.idioma.lenguaje == "Python"))
+        segun destino {
+            Ex.Indice(objeto, indice, _) => {
+                fijo dentro = self.tipo_de_expr(objeto)
+                si es_directo && (es_mapa(dentro) || dentro.n == "lista") && !puede_ser_negativo(indice, self.expr(indice)) {
+                    self.poner("{antes.t} {op}= {otro.t}")
+                } sino {
+                    self.guarda_en(objeto, indice, resultado)
+                }
+            }
+            Ex.Campo(objeto, nombre, _) => {
+                fijo cambia = self.setter_de(objeto, nombre)
+                si cambia != nulo {
+                    self.poner("{cambia}({resultado.t})")
+                    dar
+                }
+                fijo donde = self.campo_para_guardar(objeto, nombre)
+                self.poner(si donde == nulo { self.raro("guardar '{nombre}' en algo que no es un objeto").t } sino si es_directo { "{donde} {op}= {otro.t}" } sino { "{donde} = {resultado.t}" })
+            }
+            _ => self.poner(si es_directo { "{antes.t} {op}= {otro.t}" } sino { "{antes.t} = {resultado.t}" })
+        }
+    }
+
+    # ---------- Decisiones y bucles ----------
+    accion decide(self, condicion: Ex, entonces: [Orden], si_no: [Orden], lugar: text) {
+        self.antes_de_condicion(condicion, lugar)
+        self.bloque("si {self.condicion_de_si(condicion, entonces)} \{", entonces, "si")
+        self.sigue_si(si_no)
+    }
+
+    # 'si x == Caja \{ \}' se leería como crear una Caja: sin nada adentro van paréntesis.
+    accion condicion_de_si(self, condicion: Ex, entonces: [Orden]) -> text {
+        fijo escrita = self.condicion(condicion).t
+        fijo hace_algo = len(filter(entonces, \o => o.clase != Or.Pasa)) > 0
+        dar si !hace_algo && regex.is_match("\\b[A-Z]\\w*$", escrita) { "({escrita})" } sino { escrita }
+    }
+
+    accion sigue_si(self, si_no: [Orden]) {
+        si len(si_no) == 0 { dar }
+        self.hoja.continuar()
+        fijo camino = [...self.aqui, "sino", marca(si_no[0], 0)]
+        segun si_no[0].clase {
+            Or.Si(condicion, entonces, otros) si len(si_no) == 1 && !tiene_asignacion(condicion) && !contains(self.ambito().plan.antes, lugar_de(camino)) => {
+                self.linea = si_no[0].linea
+                fijo aqui = self.aqui
+                self.aqui = camino
+                self.bloque("\} sino si {self.condicion_de_si(condicion, entonces)} \{", entonces, "si", \() {
+                    bucle comentario en si_no[0].antes { self.poner("# {comentario}") }
+                })
+                self.sigue_si(otros)
+                self.aqui = aqui
+            }
+            _ => self.bloque("\} sino \{", si_no, "sino")
+        }
+    }
+
+    # 'if (n := f()) > 3': la asignación va antes.
+    accion antes_de_condicion(self, condicion: Ex, lugar: text) {
+        bucle asignacion en asignaciones_en(condicion) {
+            segun asignacion {
+                Ex.AsignaValor(destino, _, valor) => self.guarda(destino, self.expr(valor), lugar)
+                _ => {}
+            }
+        }
+    }
+
+    accion repite(self, condicion: Ex, cuerpo: [Orden], si_no: [Orden]) {
+        fijo bandera = self.bandera_de(si_no, cuerpo)
+        si tiene_asignacion(condicion) {
+            fijo adentro = lugar_de([...self.aqui, "cuerpo", "antes"])
+            self.bloque("bucle mientras verdadero \{", self.con_bandera(cuerpo, bandera), "cuerpo", \() {
+                self.nacer(adentro)
+                self.antes_de_condicion(condicion, adentro)
+                self.poner("si {negar(self.condicion(condicion)).t} \{ parar \}")
+            })
+        } sino {
+            self.bloque("bucle mientras {self.condicion(condicion).t} \{", self.con_bandera(cuerpo, bandera), "cuerpo")
+        }
+        self.sino_de_bucle(si_no, bandera)
+    }
+
+    # 'for ... else': el 'else' se ejecuta si nadie usó 'break'.
+    accion bandera_de(self, si_no: [Orden], cuerpo: [Orden]) -> text {
+        si len(si_no) == 0 || !tiene_parar(cuerpo) { dar "" }
+        fijo nombre = self.temporal("interrumpido")
+        self.poner("dato {nombre} = falso")
+        dar nombre
+    }
+
+    accion con_bandera(self, cuerpo: [Orden], bandera: text) -> [Orden] {
+        si bandera == "" { dar cuerpo }
+        dar map(cuerpo, \orden => marcar_parar(orden, bandera))
+    }
+
+    accion sino_de_bucle(self, si_no: [Orden], bandera: text) {
+        si len(si_no) == 0 { dar }
+        si bandera == "" {
+            self.en_bloque("sino", \() { self.ordenes(si_no) })
+        } sino {
+            self.bloque("si !{bandera} \{", si_no, "sino")
+        }
+    }
+
+    accion recorre(self, destino: Ex, origen: Ex, cuerpo: [Orden], si_no: [Orden], que: text) {
+        fijo bandera = self.bandera_de(si_no, cuerpo)
+        fijo adentro = self.con_bandera(cuerpo, bandera)
+        si cambia_lo_que_recorre(origen, cuerpo) {
+            self.nota("el bucle cambia la lista que recorre: en Umbrix recorre una copia de como estaba al empezar")
+        }
+        fijo vuelta = self.idioma.vuelta_de(self, destino, origen, que)
+        self.bloque("bucle {vuelta.nombres} en {vuelta.origen} \{", adentro, "cuerpo", vuelta.primero)
+        self.sino_de_bucle(si_no, bandera)
+    }
+
+    accion intenta(self, cuerpo: [Orden], atrapados: [Atrapa], si_no: [Orden], al_final: [Orden]) {
+        si len(al_final) > 0 {
+            self.con_final(cuerpo, atrapados, si_no, al_final)
+            dar
+        }
+        fijo bandera = si len(si_no) > 0 { self.temporal("salio_bien") } sino { "" }
+        si bandera != "" { self.poner("dato {bandera} = falso") }
+        fijo nombre = nombre_libre(self.nombre_de_error(atrapados))
+        self.hoja.bloque("intentar \{", \() {
+            self.en_bloque("intenta", \() { self.ordenes(cuerpo) })
+            si bandera != "" { self.poner("{bandera} = verdadero") }
+        })
+        # Un bloque vacío quedó entero en su línea: nada puede fallar en él.
+        si ends_with(self.hoja.renglones[len(self.hoja.renglones) - 1], "intentar \{\}") {
+            pop(self.hoja.renglones)
+            dar
+        }
+        pop(self.hoja.renglones)
+        push(self.atendidos, nombre)
+        self.hoja.bloque("\} si_falla {nombre} \{", \() { self.atiende(atrapados, nombre) }, "\}")
+        pop(self.atendidos)
+        # Sin usar el nombre, sobra.
+        self.sin_nombre_de_error(nombre)
+        si bandera != "" { self.bloque("si {bandera} \{", si_no, "sino") }
+    }
+
+    # 'finally' se ejecuta siempre: después del cuerpo, o antes de que siga el error.
+    accion con_final(self, cuerpo: [Orden], atrapados: [Atrapa], si_no: [Orden], al_final: [Orden]) {
+        fijo interior = \() {
+            si len(atrapados) > 0 || len(si_no) > 0 { self.intenta(cuerpo, atrapados, si_no, []) } sino {
+                self.en_bloque("intenta", \() { self.ordenes(cuerpo) })
+            }
+        }
+        fijo final = \() => self.en_bloque("final", \() { self.ordenes(al_final) })
+        fijo todas = [...cuerpo, ...si_no, ...reducir(atrapados, [], \varias, a => [...varias, ...a.cuerpo])]
+        si sale_del_bloque(todas) {
+            si tiene_parar(todas) || tiene_seguir(todas) {
+                self.poner(self.raro("un 'finally' con 'break' o 'continue' adentro").t)
+                dar
+            }
+            # Con 'return' adentro: la acción anónima da [valor] si hay que salir con él.
+            fijo nombre = self.temporal("salida")
+            self.ambito().tapados = [...self.ambito().tapados, { " sale": CUALQUIERA }]
+            self.hoja.bloque("fijo {nombre} = intentar(\\() \{", interior, "\})")
+            pop(self.ambito().tapados)
+            final()
+            self.poner("si !{nombre}.ok \{ fallar({nombre}.error) \}")
+            si siempre_sale([Orden { clase: Or.Intenta(cuerpo, atrapados, si_no, []), linea: self.linea }]) {
+                self.poner("dar {nombre}.valor[0]")
+            } sino {
+                self.poner("si {nombre}.valor != nulo \{ dar {nombre}.valor[0] \}")
+            }
+            dar
+        }
+        self.hoja.bloque("intentar \{", interior)
+        si ends_with(self.hoja.renglones[len(self.hoja.renglones) - 1], "intentar \{\}") {
+            pop(self.hoja.renglones)
+            final()
+            dar
+        }
+        pop(self.hoja.renglones)
+        fijo nombre = self.temporal("motivo_final")
+        self.hoja.bloque("\} si_falla {nombre} \{", \() {
+            final()
+            self.poner("fallar({nombre})")
+        })
+        final()
+    }
+
+    # 'de_clase' es la clase que tiene el método, y 'origen' la que lo escribió.
+    accion define(self, funcion: Funcion, id: text, de_clase: text, otro_nombre: text = "", origen: text = "") {
+        fijo decoradores = map(funcion.decoradores, nombre_de_decorador)
+        fijo utiles = filter(funcion.decoradores, \d => !contains(DECORADORES, nombre_de_decorador(d)))
+        bucle nombre en decoradores {
+            si contains(["lru_cache", "cache"], nombre) {
+                self.nota("'{nombre}' guardaba los resultados para no repetir el trabajo; aquí la acción calcula cada vez")
+            }
+        }
+        self.hoja.separar()
+        fijo nombre = si otro_nombre != "" { otro_nombre } sino si len(utiles) > 0 { "_{funcion.nombre}_original" } sino { nombre_libre(funcion.nombre) }
+        fijo es_de_clase = contains(decoradores, "classmethod")
+        fijo es_metodo = de_clase != "" && !contains(decoradores, "staticmethod")
+        fijo parametros = si es_metodo { cortar(funcion.parametros, 1) } sino { funcion.parametros }
+        fijo propios = parametros_de(funcion)
+        fijo globales = declaradas_afuera(funcion.cuerpo)
+        fijo documentacion = documentacion(funcion.cuerpo)
+        fijo cuerpo = si documentacion == nulo { funcion.cuerpo } sino { cortar(funcion.cuerpo, 1) }
+        fijo ambito = Ambito {
+            id: id, plan: self.plan_de(id, cuerpo, [...propios, ...globales]), funcion: funcion,
+            parametros: propios, globales: solo_globales(funcion.cuerpo), genera: produce(funcion.cuerpo), clase: de_clase, origen: origen,
+            recorre: funcion.nombre == "__next__"
+        }
+        push(self.ambitos, ambito)
+        si es_metodo && len(funcion.parametros) > 0 {
+            fijo yo = nombres_de(funcion.parametros[0].nombre)[0]
+            self.anotar("{id}:{yo}", Tipo { n: si es_de_clase { "clase misma" } sino { "clase" }, nombre: de_clase })
+        }
+        fijo escritos = map(parametros, \p => self.parametro(p, id, funcion))
+        self.definir_acciones(funcion.cuerpo)
+        si documentacion != nulo { bucle linea en split(trim(documentacion), "\n") { self.poner(trim("# {trim(linea)}")) } }
+        si funcion.es_asincrona { self.nota("Umbrix no tiene 'async': la acción se ejecuta completa cuando la llaman") }
+        fijo cabeza = "accion {nombre}({join([...(si es_metodo && !es_de_clase { ["self"] } sino { [] }), ...escritos], ", ")}){self.resultado_escrito(funcion, id)}"
+        fijo unico = self.valor_unico(cuerpo, ambito)
+        fijo cambiados = filter(propios, \p => escribe_en(cuerpo, p))
+        si unico != nulo && len(cambiados) == 0 {
+            self.poner("{cabeza} => {unico.t}")
+        } sino {
+            self.cuerpo_de_accion("{cabeza} \{", cuerpo, \() {
+                # Los parámetros de Umbrix no cambian: se trabaja sobre otra variable.
+                bucle cambiado en cambiados { self.poner("dato {nombre_libre(cambiado)}{si contains(join(escritos, ""), nombre_libre(cambiado) + ": ") { ": any" } sino { "" }} = {nombre_libre(cambiado)}") }
+                si ambito.genera { self.poner("fijo producidos: [any] = []") }
+            })
+            si ambito.genera {
+                fijo cierre = pop(self.hoja.renglones)
+                self.hoja.nivel += 1
+                self.poner("dar producidos")
+                self.hoja.nivel -= 1
+                push(self.hoja.renglones, cierre)
+                self.anotar("{id}=", lista_de(NADA_AUN))
+                self.nota(si sin_fin(cuerpo) {
+                    "'{funcion.nombre}' produce valores sin fin, y aquí intentaría juntarlos todos: hay que ponerle un límite"
+                } sino {
+                    "'{funcion.nombre}' producía sus valores de a uno (yield); aquí los junta todos en una lista antes de darlos"
+                })
+            }
+        }
+        pop(self.ambitos)
+        si !siempre_sale(cuerpo) && !ambito.genera { self.anotar("{id}=", Tipo { n: "nulo", vacio: "undefined" }) }
+        bucle decorador en reverse(utiles) {
+            self.poner("fijo {nombre_libre(funcion.nombre)} = {self.expr(decorador).t}({nombre})")
+        }
+    }
+
+    # El cuerpo de una acción empieza un camino nuevo: es otro plan.
+    accion cuerpo_de_accion(self, cabeza: text, cuerpo: [Orden], primero: accion()) {
+        fijo aqui = self.aqui
+        fijo base = self.base
+        self.base = []
+        self.hoja.bloque(cabeza, \() {
+            primero()
+            self.ordenes(cuerpo)
+        })
+        self.aqui = aqui
+        self.base = base
+    }
+
+    accion parametro(self, p: Parametro, id: text, funcion: Funcion) -> text {
+        fijo nombre = nombres_de(p.nombre)[0]
+        fijo clave = "{id}:{nombre}"
+        fijo anotado = self.idioma.tipo_anotado(self, p.tipo)
+        si p.clase == "*" { self.anotar(clave, lista_de(anotado)) }
+        si p.clase == "**" { self.anotar(clave, mapa_de(TEXTO, si anotado.n == "-" { CUALQUIERA } sino { anotado })) }
+        si p.clase == "" && p.tipo != nulo { self.anotar(clave, anotado) }
+        dato escrito = nombre_libre(nombre)
+        si p.defecto != nulo {
+            fijo defecto = self.expr(p.defecto, self.sabido(clave))
+            self.anotar(clave, defecto.tipo)
+            si contains(["lista", "mapa", "conjunto"], defecto.tipo.n) && escribe_dentro(funcion.cuerpo, nombre) {
+                self.nota("en Python el valor por defecto de '{nombre}' es el mismo en todas las llamadas; aquí es uno nuevo cada vez")
+            }
+            escrito += self.tipo_del_parametro(p, clave) + " = {defecto.t}"
+            dar escrito
+        }
+        dar escrito + segun p.clase {
+            "*" => ": [any] = []"
+            "**" => ": map = \{\}"
+            _ si p.solo_con_nombre => ": any = nulo"
+            _ => self.tipo_del_parametro(p, clave)
+        }
+    }
+
+    # El tipo se escribe si la persona lo escribió y todas las llamadas lo cumplen.
+    accion tipo_del_parametro(self, p: Parametro, clave: text) -> text {
+        si p.tipo == nulo { dar "" }
+        fijo sabido = self.sabido(clave)
+        fijo escrito = tipo_de_umbrix(sabido)
+        dar si firma(sabido) != firma(self.idioma.tipo_anotado(self, p.tipo)) || contains(escrito, "any") { "" } sino { ": {escrito}" }
+    }
+
+    accion resultado_escrito(self, funcion: Funcion, id: text) -> text {
+        si funcion.resultado == nulo || !siempre_sale(funcion.cuerpo) { dar "" }
+        fijo sabido = self.sabido("{id}=")
+        fijo escrito = tipo_de_umbrix(sabido)
+        dar si firma(sabido) != firma(self.idioma.tipo_anotado(self, funcion.resultado)) || contains(escrito, "any") { "" } sino { " -> {escrito}" }
+    }
+
+    # El valor de una acción que solo tiene 'return valor'.
+    accion valor_unico(self, cuerpo: [Orden], ambito: Ambito) -> Codigo? {
+        si len(cuerpo) != 1 || ambito.genera || len(cuerpo[0].antes) > 0 || cuerpo[0].al_lado != nulo { dar nulo }
+        dar segun cuerpo[0].clase {
+            Or.Devuelve(valor) si valor != nulo && len(asignaciones_en(valor)) == 0 => self.valor_devuelto(valor)
+            _ => nulo
+        }
+    }
+
+    accion valor_devuelto(self, valor: Ex) -> Codigo {
+        fijo id = self.accion_actual().id
+        fijo codigo = self.idioma.valor(self, valor, self.sabido("{id}="))
+        self.anotar("{id}=", codigo.tipo)
+        dar codigo
+    }
+
+    accion accion_actual(self) -> Ambito => self.ambito()
+
+    accion devuelve(self, valor: Ex?) {
+        fijo ambito = self.ambito()
+        fijo en_final = len(filter(ambito.tapados, \t => contains(t, " sale"))) > 0
+        si ambito.genera {
+            self.poner("dar producidos")
+            dar
+        }
+        si valor == nulo {
+            self.anotar("{ambito.id}=", Tipo { n: "nulo", vacio: "undefined" })
+            self.poner(si en_final { "dar [nulo]" } sino { "dar" })
+            dar
+        }
+        fijo codigo = self.valor_devuelto(valor)
+        self.poner(si en_final { "dar [{codigo.t}]" } sino { "dar {codigo.t}" })
+    }
+
+    # ---------- Clases ----------
+    accion define_clase(self, definida: Clase) {
+        fijo clase = self.clases[definida.nombre]
+        self.hoja.separar()
+        fijo documentacion = documentacion(definida.cuerpo)
+        si documentacion != nulo { bucle linea en split(trim(documentacion), "\n") { self.poner(trim("# {trim(linea)}")) } }
+        si clase.es_error {
+            self.define_error(clase)
+            dar
+        }
+        si clase.es_enum {
+            self.define_opciones(clase)
+            dar
+        }
+        bucle padre en clase.padres_ajenos { self.nota("'{clase.nombre}' hereda de '{padre}', que no está en este archivo: lo que toma de ahí falta") }
+        # Lo que es de la clase y no de cada objeto queda en variables.
+        bucle nombre, valor en clase.atributos {
+            fijo codigo = self.expr(valor)
+            self.anotar("{clase.nombre}.{nombre}", codigo.tipo)
+            fijo palabra = si contains(clase.atributos_que_cambian, nombre) { "dato" } sino { "fijo" }
+            self.poner("{palabra} {self.atributo_de_clase(clase.nombre, nombre)}{si palabra == "dato" { ": any" } sino { "" }} = {codigo.t}")
+        }
+        self.hoja.bloque("estructura {nombre_libre(clase.nombre)} \{", \() {
+            fijo campos = clase.campos
+            bucle i, campo en campos {
+                fijo tipo = self.sabido("{self.clase_con(clase.nombre, campo.nombre)}.{campo.nombre}")
+                fijo escrito = si contains(["int", "float", "bool", "text", "clase"], tipo.n) || tipo.n == "lista" { tipo_de_umbrix(tipo) } sino { "any" }
+                dato linea = "{nombre_de_campo(campo.nombre)}: {escrito}"
+                si campo.defecto != nulo {
+                    fijo defecto = self.expr(campo.defecto, tipo)
+                    self.anotar("{self.clase_con(clase.nombre, campo.nombre)}.{campo.nombre}", defecto.tipo)
+                    linea = "{nombre_de_campo(campo.nombre)}: {si defecto.tipo.n == "nulo" { "any" } sino { escrito }} = {defecto.t}"
+                } sino si !campo.se_da {
+                    linea = "{nombre_de_campo(campo.nombre)}: any = nulo"
+                }
+                si campo.tipo != nulo { self.anotar("{clase.nombre}.{campo.nombre}", self.idioma.tipo_anotado(self, campo.tipo)) }
+                self.poner(linea + (si i < len(campos) - 1 { "," } sino { "" }))
+            }
+            bucle metodo en clase.metodos { self.metodo(clase, metodo) }
+            si clase.es_datos && !clase.tiene("__repr__") && !clase.tiene("__str__") { self.idioma.texto_de_datos(self, clase) }
+        })
+        # Los métodos que no usan el objeto son acciones sueltas.
+        bucle metodo en clase.sueltos {
+            self.define(metodo.funcion, metodo.id, metodo.de, "{en_minuscula(clase.nombre)}_{metodo.nombre}")
+        }
+        si clase.forma == "crear" { self.creador(clase) }
+    }
+
+    accion metodo(self, clase: any, metodo: any) {
+        self.linea = metodo.linea
+        fijo nombre = nombre_de_campo(metodo.escrito)
+        bucle comentario en metodo.antes {
+            si comentario == metodo.antes[0] { self.hoja.separar() }
+            self.poner("# {comentario}")
+        }
+        self.define(metodo.funcion, metodo.id, clase.nombre, nombre, metodo.de)
+        si metodo.nombre == "__lt__" {
+            self.poner("accion comparar(self, otro) -> int => si self.{nombre}(otro) \{ -1 \} sino si otro.{nombre}(self) \{ 1 \} sino \{ 0 \}")
+        }
+    }
+
+    # Una acción que hace lo de __init__ cuando no basta con dar los campos.
+    accion creador(self, clase: any) {
+        fijo id = clase.inicio.id
+        fijo escritos = map(cortar(clase.inicio.funcion.parametros, 1), \p => self.parametro(p, id, clase.inicio.funcion))
+        fijo nombres = map(cortar(clase.inicio.funcion.parametros, 1), \p => nombre_libre(nombres_de(p.nombre)[0]))
+        self.hoja.separar()
+        self.hoja.bloque("accion {clase.creador}({join(escritos, ", ")}) -> {nombre_libre(clase.nombre)} \{", \() {
+            self.poner("fijo nuevo = {nombre_libre(clase.nombre)} \{\}")
+            # En JavaScript un constructor puede dar otro objeto con 'return'.
+            fijo da_otro = alguna(clase.inicio.funcion.cuerpo, \o => segun o.clase { Or.Devuelve(v) => v != nulo && v != Ex.Nada, _ => falso }, \_o => verdadero)
+            self.poner("{si da_otro { "fijo otro = " } sino { "" }}nuevo.iniciar({join(nombres, ", ")})")
+            self.poner(si da_otro { "dar si otro != nulo \{ otro \} sino \{ nuevo \}" } sino { "dar nuevo" })
+        })
+    }
+
+    accion define_opciones(self, clase: any) {
+        fijo nombres = claves(clase.atributos)
+        self.poner("opciones {nombre_libre(clase.nombre)} \{ {join(map(nombres, nombre_de_opcion), ", ")} \}")
+        # c.value y c.name
+        fijo casos = \valor_de => join(map(nombres, \n => "    {clase.nombre}.{nombre_de_opcion(n)} => {valor_de(n)}"), "\n")
+        self.poner("accion valor_de_{clase.nombre}(opcion: {clase.nombre}) => segun opcion \{\n{casos(\n => self.expr(clase.atributos[n]).t)}\n\}")
+        self.poner("accion nombre_de_{clase.nombre}(opcion: {clase.nombre}) -> text => segun opcion \{\n{casos(\n => "\"{n}\"")}\n\}")
+        bucle nombre en nombres { self.anotar("{clase.nombre}=valor", self.expr(clase.atributos[nombre]).tipo) }
+        si len(clase.metodos) > 0 { self.nota("los métodos de la enumeración '{clase.nombre}' no se convirtieron") }
+    }
+
+    accion atributo_de_clase(self, clase: text, nombre: text) -> text => "{en_minuscula(clase)}_{nombre}"
+
+    accion importa(self, modulo: text, nombres: [Importado], alias: text?) {
+        si starts_with(modulo, ".") {
+            self.nota("'{modulo}' es un archivo tuyo: conviértelo aparte y cambia esta línea por usar \"ruta\"")
+            dar
+        }
+        si len(nombres) == 0 {
+            fijo local = alias ?? split(modulo, ".")[0]
+            self.importados[local] = si alias == nulo { local } sino { modulo }
+            dar
+        }
+        bucle importado en nombres {
+            si importado.nombre == "*" {
+                self.nota("'from {modulo} import *' no dice qué nombres trae: escríbelos uno por uno")
+                seguir
+            }
+            self.importados[importado.alias ?? importado.nombre] = "{modulo}.{importado.nombre}"
+        }
+    }
+
+    # ---------- Expresiones ----------
+    accion expr(self, expr: Ex, esperado: Tipo = simple("-")) -> Codigo {
+        fijo es_orden = self.es_orden
+        self.es_orden = falso
+        fijo codigo = self.una_expr(expr, esperado)
+        # 'decir' es una orden: dentro de otra expresión va en una acción que se llama ahí mismo.
+        dar si !es_orden && starts_with(codigo.t, "decir ") { cod("(\\() \{ {codigo.t} \})()", codigo.tipo) } sino { codigo }
+    }
+
+    # La próxima expresión ocupa el lugar de una orden, o es todo lo que hace una lambda.
+    accion como_orden(self) { self.es_orden = verdadero }
+
+    accion una_expr(self, expr: Ex, esperado: Tipo) -> Codigo => segun expr {
+        Ex.Entero(cifras) => self.idioma.entero(self, cifras)
+        Ex.Decimal(cifras) => cod(decimal_escrito(cifras), DECIMAL)
+        Ex.Texto(texto) => texto_escrito(texto)
+        Ex.Plantilla(partes) => plantilla(self.piezas_de(partes))
+        Ex.Logico(valor) => cod(si valor { "verdadero" } sino { "falso" }, LOGICO)
+        Ex.Nada => cod("nulo", Tipo { n: "nulo", vacio: "null" })
+        Ex.Nombre(nombre) => self.idioma.nombre(self, nombre)
+        Ex.Lista(varios) => self.lista(varios, esperado)
+        Ex.Tupla(varios) => self.tupla(varios, esperado)
+        Ex.Conjunto(varios) => self.conjunto_de(self.lista(varios, NADA_AUN))
+        Ex.Mapa(entradas) => self.idioma.mapa(self, entradas, esperado)
+        Ex.Campo(_, _, verdadero) | Ex.Indice(_, _, verdadero) | Ex.Llamada(_, _, _, verdadero) => self.idioma.otra(self, expr, esperado)
+        Ex.Campo(objeto, nombre, _) => self.idioma.campo(self, objeto, nombre)
+        Ex.Indice(objeto, indice, _) => self.idioma.indice(self, objeto, indice)
+        Ex.Corte(objeto, desde, hasta, salto) => self.idioma.corte(self, objeto, desde, hasta, salto)
+        Ex.Llamada(funcion, datos, con_nombre, _) => self.idioma.llamada(self, funcion, datos, con_nombre, esperado)
+        Ex.Unaria("!", valor) => negar(self.condicion(valor))
+        Ex.Unaria("typeof", valor) => self.idioma.tipo_de_lo_escrito(self, valor)
+        Ex.Unaria(op, valor) => self.idioma.unaria(self, op, self.expr(valor))
+        Ex.Binaria(izq, op, der) => self.idioma.dos(self, izq, op, der)
+        Ex.Logica(izq, op, der) => self.idioma.logica(self, izq, op, der, esperado)
+        Ex.Compara(primero, resto) => self.compara(primero, resto)
+        Ex.Eleccion(condicion, si_es, si_no) => self.eleccion(condicion, si_es, si_no, esperado)
+        Ex.Anonima(funcion) => self.anonima(funcion, [])
+        Ex.Comprension(que, clave, valor, vueltas) => self.idioma.comprension(self, que, clave, valor, vueltas, esperado)
+        # La asignación ya se escribió antes de la condición.
+        Ex.AsignaValor(destino, _, _) => self.expr(destino)
+        Ex.Espera(valor) => self.expr(valor)
+        Ex.Esparcido(valor, _) => cod("...{con_fuerza(self.expr(valor), 100)}")
+        Ex.Produce(_, _) => self.raro("un 'yield' que recibe un valor")
+        Ex.Raro(motivo) => self.raro(motivo)
+        _ => self.idioma.otra(self, expr, esperado)
+    }
+
+    accion lista(self, varios: [Ex], esperado: Tipo) -> Codigo {
+        fijo suyo = si esperado.n == "lista" { esperado.dentro() } sino { NADA_AUN }
+        dato elemento = NADA_AUN
+        fijo escritos: [text] = []
+        bucle uno en varios {
+            segun uno {
+                Ex.Esparcido(valor, _) => {
+                    fijo codigo = self.idioma.como_lista(self, valor)
+                    elemento = unir_tipos(elemento, codigo.tipo.dentro())
+                    push(escritos, "...{con_fuerza(codigo, 100)}")
+                }
+                _ => {
+                    fijo codigo = self.expr(uno, suyo)
+                    elemento = unir_tipos(elemento, codigo.tipo)
+                    push(escritos, codigo.t)
+                }
+            }
+        }
+        dar cod(en_renglones("[", escritos, "]"), lista_de(elemento))
+    }
+
+    accion tupla(self, varios: [Ex], esperado: Tipo) -> Codigo {
+        self.hay_tuplas = verdadero
+        si len(filter(varios, es_resto)) > 0 {
+            fijo codigo = self.lista(varios, NADA_AUN)
+            dar cod(codigo.t, Tipo { n: "tuplas", d: codigo.tipo.d })
+        }
+        fijo codigos: [Codigo] = []
+        bucle i, uno en varios { push(codigos, self.expr(uno, si esperado.n == "tupla" { esperado.d[i] ?? NADA_AUN } sino { NADA_AUN })) }
+        dar cod("[{join(map(codigos, \c => c.t), ", ")}]", tupla_de(map(codigos, \c => c.tipo)))
+    }
+
+    accion conjunto_de(self, lista: Codigo) -> Codigo {
+        self.conjuntos = verdadero
+        dar cod("conjunto({si lista.t == "[]" { "" } sino { lista.t }})", Tipo { n: "conjunto", d: [lista.tipo.dentro()] })
+    }
+
+    accion eleccion(self, condicion: Ex, si_es: Ex, si_no: Ex, esperado: Tipo) -> Codigo {
+        fijo a = self.expr(si_es, esperado)
+        fijo b = self.expr(si_no, esperado)
+        dar cod("si {self.condicion(condicion).t} \{ {a.t} \} sino \{ {b.t} \}", unir_tipos(a.tipo, b.tipo), 0)
+    }
+
+    # ---------- Verdadero o falso ----------
+    # El valor en un lugar donde solo importa si es verdadero.
+    accion condicion(self, expr: Ex) -> Codigo => segun expr {
+        Ex.Logica(izq, op, der) si op != "??" => operar(self.condicion(izq), op, self.condicion(der), LOGICO)
+        Ex.Unaria("!", valor) => negar(self.condicion(valor))
+        _ => self.idioma.cierto(self, self.idioma.quizas(self, expr))
+    }
+
+    # ---------- Comparaciones ----------
+    accion compara(self, primero: Ex, resto: [Comparado]) -> Codigo {
+        dato todo: Codigo? = nulo
+        dato izq = primero
+        bucle comparado en resto {
+            fijo parte = self.idioma.una_comparacion(self, izq, comparado.op, comparado.valor)
+            todo = si todo == nulo { parte } sino { operar(todo, "&&", parte, LOGICO) }
+            izq = comparado.valor
+        }
+        si len(resto) > 1 && len(filter(cortar(resto, 0, -1), \r => contains(self.expr(r.valor).t, "("))) > 0 {
+            self.nota("en 'a < b < c' el valor del medio se calcula dos veces aquí, y una en Python")
+        }
+        dar todo ?? self.raro("esta comparación")
+    }
+
+    accion piezas_de(self, partes: [Parte]) -> [any] => map(partes, \parte => segun parte {
+        Parte.Literal(texto) => texto
+        Parte.Valor(expr, conversion, formato) => self.idioma.con_formato(self, si conversion == "r" || conversion == "a" {
+            self.idioma.como_repr(self, self.expr(expr))
+        } sino si conversion == "s" {
+            self.idioma.como_texto(self, self.expr(expr))
+        } sino {
+            self.expr(expr)
+        }, formato)
+    })
+
+    # ---------- Acciones como valores ----------
+    # 'lambda x: x + 1'. Los tipos son los de quien la va a llamar, si se saben.
+    accion anonima(self, funcion: Funcion, tipos: [Tipo]) -> Codigo {
+        si len(funcion.cuerpo) > 0 { dar self.anonima_con_cuerpo(funcion, tipos) }
+        fijo nombres = {}
+        fijo escritos: [text] = []
+        bucle i, p en funcion.parametros {
+            fijo nombre = nombres_de(p.nombre)[0]
+            nombres[nombre] = self.tipo_del_dato(p, tipos[i] ?? NADA_AUN)
+            push(escritos, nombre_libre(nombre))
+            si p.defecto != nulo || p.clase != "" { self.nota("una acción anónima de Umbrix no tiene valores por defecto ni parámetros variables") }
+        }
+        push(self.ambito().tapados, nombres)
+        self.como_orden()
+        fijo valor = self.expr(funcion.valor ?? Ex.Nada)
+        pop(self.ambito().tapados)
+        dar cod("{_cabeza_anonima(escritos)} => {si valor.t == "" { "nulo" } sino { valor.t }}", Tipo { n: "accion anonima", d: [valor.tipo], nombre: text(len(escritos)) }, 0)
+    }
+
+    accion tipo_del_dato(self, p: Parametro, dado: Tipo) -> Tipo {
+        fijo anotado = self.idioma.tipo_anotado(self, p.tipo)
+        dar si dado.n != "-" && dado.n != "?" { dado } sino si anotado.n != "-" { anotado } sino { dado }
+    }
+
+    # Una acción sin nombre con varias órdenes. En 'funcion.nombre' viene lo que la distingue.
+    accion anonima_con_cuerpo(self, funcion: Funcion, tipos: [Tipo]) -> Codigo {
+        fijo id = "{funcion.nombre}.{self.numero}"
+        fijo propios = parametros_de(funcion)
+        bucle i, p en funcion.parametros {
+            fijo nombre = nombres_de(p.nombre)[0]
+            self.anotar("{id}:{nombre}", self.tipo_del_dato(p, tipos[i] ?? NADA_AUN))
+            si p.defecto != nulo || p.clase != "" { self.nota("una acción anónima de Umbrix no tiene valores por defecto ni parámetros variables") }
+        }
+        fijo antes = self.hoja
+        self.hoja = Hoja {}
+        fijo ajenas = declaradas_afuera(funcion.cuerpo)
+        push(self.ambitos, Ambito {
+            id: id, plan: self.plan_de(id, funcion.cuerpo, [...propios, ...ajenas]), funcion: funcion, parametros: propios, globales: ajenas, clase: "",
+            genera: produce(funcion.cuerpo)
+        })
+        self.definir_acciones(funcion.cuerpo)
+        fijo cambiados = filter(propios, \p => escribe_en(funcion.cuerpo, p))
+        self.cuerpo_de_accion("{_cabeza_anonima(map(propios, nombre_libre))} \{", funcion.cuerpo, \() {
+            bucle cambiado en cambiados { self.poner("dato {nombre_libre(cambiado)}: any = {nombre_libre(cambiado)}") }
+        })
+        pop(self.ambitos)
+        si !siempre_sale(funcion.cuerpo) { self.anotar("{id}=", Tipo { n: "nulo", vacio: "undefined" }) }
+        fijo escrito = self.hoja.texto()
+        self.hoja = antes
+        dar cod(escrito, Tipo { n: "accion anonima", d: [self.sabido("{id}=")], nombre: text(len(propios)) }, 0)
+    }
+
+    accion resultado_de(self, clase: text, metodo: text) -> Tipo {
+        fijo suyo = self.clases[clase].busca(metodo)
+        dar si suyo == nulo { CUALQUIERA } sino { self.sabido("{suyo.id}=") }
+    }
+
+    # Los datos de una llamada a una acción del programa, que además dicen de qué tipo son sus
+    # parámetros.
+    accion argumentos(self, funcion: Funcion, id: text, datos: [Ex], con_nombre: [Par], es_metodo: bool) -> text {
+        fijo parametros = si es_metodo { cortar(funcion.parametros, 1) } sino { funcion.parametros }
+        fijo escritos: [text] = []
+        fijo sobran: [Ex] = []
+        dato i = 0
+        fijo hay_resto = len(filter(parametros, \p => p.clase == "*")) > 0
+        bucle dato_ en datos {
+            fijo parametro = parametros[i] ?? nulo
+            si parametro == nulo || parametro.clase != "" || (hay_resto && es_resto(dato_)) {
+                push(sobran, dato_)
+                seguir
+            }
+            si es_resto(dato_) {
+                fijo lista = self.idioma.como_lista(self, sin_asterisco(dato_))
+                bucle p en cortar(parametros, i) { self.anotar("{id}:{nombres_de(p.nombre)[0]}", elemento_de(lista.tipo)) }
+                push(escritos, "...{con_fuerza(lista, 100)}")
+                seguir
+            }
+            fijo clave = "{id}:{nombres_de(parametro.nombre)[0]}"
+            fijo codigo = self.idioma.accion_o_valor(self, dato_, self.sabido(clave))
+            self.anotar(clave, codigo.tipo)
+            # Si la acción llena la lista que recibe, también se sabe algo de quien la dio.
+            si contains(["lista", "mapa", "conjunto"], codigo.tipo.n) && codigo.tipo.n == (self.sabido(clave)).n {
+                self.aprender(dato_, self.tipos[clave])
+            }
+            push(escritos, codigo.t)
+            i += 1
+        }
+        # '*args' recibe una lista con los que sobran.
+        si hay_resto {
+            fijo resto = filter(parametros, \p => p.clase == "*")[0]
+            fijo lista = si len(sobran) == 1 && es_resto(sobran[0]) { self.idioma.como_lista(self, sin_asterisco(sobran[0])) } sino { self.lista(sobran, NADA_AUN) }
+            self.anotar("{id}:{nombres_de(resto.nombre)[0]}", lista_de(lista.tipo.dentro()))
+            # Un parámetro que se saltó, antes de los que sobran.
+            si i < posicion(map(parametros, \p => p.clase), "*") && len(sobran) > 0 { self.nota("esta llamada mezcla '*' con otros datos: revisa cuál recibe cada parámetro") }
+            si len(sobran) > 0 {
+                fijo le_toca = len(escritos) == posicion(map(parametros, \p => p.clase), "*")
+                push(escritos, si le_toca { lista.t } sino { "{nombre_libre(nombres_de(resto.nombre)[0])}: {lista.t}" })
+            }
+        } sino si len(sobran) > 0 {
+            self.nota("esta llamada da más datos de los que la acción recibe")
+        }
+        fijo nombres_propios = map(filter(parametros, \p => p.clase == ""), \p => nombres_de(p.nombre)[0])
+        fijo mapa_final = filter(parametros, \p => p.clase == "**")
+        fijo extras: [text] = []
+        bucle par en con_nombre {
+            si par.clave == nulo {
+                si len(mapa_final) > 0 { push(extras, "...{con_fuerza(self.expr(par.valor), 100)}") } sino { push(escritos, self.raro("un '**' en esta llamada").t) }
+                seguir
+            }
+            fijo nombre = nombre_de_par(par)
+            fijo clave = "{id}:{nombre}"
+            fijo codigo = self.idioma.accion_o_valor(self, par.valor, self.sabido(clave))
+            si contains(nombres_propios, nombre) {
+                self.anotar(clave, codigo.tipo)
+                push(escritos, "{nombre_libre(nombre)}: {codigo.t}")
+            } sino {
+                push(extras, "{nombre}: {codigo.t}")
+            }
+        }
+        si len(mapa_final) > 0 && len(extras) > 0 {
+            push(escritos, "{nombre_libre(nombres_de(mapa_final[0].nombre)[0])}: \{ {join(extras, ", ")} \}")
+        } sino si len(extras) > 0 {
+            self.nota("esta llamada da nombres que la acción no tiene")
+        }
+        dar join(escritos, ", ")
+    }
+
+    accion del_padre(self, metodo: text, datos: [Ex], con_nombre: [Par]) -> Codigo {
+        fijo metodos = filter(self.ambitos, \a => a.clase != "")
+        si len(metodos) == 0 { dar self.raro("'super()' fuera de una clase") }
+        fijo suyo = self.clases[metodos[0].clase].versiones["{metodos[0].origen}.{metodo}"] ?? nulo
+        si suyo == nulo {
+            # 'object' no hace nada al preparar un objeto.
+            si metodo == "__init__" { dar cod("nulo", Tipo { n: "vacio" }) }
+            dar self.raro("'super().{metodo}()'")
+        }
+        dar cod("self.{suyo.escrito}({self.argumentos(suyo.funcion, suyo.id, datos, con_nombre, verdadero)})", self.sabido("{suyo.id}="))
+    }
+
+    # ---------- match ----------
+    accion elige(self, sujeto: Ex, casos: [Caso]) {
+        fijo valor = self.expr(sujeto)
+        self.hoja.bloque("segun {valor.t} \{", \() {
+            bucle i, caso en casos {
+                self.linea = caso.linea
+                fijo nombres = {}
+                # 'case x if x > 5': Umbrix no le da nombre al valor entero, que ya tiene uno.
+                fijo suelto = segun caso.patron { Ex.Nombre(nombre) si nombre != "_" => nombre, _ => "" }
+                fijo patron = si suelto != "" { "_" } sino { self.patron(caso.patron, valor.tipo, nombres) }
+                si suelto != "" { nombres[suelto] = valor.tipo }
+                push(self.ambito().tapados, nombres)
+                fijo pedida = si caso.condicion != nulo && suelto != "" { cambiar_nombre(caso.condicion, suelto, sujeto) } sino { caso.condicion }
+                fijo condicion = si pedida == nulo { "" } sino { " si {self.condicion(pedida).t}" }
+                self.bloque("{patron}{condicion} => \{", caso.cuerpo, "caso{i}", \() {
+                    si suelto != "" { self.poner("fijo {nombre_libre(suelto)} = {valor.t}") }
+                })
+                pop(self.ambito().tapados)
+            }
+            si len(casos) == 0 || !atrapa_todo(casos[len(casos) - 1]) { self.poner("_ => \{\}") }
+        })
+    }
+
+    accion patron(self, patron: Ex, tipo: Tipo, nombres: map) -> text => segun patron {
+        Ex.Nombre("_") => "_"
+        Ex.Nombre(nombre) => self.anotar_patron(nombre, CUALQUIERA, nombres)
+        Ex.Lista(varios) | Ex.Tupla(varios) => "[{join(map(varios, \p => self.patron(p, CUALQUIERA, nombres)), ", ")}]"
+        Ex.Esparcido(Ex.Nombre("_"), _) => "..."
+        Ex.Esparcido(Ex.Nombre(nombre), _) => "..." + self.anotar_patron(nombre, lista_de(CUALQUIERA), nombres)
+        Ex.Binaria(izq, "|", der) => "{self.patron(izq, tipo, nombres)} | {self.patron(der, tipo, nombres)}"
+        Ex.Mapa(entradas) => "\{ {join(map(entradas, \e => "{self.expr(e.clave ?? Ex.Nada).t}: {self.patron(e.valor, CUALQUIERA, nombres)}"), ", ")} \}"
+        Ex.Llamada(_, _, _, _) => self.raro("un 'case' con una clase").t
+        _ => self.expr(patron).t
+    }
+
+    accion anotar_patron(self, nombre: text, tipo: Tipo, nombres: map) -> text {
+        nombres[nombre] = tipo
+        dar nombre_libre(nombre)
+    }
+
+    accion sin_nombre_de_error(self, nombre: text) {
+        fijo renglones = self.hoja.renglones
+        dato inicio = len(renglones) - 1
+        bucle mientras !contains(renglones[inicio], "\} si_falla {nombre} \{") { inicio -= 1 }
+        fijo adentro = join(cortar(renglones, inicio + 1), "\n")
+        si !regex.is_match("\\b{nombre}\\b", adentro) {
+            renglones[inicio] = replace(renglones[inicio], "si_falla {nombre} \{", "si_falla \{")
+        }
+    }
+
+    accion nombre_de_error(self, atrapados: [Atrapa]) -> text {
+        bucle atrapa en atrapados { si atrapa.nombre != nulo { dar atrapa.nombre } }
+        dar "motivo"
+    }
+
+    # ---------- Objetos ----------
+    accion crear(self, clase: any, datos: [Ex], con_nombre: [Par]) -> Codigo {
+        fijo tipo = Tipo { n: "clase", nombre: clase.nombre }
+        fijo nombre = nombre_libre(clase.nombre)
+        si clase.es_error { dar cod(self.idioma.error_de(self, Ex.Llamada(Ex.Nombre(clase.nombre), datos, con_nombre, falso)), Tipo { n: "error" }) }
+        si clase.es_enum { dar self.raro("buscar una opción por su valor") }
+        si clase.forma == "crear" {
+            dar cod("{clase.creador}({self.argumentos(clase.inicio.funcion, clase.inicio.id, datos, con_nombre, verdadero)})", tipo)
+        }
+        # 'Persona \{ nombre: "Ana" \}'
+        fijo parametros = filter(clase.campos, \x => x.se_da)
+        fijo dados: [text] = []
+        bucle i, dato_ en datos {
+            si es_resto(dato_) || i >= len(parametros) { dar self.raro("crear '{clase.nombre}' con estos datos") }
+            push(dados, self.campo_dado(clase, parametros[i], dato_))
+        }
+        bucle par en con_nombre {
+            fijo campo = filter(parametros, \x => par.clave != nulo && x.parametro == nombre_de_par(par))
+            si len(campo) == 0 { dar self.raro("crear '{clase.nombre}' con estos datos") }
+            push(dados, self.campo_dado(clase, campo[0], par.valor))
+        }
+        dar cod(si len(dados) == 0 { "{nombre} \{\}" } sino { "{nombre} \{ {join(dados, ", ")} \}" }, tipo)
+    }
+
+    accion campo_dado(self, clase: any, campo: any, valor: Ex) -> text {
+        fijo clave = "{self.clase_con(clase.nombre, campo.nombre)}.{campo.nombre}"
+        fijo codigo = self.idioma.accion_o_valor(self, valor, self.sabido(clave))
+        self.anotar(clave, codigo.tipo)
+        si clase.inicio != nulo { self.anotar("{clase.inicio.id}:{campo.parametro}", codigo.tipo) }
+        dar "{nombre_de_campo(campo.nombre)}: {codigo.t}"
+    }
+
+    accion define_error(self, clase: any) {
+        si clase.inicio == nulo {
+            si self.hoja.renglones == [] { self.poner("# El error '{clase.nombre}' se reconoce por su nombre.") }
+            dar
+        }
+        # Lo que se le pasa a Exception es su mensaje.
+        fijo funcion = clase.inicio.funcion
+        fijo mensaje = mensaje_del_padre(funcion.cuerpo)
+        push(self.ambitos, Ambito { id: clase.inicio.id, plan: Plan {}, parametros: parametros_de(funcion) })
+        fijo escritos = map(cortar(funcion.parametros, 1), \p => self.parametro(p, clase.inicio.id, funcion))
+        fijo codigo = si mensaje == nulo { cod("\"\"", TEXTO) } sino { self.idioma.como_texto(self, self.expr(mensaje)) }
+        fijo texto = plantilla(["{clase.nombre}: ", codigo]).t
+        # Un error de Umbrix es un texto: sus otros datos van aparte.
+        fijo datos: [text] = []
+        bucle orden en funcion.cuerpo {
+            segun orden.clase {
+                Or.Asigna([Ex.Campo(Ex.Nombre("self"), nombre, _)], "=", valor, _, _) si valor != nulo && !contains(["name", "message"], nombre) => push(datos, "{nombre}: {self.expr(valor).t}")
+                _ => {}
+            }
+        }
+        si len(datos) > 0 { self.ayuda = verdadero }
+        self.poner("accion mensaje_de_{clase.nombre}({join(escritos, ", ")}) -> text => {si len(datos) == 0 { texto } sino { "{self.idioma.prefijo}error_con_datos({texto}, \{ {join(datos, ", ")} \})" }}")
+        pop(self.ambitos)
+    }
+
+    accion atiende(self, atrapados: [Atrapa], nombre: text) {
+        dato abierto = falso
+        dato atrapa_todo = falso
+        bucle i, atrapa en atrapados {
+            fijo clases = map(atrapa.clases, nombre_de_clase)
+            fijo todas = len(clases) == 0 || contains(clases, "Exception") || contains(clases, "BaseException")
+            atrapa_todo = atrapa_todo || todas
+            fijo condicion = self.idioma.es_de_clase(self, nombre, clases)
+            push(self.ambito().tapados, si atrapa.nombre == nulo { {} } sino { con_uno(atrapa.nombre, Tipo { n: "error" }) })
+            fijo otro_nombre = si atrapa.nombre == nulo { nombre } sino { nombre_libre(atrapa.nombre) }
+            fijo primero = \() { si otro_nombre != nombre { self.poner("fijo {otro_nombre} = {nombre}") } }
+            si todas && !abierto {
+                primero()
+                self.en_bloque("atrapa{i}", \() { self.ordenes(atrapa.cuerpo) })
+            } sino si len(atrapados) == 1 {
+                self.poner("si !{condicion} \{ fallar({nombre}) \}")
+                primero()
+                self.en_bloque("atrapa{i}", \() { self.ordenes(atrapa.cuerpo) })
+                atrapa_todo = verdadero
+            } sino {
+                si abierto { pop(self.hoja.renglones) }
+                fijo cierre = si abierto { "\} sino " } sino { "" }
+                self.bloque(cierre + (si todas { "\{" } sino { "si {condicion} \{" }), atrapa.cuerpo, "atrapa{i}", primero)
+                abierto = verdadero
+            }
+            pop(self.ambito().tapados)
+        }
+        si !atrapa_todo && abierto {
+            pop(self.hoja.renglones)
+            self.hoja.bloque("\} sino \{", \() { self.poner("fallar({nombre})") }, "\}")
+        }
+    }
+
+    # range(…) es un rango de Umbrix.
+    accion rango_de(self, datos: [Ex]) -> Codigo {
+        fijo codigos = map(datos, \d => self.expr(d))
+        fijo [desde, hasta] = si len(codigos) == 1 { [cod("0", ENTERO), codigos[0]] } sino { [codigos[0], codigos[1]] }
+        fijo escrito = "{con_fuerza(desde, 60)}..{con_fuerza(hasta, 61)}"
+        si len(codigos) < 3 { dar cod(escrito, lista_de(ENTERO), 60) }
+        dar cod("{escrito} paso {con_fuerza(codigos[2], 90)}", lista_de(ENTERO), 1)
+    }
+}

@@ -1,15 +1,18 @@
 //! HTTP client on top of the `curl` program, present in every supported system.
 
 use crate::native_crypto;
+use crate::permissions;
+use crate::server;
 use crate::stdlib::{run_with_input, to_json};
 use crate::value::Value;
 use crate::value_map::ValueMap;
 use std::cell::RefCell;
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::time::Instant;
 use umbrix_ast::Span;
 
 pub struct Reply {
@@ -53,9 +56,11 @@ fn quote(s: &str) -> String {
     out
 }
 
-/// Sends a request. A body that is not a text travels as JSON. The settings reach curl
-/// through its standard input, so keys and data never show up in the process list or hit
-/// argument limits.
+/// Longest chain of redirects that is followed.
+const MAX_REDIRECTS: usize = 20;
+
+/// Sends a request and follows its redirects. Not curl: it would give the keys of a site to
+/// another one, and a confined program has to be allowed to go to each address.
 pub fn request(
     method: &str,
     url: &str,
@@ -63,6 +68,96 @@ pub fn request(
     headers: Option<&Value>,
     timeout_secs: Option<f64>,
 ) -> Result<Reply, String> {
+    let started = Instant::now();
+    let mut method = method.to_ascii_uppercase();
+    let mut url = url.to_string();
+    let mut headers = headers.cloned();
+    let mut body = body;
+    for _ in 0..=MAX_REDIRECTS {
+        permissions::may_connect(&url)?;
+        let left = timeout_secs.map(|t| t - started.elapsed().as_secs_f64());
+        let reply = send(&method, &url, body, headers.as_ref(), left)?;
+        let to = match reply.headers.get("location") {
+            Some(Value::Text(to)) if matches!(reply.status, 301 | 302 | 303 | 307 | 308) => to.clone(),
+            _ => return Ok(reply),
+        };
+        // What was sent already arrived, except when the answer asks to send it there.
+        let is_done = match reply.status {
+            303 => method != "HEAD",
+            301 | 302 => method == "POST",
+            _ => false,
+        };
+        if is_done {
+            method = "GET".into();
+            body = None;
+            headers = headers.map(|h| only(h, |name| !name.starts_with("content-")));
+        }
+        let next = follow(&url, &to);
+        if site_of(&next) != site_of(&url) {
+            headers = headers.map(|h| only(h, |name| FOR_ANYONE.contains(&name)));
+        }
+        url = next;
+    }
+    Err(format!("demasiadas redirecciones (más de {})", MAX_REDIRECTS))
+}
+
+/// The address that a redirect means, from the one that gave it.
+fn follow(from: &str, to: &str) -> String {
+    let (scheme, rest) = from.split_once("://").unwrap_or(("http", from));
+    let (host, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    if to.contains("://") {
+        to.into()
+    } else if to.starts_with("//") {
+        format!("{scheme}:{to}")
+    } else if to.starts_with('/') {
+        format!("{scheme}://{host}{to}")
+    } else if to.starts_with('?') {
+        format!("{scheme}://{host}{path}{to}")
+    } else {
+        let folder = path.rfind('/').map_or("/", |at| &path[..=at]);
+        format!("{scheme}://{host}{folder}{to}")
+    }
+}
+
+fn site_of(url: &str) -> &str {
+    let after = url.find("://").map_or(0, |at| at + 3);
+    let end = url[after..].find(['/', '?', '#']).map_or(url.len(), |at| after + at);
+    &url[..end]
+}
+
+/// The headers that another site may see. Any other could be a key, whatever its name.
+const FOR_ANYONE: [&str; 9] = [
+    "accept",
+    "accept-language",
+    "cache-control",
+    "content-language",
+    "content-type",
+    "if-modified-since",
+    "if-none-match",
+    "range",
+    "user-agent",
+];
+
+/// The headers whose name, in lower case, passes.
+fn only(headers: Value, passes: impl Fn(&str) -> bool) -> Value {
+    let Value::Map(all) = &headers else {
+        return headers;
+    };
+    let all = all.borrow();
+    let kept = all.iter().filter(|(k, _)| passes(&k.to_ascii_lowercase()));
+    Value::map(kept.map(|(k, v)| (k.clone(), v.clone())).collect())
+}
+
+/// What curl reads from its standard input: keys and data never show up in the process
+/// list or hit argument limits. A body that is not a text travels as JSON.
+fn settings(
+    method: &str,
+    url: &str,
+    body: Option<&Value>,
+    headers: Option<&Value>,
+    timeout_secs: Option<f64>,
+) -> Result<String, String> {
     let method = method.to_ascii_uppercase();
     if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
         return Err(format!("Método HTTP inválido: '{}'", method));
@@ -94,6 +189,10 @@ pub fn request(
             if line.contains(['\r', '\n']) {
                 return Err(format!("la cabecera '{}' contiene saltos de línea", k));
             }
+            // With '@' first, curl would read the headers from a file.
+            if !server::valid_header_name(k) {
+                return Err(format!("'{}' no sirve como nombre de una cabecera", k));
+            }
             has_content_type |= k.eq_ignore_ascii_case("content-type");
             config.push_str(&format!("header = {}\n", quote(&line)));
         }
@@ -108,15 +207,32 @@ pub fn request(
         };
         config.push_str(&format!("data-raw = {}\n", quote(&text)));
     }
+    Ok(config)
+}
+
+/// Sends one request.
+fn send(
+    method: &str,
+    url: &str,
+    body: Option<&Value>,
+    headers: Option<&Value>,
+    timeout_secs: Option<f64>,
+) -> Result<Reply, String> {
+    let config = settings(method, url, body, headers, timeout_secs)?;
+    let method = method.to_ascii_uppercase();
 
     // The headers go to their own file: in the output they could not be told from a body
     // that happens to look like them.
     let headers_file =
         std::env::temp_dir().join(format!("umbrix_http_{}", native_crypto::uuid_v4()?));
     create_private(&headers_file).map_err(|e| e.to_string())?;
+    let mut curl = Command::new("curl");
+    if permissions::active().is_some() {
+        // Not even the settings of the person, which may change where it connects.
+        curl.arg("-q");
+    }
     let result = run_with_input(
-        Command::new("curl")
-            .args(["-sSL", "--globoff", "--proto", "=http,https", "-D"])
+        curl.args(["-sS", "--globoff", "--proto", "=http,https", "-D"])
             .arg(&headers_file)
             .args(["-K", "-"]),
         &config,
@@ -137,6 +253,96 @@ pub fn request(
             String::from_utf8_lossy(&out.stdout).into_owned()
         },
     })
+}
+
+/// Longest line and longest answer that are kept in memory.
+const MAX_LINE: u64 = 8 * 1024 * 1024;
+const MAX_BODY: u64 = 64 * 1024 * 1024;
+
+/// Sends a request and gives each line of a good answer to `on_line` as soon as it arrives,
+/// until it says no. Without `on_line`, or when the server refuses, the reply brings the
+/// whole body. Redirects are not followed: the keys are for this address and no other.
+pub fn stream<E>(
+    method: &str,
+    url: &str,
+    body: Option<&Value>,
+    headers: Option<&Value>,
+    timeout_secs: Option<f64>,
+    mut on_line: Option<&mut dyn FnMut(String) -> Result<bool, E>>,
+) -> Result<Result<Reply, E>, String> {
+    let config = settings(method, url, body, headers, timeout_secs)?;
+    let headers_file =
+        std::env::temp_dir().join(format!("umbrix_http_{}", native_crypto::uuid_v4()?));
+    create_private(&headers_file).map_err(|e| e.to_string())?;
+    let read_head = || parse_head(&String::from_utf8_lossy(&fs::read(&headers_file).unwrap_or_default()));
+    let mut work = || -> Result<Result<Reply, E>, String> {
+        let mut curl = Command::new("curl");
+        if permissions::active().is_some() {
+            permissions::may_connect(url)?;
+            // Confined: not even the settings of the person, which may change where it connects.
+            curl.arg("-q");
+        }
+        let mut child = curl
+            .args(["-sSN", "--globoff", "--proto", "=http,https", "-D"])
+            .arg(&headers_file)
+            .args(["-K", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // curl reads all its settings before it writes anything.
+            stdin.write_all(config.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        let mut output = io::BufReader::new(child.stdout.take().expect("asked for above"));
+        let mut kept = Vec::new();
+        let mut line = Vec::new();
+        let mut is_good = None;
+        loop {
+            line.clear();
+            let read = (&mut output).take(MAX_LINE).read_until(b'\n', &mut line);
+            if read.map_err(|e| e.to_string())? == 0 {
+                break;
+            }
+            // The headers are complete when the body begins.
+            let is_good = *is_good.get_or_insert_with(|| (200..300).contains(&read_head().0));
+            let Some(on_line) = on_line.as_mut().filter(|_| is_good) else {
+                kept.extend_from_slice(&line);
+                if kept.len() as u64 > MAX_BODY {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("la respuesta es demasiado grande".into());
+                }
+                continue;
+            };
+            let text = String::from_utf8_lossy(&line);
+            let goes_on = on_line(text.trim_end_matches(['\r', '\n']).to_string());
+            if !matches!(goes_on, Ok(true)) {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Err(e) = goes_on {
+                    return Ok(Err(e));
+                }
+                let (status, headers) = read_head();
+                let body = String::new();
+                return Ok(Ok(Reply { status, headers, body }));
+            }
+        }
+        let mut problem = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = stderr.read_to_string(&mut problem);
+        }
+        if !child.wait().map_err(|e| e.to_string())?.success() {
+            return Err(problem.trim().to_string());
+        }
+        let (status, headers) = read_head();
+        let body = String::from_utf8_lossy(&kept).into_owned();
+        Ok(Ok(Reply { status, headers, body }))
+    };
+    let result = work();
+    let _ = fs::remove_file(&headers_file);
+    result
 }
 
 /// The answer may bring the keys of a session: nobody else in this computer may read them.
@@ -189,6 +395,25 @@ mod tests {
         assert!(create_private(&path).is_err(), "no debe usar un archivo de otro");
         fs::remove_file(&path).unwrap();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn redirects_start_where_they_are() {
+        for (from, to, expected) in [
+            ("http://a.cl/x/y?z", "/b", "http://a.cl/b"),
+            ("http://a.cl/x/y?z=/1", "b?c", "http://a.cl/x/b?c"),
+            ("http://a.cl", "b", "http://a.cl/b"),
+            ("http://a.cl?x", "?y", "http://a.cl?y"),
+            ("https://a.cl/x", "//b.cl/c", "https://b.cl/c"),
+            ("https://a.cl/x", "http://b.cl", "http://b.cl"),
+        ] {
+            assert_eq!(follow(from, to), expected);
+        }
+        assert_eq!(site_of("https://a.cl:8/x/y"), "https://a.cl:8");
+        assert_eq!(site_of("https://a.cl"), "https://a.cl");
+        let headers = [("X-Api-Key", Value::Int(1)), ("Accept", Value::Int(2))];
+        let kept = only(Value::map(headers.into()), |name| FOR_ANYONE.contains(&name));
+        assert_eq!(kept.to_string(), "{ Accept: 2 }");
     }
 
     #[test]

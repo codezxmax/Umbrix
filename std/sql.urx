@@ -5,12 +5,130 @@
   Usa la copia de SQLite que incluyen Windows 10/11, macOS y casi todos los Linux. Si no la
   encuentra, recurre a Python.
 
-  Nunca pegues datos de usuarios dentro del SQL. Usa las versiones con parámetros:
-    sql_exec_params(DB, "INSERT INTO docs (titulo) VALUES (?)", [titulo])
+  Escribe las consultas con la etiqueta sql. Los datos viajan aparte, así que nada de lo que
+  escriba una persona puede cambiar la consulta:
+    sql_query(DB, sql"SELECT * FROM docs WHERE autor = {autor} AND id IN {lista}")
+    sql"INSERT INTO docs (titulo) VALUES ({titulo})".ejecutar(DB)
+
+  También se puede con un ? en el lugar de cada dato:
     sql_query_params(DB, "SELECT * FROM docs WHERE id = ?", [id])
 ###
 
 usar "std/interop"
+
+# Una consulta con sus datos aparte. La crea la etiqueta sql"...".
+estructura Consulta {
+    # Con un ? en el lugar de cada dato.
+    texto: text
+    datos: [any] = []
+
+    # Las filas, como mapas. Falla si la consulta tiene un error.
+    accion consultar(self, archivo_db: text) -> [any] => sqlite.query(archivo_db, self.texto, self.datos)
+
+    # Cuántas filas cambió.
+    accion ejecutar(self, archivo_db: text) -> int => sqlite.exec(archivo_db, self.texto, self.datos)
+
+    # Una consulta que se arma por partes: consulta + sql" ORDER BY fecha"
+    accion mas(self, otra: any) -> Consulta {
+        si type_of(otra) != "Consulta" => fallar("Solo se puede sumar sql\"...\" con sql\"...\"")
+        dar Consulta { texto: self.texto + otra.texto, datos: [...self.datos, ...otra.datos] }
+    }
+}
+
+# La etiqueta sql"...". Cada valor es un dato, nunca parte de la consulta:
+#   una lista            se vuelve (?, ?, ?), para usarla con IN
+#   otra sql"..."        se inserta con sus propios datos: sirve para condiciones opcionales
+#   sql_nombre(x)        el nombre de una tabla o de una columna, ya revisado
+accion sql(partes: [text], valores: [any]) -> Consulta {
+    _revisar_partes(partes)
+    fijo salida = [partes[0]]
+    fijo datos = []
+    bucle i, v en valores {
+        segun type_of(v) {
+            "Consulta" => {
+                push(salida, v.texto)
+                bucle x en v.datos { push(datos, x) }
+            }
+            "list" => {
+                fijo huecos = join(map(v, \_x => "?"), ", ")
+                # También sirve si los paréntesis ya están escritos: IN ({ids})
+                fijo con_parentesis = ends_with(trim(partes[i]), "(") && starts_with(trim(partes[i + 1]), ")")
+                push(salida, si con_parentesis { huecos } sino { "({huecos})" })
+                bucle x en v { push(datos, _dato(x)) }
+            }
+            _ => {
+                push(salida, "?")
+                push(datos, _dato(v))
+            }
+        }
+        push(salida, partes[i + 1])
+    }
+    dar Consulta { texto: join(salida, ""), datos: datos }
+}
+
+# El nombre de una tabla o de una columna que no se conoce al escribir el programa. Pasa la
+# lista de los que valen siempre que puedas:
+#   sql"SELECT * FROM notas ORDER BY {sql_nombre(req.query.orden, ["titulo", "fecha"])}"
+accion sql_nombre(nombre: text, permitidos: any = nulo) -> Consulta {
+    si permitidos != nulo && !contains(permitidos, nombre) {
+        fallar("'{nombre}' no está entre los nombres permitidos: {join(permitidos, ", ")}")
+    }
+    si len(nombre) > 128 || !regex.is_match("^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ_][\\wÁÉÍÓÚÜÑáéíóúüñ]*(\\.[A-Za-zÁÉÍÓÚÜÑáéíóúüñ_][\\wÁÉÍÓÚÜÑáéíóúüñ]*)?$", nombre) {
+        fallar("'{nombre}' no sirve como nombre de una tabla o de una columna: usa letras, números y _")
+    }
+    dar Consulta { texto: join(map(split(nombre, "."), \n => "\"{n}\""), ".") }
+}
+
+accion _dato(v: any) {
+    si contains(["map", "list", "act"], type_of(v)) {
+        fallar("En sql\"...\" no se puede guardar un valor de tipo '{type_of(v)}': conviértelo antes con json.stringify()")
+    }
+    dar v
+}
+
+# Las partes ya revisadas: las de cada sql"..." del programa son siempre las mismas.
+fijo _revisadas = {}
+
+# Un valor entre comillas no sería un dato sino la letra '?', y uno en un comentario, nada.
+accion _revisar_partes(partes: [text]) {
+    fijo clave = join(partes, "\0")
+    si contains(_revisadas, clave) => dar nulo
+    dato dentro = ""
+    bucle n, parte en partes {
+        si n > 0 && dentro != "" {
+            fallar(si dentro == "'" || dentro == "\"" {
+                "En sql\"...\" el valor va sin comillas alrededor: escribe nombre = \{nombre\}, y para buscar una parte, nombre LIKE \{\"%\" + algo + \"%\"\}"
+            } sino {
+                "En sql\"...\" un valor no puede ir dentro de un comentario ni de un nombre entre {dentro}"
+            })
+        }
+        fijo letras = split(parte, "")
+        bucle i, c en letras {
+            fijo dos = c + (letras[i + 1] ?? "")
+            si dentro == "" {
+                si c == "?" => fallar("En sql\"...\" no se escribe '?': pon el valor entre llaves")
+                dentro = si contains(["'", "\"", "`", "["], c) { c } sino si dos == "--" || dos == "/*" { dos } sino { "" }
+            } sino si dentro == "--" {
+                si c == "\n" { dentro = "" }
+            } sino si dentro == "/*" {
+                si c == "/" && i > 0 && letras[i - 1] == "*" { dentro = "" }
+            } sino si c == (si dentro == "[" { "]" } sino { dentro }) {
+                # Dos comillas seguidas la vuelven a abrir enseguida, así que no hacen falta más reglas.
+                dentro = ""
+            }
+        }
+    }
+    si dentro != "" && dentro != "--" => fallar("Falta cerrar {dentro} en sql\"...\"")
+    si len(_revisadas) >= 5000 { bucle k en claves(_revisadas) { quitar(_revisadas, k) } }
+    _revisadas[clave] = verdadero
+}
+
+accion _separada(consulta: any, params: any) -> map => segun type_of(consulta) {
+    "Consulta" si len(params) > 0 => fallar("sql\"...\" ya lleva sus datos: no agregues una lista")
+    "Consulta" => { texto: consulta.texto, datos: consulta.datos }
+    "text" => { texto: consulta, datos: params }
+    _ => fallar("Se esperaba una consulta, no '{type_of(consulta)}'")
+}
 
 accion __sql_nativo() -> bool => intentar(\() => sqlite.query(":memory:", "SELECT 1")).ok
 
@@ -26,27 +144,30 @@ accion __sql_resultado(intento: any) -> text =>
     si intento.ok { "OK" } sino { "[Error SQL] " + intento.error }
 
 # Ejecuta una o varias sentencias separadas por ';'. Devuelve "OK" o "[Error SQL] detalle".
-accion sql_exec(archivo_db: text, consulta: text) -> text {
+accion sql_exec(archivo_db: text, consulta: any) -> text {
+    si type_of(consulta) == "Consulta" => dar sql_exec_params(archivo_db, consulta, [])
     si __sql_nativo() => dar __sql_resultado(intentar(\() => sqlite.exec(archivo_db, consulta)))
     fijo script = __sql_script(archivo_db, "c.executescript(" + py_valor(consulta) + ")")
     dar __sql_resultado(intentar(\() => bridge python script))
 }
 
 # Ejecuta una sentencia sustituyendo cada '?' por el parámetro correspondiente.
-accion sql_exec_params(archivo_db: text, consulta: text, params: any) -> text {
-    si __sql_nativo() => dar __sql_resultado(intentar(\() => sqlite.exec(archivo_db, consulta, params)))
-    fijo script = __sql_script(archivo_db, "c.execute(" + py_valor(consulta) + ", " + py_valor(params) + ")")
+accion sql_exec_params(archivo_db: text, consulta: any, params: any) -> text {
+    fijo { texto, datos } = _separada(consulta, params)
+    si __sql_nativo() => dar __sql_resultado(intentar(\() => sqlite.exec(archivo_db, texto, datos)))
+    fijo script = __sql_script(archivo_db, "c.execute(" + py_valor(texto) + ", " + py_valor(datos) + ")")
     dar __sql_resultado(intentar(\() => bridge python script))
 }
 
 # Devuelve las filas como mapas. Si la consulta tiene un error, lo lanza: rescátalo con ??.
-accion sql_query_params(archivo_db: text, consulta: text, params: any) {
-    si __sql_nativo() => dar sqlite.query(archivo_db, consulta, params)
-    fijo script = __sql_script(archivo_db, "print(json.dumps([dict(r) for r in c.execute(" + py_valor(consulta) + ", " + py_valor(params) + ").fetchall()], default=str))")
+accion sql_query_params(archivo_db: text, consulta: any, params: any) {
+    fijo { texto, datos } = _separada(consulta, params)
+    si __sql_nativo() => dar sqlite.query(archivo_db, texto, datos)
+    fijo script = __sql_script(archivo_db, "print(json.dumps([dict(r) for r in c.execute(" + py_valor(texto) + ", " + py_valor(datos) + ").fetchall()], default=str))")
     dar json.parse(bridge python script)
 }
 
-accion sql_query(archivo_db: text, consulta: text) => sql_query_params(archivo_db, consulta, [])
+accion sql_query(archivo_db: text, consulta: any) => sql_query_params(archivo_db, consulta, [])
 
 # Todo lo que haga la acción en esa base se guarda junto, o nada si falla:
 #   sql_transaccion(DB, \ { sql_query_params(DB, "UPDATE ...", [a])

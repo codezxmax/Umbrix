@@ -18,7 +18,7 @@ accion site_exportar(carpeta_salida: text, nombre_sitio: text, paginas: any) {
         fijo html = ui_pagina(
             "{pag.titulo} · {nombre_sitio}",
             ui_navbar(nombre_sitio, pag.subtitulo ?? "Generado con Umbrix (.urx)", ui_badge("Umbrix Site"))
-                + pag.contenido,
+                + text(pag.contenido),
             pag.script ?? ""
         )
         fs.write(archivo, html)

@@ -1,0 +1,1394 @@
+###
+  Deja el árbol de un programa en JavaScript como lo espera conversor.urx: lo que JavaScript
+  escribe de una manera propia pasa a algo que también existe en los demás.
+
+  - 'for (let i = 0; i < n; i++)' recorre un rango si nada cambia 'i' ni 'n' adentro.
+  - '{ a, b } = objeto' son varias asignaciones, y 'x++' dentro de una expresión va aparte.
+  - Dos variables con el mismo nombre en bloques distintos pasan a tener nombres distintos.
+  - Las clases quedan con los nombres de método que entiende clases_python.urx.
+###
+
+usar "arbol"
+usar "ayudas"
+usar "javascript_sintaxis"
+usar "plan"
+
+# 'clases' son las de los otros archivos del programa.
+accion preparar_javascript(programa: ProgramaJs, clases: map = {}) -> [Orden] {
+    fijo preparador = _Preparador { clases: { ...clases, ...clases_escritas(programa.ordenes) } }
+    preparador.entrar(verdadero, [])
+    preparador.alcances[0].capturadas = _usados_adentro(programa.ordenes, falso)
+    dar preparador.ordenes(programa.ordenes, falso)
+}
+
+# La función que escribe un rango de enteros: 'desde', 'hasta' (sin llegar) y el paso.
+fijo RANGO = " rango"
+
+estructura _Alcance {
+    # Cómo se llama ahora cada variable de este bloque.
+    nombres: map = {},
+    es_accion: bool = falso,
+    # Todas las variables que declara una acción, también las de sus bloques.
+    propias: [text] = [],
+    # Los nombres que usan las acciones de adentro: dos bucles con 'i' no pueden compartirla.
+    capturadas: [text] = []
+}
+
+estructura _Preparador {
+    clases: map,
+    alcances: [_Alcance] = [],
+    # Qué es 'this' aquí.
+    esto: Ex = Ex.Raro("'this' fuera de una clase"),
+    clase: text = "",
+    anonimas: int = 0,
+    linea: int = 0,
+    # Lo que hay que hacer antes y después de la orden actual: 'x++' dentro de una expresión.
+    antes: [Orden] = [],
+    despues: [Orden] = [],
+    # Si aquí se puede adelantar algo: no dentro de 'a && x++', que quizás no se ejecuta.
+    se_puede: bool = falso,
+    leidos: [text] = [],
+    hubo_llamada: bool = falso,
+    # La orden actual no devuelve ni pregunta: lo de 'x++' puede ir después de ella.
+    va_despues: bool = falso
+
+    # ---------- Nombres ----------
+
+    accion entrar(self, es_accion: bool, nombres: [text]) {
+        push(self.alcances, _Alcance { es_accion: es_accion })
+        bucle nombre en nombres { self.declarar(nombre) }
+    }
+
+    accion salir(self) => pop(self.alcances)
+
+    accion vigente(self, nombre: text) -> text {
+        bucle alcance en reverse(self.alcances) { si contains(alcance.nombres, nombre) { dar alcance.nombres[nombre] } }
+        dar nombre
+    }
+
+    # Una variable nueva en este bloque. Si otra de la misma acción ya se llama así, cambia.
+    accion declarar(self, nombre: text) {
+        fijo actual = self.alcances[len(self.alcances) - 1]
+        si contains(actual.nombres, nombre) { dar }
+        fijo ocupados: [text] = []
+        bucle alcance en reverse(self.alcances) {
+            bucle suyo en valores(alcance.nombres) { push(ocupados, suyo) }
+            si alcance.es_accion { parar }
+        }
+        fijo accion_de = filter(self.alcances, \a => a.es_accion)
+        fijo suya = accion_de[len(accion_de) - 1]
+        si contains(suya.capturadas, nombre) { bucle otra en suya.propias { push(ocupados, otra) } }
+        dato nuevo = nombre
+        dato vez = 2
+        bucle mientras contains(ocupados, nuevo) {
+            nuevo = "{nombre}{vez}"
+            vez += 1
+        }
+        actual.nombres[nombre] = nuevo
+        push(suya.propias, nuevo)
+    }
+
+    # ---------- Órdenes ----------
+
+    accion hacer(self, clase: Or) -> Orden => Orden { clase: clase, linea: self.linea }
+
+    accion ordenes(self, varias: [Orden], con_alcance: bool = verdadero) -> [Orden] {
+        si con_alcance { self.entrar(falso, []) }
+        bucle orden en varias {
+            segun orden.clase {
+                Or.Asigna(destinos, _, _, _, clase) si contains(["let", "const", "enum"], clase) => { bucle nombre en nombres_de(destinos[0]) { self.declarar(nombre) } }
+                Or.Define(funcion) => self.declarar(funcion.nombre)
+                Or.DefineClase(definida) => self.declarar(definida.nombre)
+                Or.Importa(_, nombres, alias) => {
+                    si alias != nulo && alias != "" { self.declarar(alias) }
+                    bucle importado en nombres { self.declarar(importado.alias ?? importado.nombre) }
+                }
+                _ => {}
+            }
+        }
+        fijo todas: [Orden] = []
+        bucle orden en varias { bucle nueva en self.orden(orden) { push(todas, nueva) } }
+        si con_alcance { self.salir() }
+        dar todas
+    }
+
+    accion orden(self, orden: Orden) -> [Orden] {
+        self.linea = orden.linea
+        fijo antes = self.antes
+        fijo despues = self.despues
+        self.antes = []
+        self.despues = []
+        self.leidos = []
+        self.hubo_llamada = falso
+        self.se_puede = verdadero
+        self.va_despues = falso
+        fijo clases = self.clases_de(orden)
+        fijo todas = [...self.antes, ...map(clases, \c => Orden { clase: c, linea: orden.linea }), ...self.despues]
+        self.antes = antes
+        self.despues = despues
+        si len(todas) == 0 {
+            si len(orden.antes) == 0 && orden.al_lado == nulo { dar [] }
+            push(todas, Orden { clase: Or.Bloque([]), linea: orden.linea })
+        }
+        todas[0].antes = [...orden.antes, ...todas[0].antes]
+        todas[len(todas) - 1].al_lado = orden.al_lado
+        dar todas
+    }
+
+    accion clases_de(self, orden: Orden) -> [Or] {
+        segun orden.clase {
+            Or.Asigna(destinos, op, valor, tipo, clase) => dar self.asigna(destinos, op, valor, tipo, clase)
+            Or.Evalua(valor) => dar self.evalua(valor)
+            Or.Si(condicion, a, b) => {
+                fijo pregunta = self.condicion(condicion)
+                fijo entonces = self.aparte(\() => self.ordenes(a))
+                dar [Or.Si(pregunta, entonces, self.aparte(\() => self.ordenes(b)))]
+            }
+            Or.Mientras(condicion, cuerpo, _) => {
+                fijo pregunta = self.condicion(condicion)
+                fijo adentro = self.aparte(\() => self.ordenes(cuerpo))
+                si len(self.antes) == 0 { dar [Or.Mientras(pregunta, adentro, [])] }
+                # 'while (n-- > 0)': la pregunta hace algo cada vez.
+                fijo primero = [...self.antes, self.hacer(Or.Si(_contraria(pregunta), [self.hacer(Or.Parar)], []))]
+                self.antes = []
+                dar [Or.Mientras(Ex.Logico(verdadero), [...primero, ...adentro], [])]
+            }
+            Or.HazMientras(cuerpo, condicion) => {
+                fijo adentro = self.aparte(\() => self.ordenes(cuerpo))
+                fijo pregunta = self.condicion(condicion)
+                fijo salir = [...self.antes, self.hacer(Or.Si(_contraria(pregunta), [self.hacer(Or.Parar)], []))]
+                self.antes = []
+                dar [Or.Mientras(Ex.Logico(verdadero), [..._antes_de_seguir(adentro, salir), ...salir], [])]
+            }
+            Or.Recorre(destino, origen, cuerpo, _, que) => dar self.recorre(destino, origen, cuerpo, que)
+            Or.Cuenta(inicio, condicion, avance, cuerpo) => dar self.cuenta(inicio, condicion, avance, cuerpo)
+            Or.Define(funcion) => dar [Or.Define(self.funcion(funcion, self.vigente(funcion.nombre)))]
+            Or.DefineClase(definida) => dar [Or.DefineClase(self.define_clase(definida))]
+            Or.Devuelve(valor) => dar [Or.Devuelve(si valor == nulo { nulo } sino { self.expr(valor) })]
+            Or.Lanza(valor) => dar [Or.Lanza(si valor == nulo { nulo } sino { self.expr(valor) })]
+            Or.Intenta(cuerpo, atrapados, _, al_final) => {
+                fijo primero = self.aparte(\() => self.ordenes(cuerpo))
+                fijo suyos: [Atrapa] = []
+                bucle atrapa en atrapados {
+                    self.entrar(falso, [])
+                    si atrapa.nombre != nulo { self.declarar(atrapa.nombre) }
+                    fijo nombre = si atrapa.nombre == nulo { nulo } sino { self.vigente(atrapa.nombre) }
+                    push(suyos, Atrapa { clases: [], nombre: nombre, cuerpo: self.aparte(\() => self.ordenes(atrapa.cuerpo)) })
+                    self.salir()
+                }
+                dar [Or.Intenta(primero, suyos, [], self.aparte(\() => self.ordenes(al_final)))]
+            }
+            Or.Elige(sujeto, casos) => dar self.elige(sujeto, casos)
+            Or.Bloque(cuerpo) => {
+                si len(cuerpo) == 0 { dar [] }
+                dar [Or.Bloque(self.aparte(\() => self.ordenes(cuerpo)))]
+            }
+            _ => dar [orden.clase]
+        }
+    }
+
+    # Lo de adentro de un bloque tiene su propio antes y después.
+    accion aparte(self, adentro: accion()) {
+        fijo guardado = { antes: self.antes, despues: self.despues, linea: self.linea, puede: self.se_puede }
+        self.antes = []
+        self.despues = []
+        fijo resultado = adentro()
+        self.antes = guardado.antes
+        self.despues = guardado.despues
+        self.linea = guardado.linea
+        self.se_puede = guardado.puede
+        dar resultado
+    }
+
+    accion condicion(self, expr: Ex) -> Ex {
+        self.va_despues = falso
+        dar self.expr(expr, verdadero)
+    }
+
+    accion asigna(self, destinos: [Ex], op: text, valor: Ex?, tipo: TipoEscrito?, clase: text) -> [Or] {
+        self.va_despues = verdadero
+        si valor == nulo {
+            # 'let x;' vale undefined; 'var x;' no cambia lo que ya tenía.
+            dar [Or.Asigna(map(destinos, \d => self.destino(d)), "=", Ex.Nombre("undefined"), tipo, clase)]
+        }
+        si len(destinos) == 1 {
+            segun destinos[0] {
+                Ex.Nombre(nombre) => {
+                    segun valor {
+                        # 'const f = (a) => …' es una acción con nombre.
+                        Ex.Anonima(funcion) si clase == "const" => {
+                            fijo suya = Funcion {
+                                nombre: nombre, parametros: funcion.parametros, resultado: funcion.resultado, es_asincrona: funcion.es_asincrona, marcas: funcion.marcas,
+                                cuerpo: si funcion.valor == nulo { funcion.cuerpo } sino { [Orden { clase: Or.Devuelve(funcion.valor), linea: self.linea }] }
+                            }
+                            dar [Or.Define(self.funcion(suya, self.vigente(nombre)))]
+                        }
+                        Ex.Mapa(entradas) si _tiene_metodos(entradas) => {
+                            # Los métodos de un objeto escrito ahí mismo lo ven por su variable.
+                            fijo escrito = self.mapa(entradas, Ex.Nombre(self.vigente(nombre)))
+                            dar [Or.Asigna([self.destino(destinos[0])], "=", escrito, tipo, clase)]
+                        }
+                        _ => {}
+                    }
+                }
+                Ex.Campo(objeto, nombre, _) => {
+                    # 'module.exports = …' y 'exports.f = …': en Umbrix todo se puede usar desde otro archivo.
+                    si objeto == Ex.Nombre("module") && nombre == "exports" { dar self.exporta(valor) }
+                    # 'module.exports.default = …' repite lo mismo para quien usa 'import'.
+                    si objeto == _DE_MODULO && nombre == "default" || nombre == "__esModule" { dar [] }
+                    si objeto == Ex.Nombre("exports") || objeto == Ex.Campo(Ex.Nombre("module"), "exports", falso) {
+                        dar si valor == Ex.Nombre(nombre) { [] } sino { self.asigna([Ex.Nombre(nombre)], "=", valor, tipo, "const") }
+                    }
+                    si nombre == "length" {
+                        self.expr(valor)
+                        dar [Or.Borra([Ex.Llamada(Ex.Nombre(" largo"), [self.expr(objeto), self.expr(valor)], [], falso)])]
+                    }
+                }
+                _ => {}
+            }
+        }
+        si contains(["&&=", "||=", "??="], op) {
+            fijo destino = self.expr(destinos[0])
+            fijo nuevo = self.quizas(\() => self.expr(valor))
+            # 'x ??= 5' solo asigna si hace falta.
+            fijo condicion = segun op {
+                "&&=" => destino
+                "||=" => Ex.Unaria("!", destino)
+                _ => Ex.Compara(destino, [Comparado { op: "==", valor: Ex.Nada }])
+            }
+            dar [Or.Si(condicion, [self.hacer(Or.Asigna([destino], "=", nuevo, nulo, ""))], [])]
+        }
+        # El intercambio '[a, b] = [b, a]'.
+        fijo juntos = segun destinos {
+            [Ex.Lista(a)] => segun valor {
+                Ex.Lista(b) si len(a) == len(b) && len(filter([...a, ...b], es_resto)) == 0 && len(filter(a, \x => segun x { Ex.Nombre("undefined") | Ex.ConDefecto(_, _) => verdadero, _ => falso })) == 0 => [a, b]
+                _ => nulo
+            }
+            _ => nulo
+        }
+        si juntos != nulo {
+            fijo [a, b] = juntos
+            fijo valores = map(b, \x => self.expr(x))
+            dar [Or.Asigna([Ex.Tupla(map(a, \d => self.destino(d)))], "=", Ex.Tupla(valores), nulo, clase)]
+        }
+        fijo codigo = self.expr(valor)
+        dato salida: [Or] = []
+        bucle destino en destinos {
+            fijo desarma = segun destino { Ex.Lista(_) | Ex.Mapa(_) => verdadero, _ => falso }
+            si !desarma { seguir }
+            si len(destinos) > 1 { dar [Or.Evalua(Ex.Raro("repartir un valor en varias variables dentro de una cadena de asignaciones"))] }
+            dar self.desarma(destino, codigo, clase)
+        }
+        dar [Or.Asigna(map(destinos, \d => self.destino(d)), op, codigo, tipo, clase)]
+    }
+
+    accion destino(self, destino: Ex) -> Ex => segun destino {
+        Ex.Nombre(nombre) => Ex.Nombre(self.vigente(nombre))
+        _ => self.expr(destino)
+    }
+
+    # 'const { a, b: [c] = [] } = objeto' en órdenes simples.
+    accion desarma(self, destino: Ex, valor: Ex, clase: text) -> [Or] {
+        fijo todas: [Or] = []
+        dato origen = valor
+        fijo es_simple = segun valor { Ex.Nombre(_) => verdadero, _ => falso }
+        fijo cuantos = segun destino { Ex.Lista(v) => len(filter(v, \x => x != Ex.Nombre("undefined"))), Ex.Mapa(v) => len(v), _ => 1 }
+        si !es_simple && cuantos > 1 {
+            fijo nombre = self.temporal(segun destino { Ex.Mapa(_) => "datos", _ => "partes" })
+            push(todas, Or.Asigna([Ex.Nombre(nombre)], "=", valor, nulo, "const"))
+            origen = Ex.Nombre(nombre)
+        }
+        accion poner(suyo: Ex, dado: Ex) {
+            segun suyo {
+                Ex.Nombre("undefined") => {}
+                Ex.ConDefecto(adentro, defecto) => {
+                    # El valor por defecto es para 'undefined', no para 'null'.
+                    poner(adentro, Ex.Logica(dado, "??", self.expr(defecto)))
+                }
+                Ex.Lista(_) | Ex.Mapa(_) => { bucle otra en self.desarma(suyo, dado, clase) { push(todas, otra) } }
+                _ => push(todas, Or.Asigna([self.destino(suyo)], "=", dado, nulo, clase))
+            }
+        }
+        segun destino {
+            Ex.Lista(varios) => {
+                bucle i, suyo en varios {
+                    segun suyo {
+                        Ex.Esparcido(resto, _) => poner(resto, Ex.Llamada(Ex.Campo(origen, "slice", falso), [Ex.Entero(text(i))], [], falso))
+                        _ => poner(suyo, Ex.Indice(origen, Ex.Entero(text(i)), falso))
+                    }
+                }
+            }
+            Ex.Mapa(entradas) => {
+                fijo tomados: [Ex] = []
+                bucle entrada en entradas {
+                    fijo suya = entrada.clave
+                    si suya == nulo {
+                        poner(segun entrada.valor { Ex.Esparcido(x, _) => x, _ => entrada.valor }, Ex.Llamada(Ex.Nombre(" sin"), [origen, Ex.Lista(tomados)], [], falso))
+                        seguir
+                    }
+                    segun suya {
+                        Ex.Texto(nombre) => {
+                            push(tomados, suya)
+                            poner(entrada.valor, Ex.Campo(origen, nombre, falso))
+                        }
+                        _ => {
+                            fijo calculada = self.expr(suya)
+                            push(tomados, calculada)
+                            poner(entrada.valor, Ex.Indice(origen, calculada, falso))
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        dar todas
+    }
+
+    accion temporal(self, base: text) -> text {
+        self.anonimas += 1
+        fijo nombre = "{base}_{self.anonimas}"
+        self.declarar(nombre)
+        dar nombre
+    }
+
+    accion evalua(self, valor: Ex) -> [Or] {
+        self.va_despues = verdadero
+        segun valor {
+            # '"use strict"'
+            Ex.Texto(_) => dar []
+            Ex.Unaria("void", dentro) => dar self.evalua(dentro)
+            Ex.Unaria("delete", dentro) => dar [Or.Borra([self.expr(dentro)])]
+            Ex.Espera(dentro) => dar self.evalua(dentro)
+            # 'cond && f()' y 'cond ? f() : g()' como órdenes son un 'if'.
+            Ex.Logica(a, op, b) si op != "??" => {
+                fijo pregunta = self.condicion(a)
+                fijo hace = self.aparte(\() => self.orden(Orden { clase: orden_de_expresion(b)[0], linea: self.linea }))
+                dar [Or.Si(si op == "&&" { pregunta } sino { _contraria(pregunta) }, hace, [])]
+            }
+            Ex.Eleccion(a, b, c) => {
+                fijo pregunta = self.condicion(a)
+                fijo hace = \e => self.aparte(\() => self.orden(Orden { clase: orden_de_expresion(e)[0], linea: self.linea }))
+                dar [Or.Si(pregunta, hace(b), hace(c))]
+            }
+            # '(async () => { … })()'
+            Ex.Llamada(Ex.Anonima(funcion), datos, _, _) si funcion.valor == nulo => {
+                fijo nombre = self.temporal("principal")
+                fijo suya = Funcion {
+                    nombre: nombre, parametros: funcion.parametros, cuerpo: funcion.cuerpo, es_asincrona: funcion.es_asincrona, marcas: funcion.marcas
+                }
+                dar [Or.Define(self.funcion(suya, nombre)), Or.Evalua(Ex.Llamada(Ex.Nombre(nombre), self.varias(datos), [], falso))]
+            }
+            # 'lista.forEach(x => …)' es un bucle, si la acción no sale antes de otro bucle.
+            Ex.Llamada(Ex.Campo(objeto, "forEach", falso), [Ex.Anonima(funcion)], _, _) => {
+                fijo recorrido = self.por_cada(objeto, funcion)
+                si recorrido != nulo { dar recorrido }
+            }
+            _ => {}
+        }
+        fijo codigo = self.expr(valor)
+        dar segun codigo {
+            Ex.Nombre(_) si len(self.antes) + len(self.despues) > 0 => []
+            _ => [Or.Evalua(codigo)]
+        }
+    }
+
+    accion por_cada(self, objeto: Ex, funcion: Funcion) -> [Or]? {
+        si len(funcion.parametros) > 2 || len(funcion.parametros) == 0 || contains(funcion.marcas, "function") && usa_esto_en(funcion.cuerpo) { dar nulo }
+        fijo cuerpo = si funcion.valor == nulo { funcion.cuerpo } sino { map(orden_de_expresion(funcion.valor), \o => Orden { clase: o, linea: self.linea }) }
+        si _sale_dentro_de_un_bucle(cuerpo) { dar nulo }
+        si len(filter(funcion.parametros, \p => p.clase != "" || p.defecto != nulo)) > 0 { dar nulo }
+        fijo destinos = map(funcion.parametros, \p => p.nombre)
+        dar self.recorre(si len(destinos) == 1 { destinos[0] } sino { Ex.Tupla(destinos) }, objeto, map(cuerpo, _con_seguir), "cada")
+    }
+
+    # 'for (x of lista)', 'for (k in objeto)' y 'lista.forEach'.
+    accion recorre(self, destino: Ex, origen: Ex, cuerpo: [Orden], que: text) -> [Or] {
+        fijo de_donde = self.expr(origen)
+        self.entrar(falso, nombres_de(destino))
+        # '[clave, valor]' y '{ nombre }' se reparten al empezar cada vuelta.
+        fijo prologo: [Orden] = []
+        dato suyo = destino
+        segun destino {
+            Ex.Lista([Ex.Nombre(a), Ex.Nombre(b)]) si a != "undefined" && b != "undefined" => suyo = Ex.Tupla([Ex.Nombre(self.vigente(a)), Ex.Nombre(self.vigente(b))])
+            Ex.Lista(_) | Ex.Mapa(_) => {
+                fijo nombre = self.temporal(segun destino { Ex.Mapa(_) => "dato_", _ => "par" })
+                suyo = Ex.Nombre(nombre)
+                bucle o en self.desarma(destino, suyo, "const") { push(prologo, self.hacer(o)) }
+            }
+            Ex.Tupla(varios) => {
+                fijo suyos: [Ex] = []
+                bucle uno en varios {
+                    segun uno {
+                        Ex.Nombre(nombre) => push(suyos, Ex.Nombre(self.vigente(nombre)))
+                        _ => {
+                            fijo nombre = Ex.Nombre(self.temporal("dato_"))
+                            push(suyos, nombre)
+                            bucle o en self.desarma(uno, nombre, "const") { push(prologo, self.hacer(o)) }
+                        }
+                    }
+                }
+                suyo = Ex.Tupla(suyos)
+            }
+            _ => suyo = self.destino(destino)
+        }
+        fijo adentro = self.aparte(\() => self.ordenes(cuerpo))
+        self.salir()
+        dar [Or.Recorre(suyo, de_donde, [...prologo, ...adentro], [], que)]
+    }
+
+    accion cuenta(self, inicio: [Orden], condicion: Ex?, avance: [Ex], cuerpo: [Orden]) -> [Or] {
+        self.entrar(falso, [])
+        bucle o en inicio {
+            segun o.clase {
+                Or.Asigna(destinos, _, _, _, "let" | "const") => { bucle nombre en nombres_de(destinos[0]) { self.declarar(nombre) } }
+                _ => {}
+            }
+        }
+        fijo como_rango = _rango_de(inicio, condicion, avance, cuerpo)
+        si como_rango != nulo {
+            fijo previas = reducir(como_rango.previas, [], \todas, o => [...todas, ...map(self.aparte(\() => self.orden(o)), \x => x.clase)])
+            fijo nombre = Ex.Nombre(self.vigente(como_rango.nombre))
+            fijo datos = self.varias([como_rango.desde, como_rango.hasta, como_rango.paso, Ex.Logico(como_rango.incluye)])
+            fijo adentro = self.aparte(\() => self.ordenes(cuerpo))
+            self.salir()
+            dar [...previas, Or.Recorre(nombre, Ex.Llamada(Ex.Nombre(RANGO), datos, [], falso), adentro, [], "of")]
+        }
+        fijo primeras = reducir(inicio, [], \todas, o => [...todas, ...map(self.aparte(\() => self.orden(o)), \x => x.clase)])
+        fijo pasos = reducir(avance, [], \todas, e => [...todas, ...map(orden_de_expresion(e), \o => Orden { clase: o, linea: self.linea })])
+        fijo adentro = self.aparte(\() => self.ordenes(cuerpo))
+        fijo despues = self.aparte(\() => self.ordenes(pasos))
+        fijo pregunta = si condicion == nulo { Ex.Logico(verdadero) } sino { self.expr(condicion, verdadero) }
+        self.salir()
+        si len(self.antes) > 0 {
+            fijo primero = [...self.antes, self.hacer(Or.Si(_contraria(pregunta), [self.hacer(Or.Parar)], []))]
+            self.antes = []
+            dar [...primeras, Or.Mientras(Ex.Logico(verdadero), [...primero, ..._antes_de_seguir(adentro, despues), ...despues], [])]
+        }
+        dar [...primeras, Or.Mientras(pregunta, [..._antes_de_seguir(adentro, despues), ...despues], [])]
+    }
+
+    # 'switch': cada caso con su cuerpo, sin 'break'. Los que siguen de largo se juntan.
+    accion elige(self, sujeto: Ex, casos: [Caso]) -> [Or] {
+        dato valor = self.expr(sujeto)
+        fijo grupos: [map] = []
+        dato patrones: [Ex] = []
+        bucle i, caso en casos {
+            push(patrones, caso.patron)
+            fijo solo_comentarios = len(filter(caso.cuerpo, \o => o.clase != Or.Bloque([]))) == 0
+            si solo_comentarios && i < len(casos) - 1 { seguir }
+            # Sin 'break', sigue con el cuerpo del próximo caso.
+            fijo cuerpo = [...caso.cuerpo]
+            dato j = i + 1
+            bucle mientras j < len(casos) && !_termina_caso(cuerpo) {
+                bucle o en casos[j].cuerpo { push(cuerpo, o) }
+                j += 1
+            }
+            push(grupos, { patrones, cuerpo: _sin_break(cuerpo), linea: caso.linea })
+            patrones = []
+        }
+        fijo por_defecto = filter(grupos, \g => contains(g.patrones, Ex.Nombre("_")))
+        fijo los_demas = filter(grupos, \g => !contains(g.patrones, Ex.Nombre("_")))
+        si len(filter(grupos, \g => _para_adentro(g.cuerpo))) > 0 {
+            dar [Or.Evalua(Ex.Raro("un 'break' en medio de un caso de 'switch'"))]
+        }
+        accion cuerpo_de(grupo: map) -> [Orden] => self.aparte(\() => self.ordenes(_sin_un_bloque(grupo.cuerpo)))
+        fijo final = si len(por_defecto) == 0 { [] } sino { cuerpo_de(por_defecto[0]) }
+        fijo son_fijos = len(filter(los_demas, \g => len(filter(g.patrones, \p => !_es_literal(p))) > 0)) == 0
+        si son_fijos && len(los_demas) > 0 {
+            fijo nuevos = map(los_demas, \g => Caso {
+                patron: reducir(cortar(g.patrones, 1), g.patrones[0], \a, b => Ex.Binaria(a, "|", b)), condicion: nulo, cuerpo: cuerpo_de(g), linea: g.linea
+            })
+            si len(por_defecto) > 0 { push(nuevos, Caso { patron: Ex.Nombre("_"), condicion: nulo, cuerpo: final, linea: por_defecto[0].linea }) }
+            dar [Or.Elige(valor, nuevos)]
+        }
+        # Con otras cosas en los casos, es una cadena de 'if'.
+        fijo salida: [Or] = []
+        fijo es_simple = segun valor { Ex.Nombre(_) | Ex.Logico(_) => verdadero, _ => falso }
+        si !es_simple {
+            fijo nombre = self.temporal("opcion")
+            push(salida, Or.Asigna([Ex.Nombre(nombre)], "=", valor, nulo, "const"))
+            valor = Ex.Nombre(nombre)
+        }
+        dato resto = final
+        bucle grupo en reverse(los_demas) {
+            fijo preguntas = map(grupo.patrones, \p => si valor == Ex.Logico(verdadero) { self.expr(p) } sino { Ex.Compara(valor, [Comparado { op: "===", valor: self.expr(p) }]) })
+            fijo pregunta = reducir(cortar(preguntas, 1), preguntas[0], \a, b => Ex.Logica(a, "||", b))
+            resto = [Orden { clase: Or.Si(pregunta, cuerpo_de(grupo), resto), linea: grupo.linea }]
+        }
+        dar [...salida, ...map(resto, \o => o.clase)]
+    }
+
+    # ---------- Acciones y clases ----------
+
+    accion funcion(self, funcion: Funcion, nombre: text, es_metodo: bool = falso) -> Funcion {
+        fijo esto = self.esto
+        # 'function' tiene su propio 'this'; una flecha usa el de afuera.
+        si contains(funcion.marcas, "function") && !es_metodo { self.esto = Ex.Raro("'this' en una función que no es un método") }
+        self.entrar(verdadero, reducir(funcion.parametros, [], \todos, p => [...todos, ...nombres_de(p.nombre)]))
+        self.alcances[len(self.alcances) - 1].capturadas = _usados_adentro(funcion.cuerpo, falso)
+        fijo parametros: [Parametro] = []
+        dato prologo: [Orden] = []
+        fijo cuerpo = self.aparte(\() {
+            bucle i, p en funcion.parametros {
+                fijo defecto = si p.defecto == nulo { nulo } sino { self.expr(p.defecto) }
+                segun p.nombre {
+                    Ex.Nombre(suyo) => push(parametros, Parametro { nombre: Ex.Nombre(self.vigente(suyo)), tipo: p.tipo, defecto: defecto, clase: p.clase })
+                    _ => {
+                        fijo suyo = self.temporal("datos")
+                        push(parametros, Parametro { nombre: Ex.Nombre(suyo), defecto: defecto, clase: p.clase })
+                        bucle o en self.desarma(p.nombre, Ex.Nombre(suyo), "const") { push(prologo, self.hacer(o)) }
+                    }
+                }
+            }
+            fijo suyas = si funcion.valor == nulo { funcion.cuerpo } sino { [Orden { clase: Or.Devuelve(funcion.valor), linea: self.linea }] }
+            bucle nombre en con_var(suyas) { self.declarar(nombre) }
+            dar self.ordenes(suyas)
+        })
+        fijo propias = self.alcances[len(self.alcances) - 1].propias
+        self.salir()
+        self.esto = esto
+        dato todo = [...prologo, ...cuerpo]
+        # Una función solo es dueña de lo que declara: lo demás que cambia es de afuera.
+        fijo ajenas = filter(propias_de(todo), \n => !contains(propias, n))
+        si len(ajenas) > 0 { todo = [self.hacer(Or.DeAfuera(ajenas)), ...todo] }
+        si contains(funcion.marcas, "genera") && !produce(todo) { push(todo, self.hacer(Or.Pasa)) }
+        dar Funcion {
+            nombre: nombre, parametros: parametros, resultado: funcion.resultado, cuerpo: todo, es_asincrona: funcion.es_asincrona,
+            marcas: funcion.marcas
+        }
+    }
+
+    # Una acción dentro de una expresión.
+    accion anonima(self, funcion: Funcion) -> Ex {
+        fijo desarmados = filter(funcion.parametros, \p => segun p.nombre { Ex.Nombre(_) => falso, _ => verdadero })
+        fijo guardado = { puede: self.se_puede, leidos: self.leidos, llamada: self.hubo_llamada }
+        self.se_puede = falso
+        fijo unica = funcion.valor ?? segun funcion.cuerpo {
+            [{ clase: Or.Devuelve(valor) }] si valor != nulo && len(funcion.cuerpo[0].antes) == 0 => valor
+            _ => nulo
+        }
+        self.anonimas += 1
+        fijo id = "anonima{self.anonimas}"
+        dato lista: Funcion? = nulo
+        si unica != nulo && !_hace_algo(unica) && len(filter(desarmados, \p => !_se_reemplaza(p.nombre))) == 0 {
+            fijo esto = self.esto
+            si contains(funcion.marcas, "function") { self.esto = Ex.Raro("'this' en una función que no es un método") }
+            self.entrar(verdadero, reducir(funcion.parametros, [], \todos, p => [...todos, ...nombres_de(p.nombre)]))
+            fijo parametros: [Parametro] = []
+            dato valor = self.expr(unica)
+            bucle p en funcion.parametros {
+                fijo defecto = si p.defecto == nulo { nulo } sino { self.expr(p.defecto) }
+                segun p.nombre {
+                    Ex.Nombre(suyo) => push(parametros, Parametro { nombre: Ex.Nombre(self.vigente(suyo)), tipo: p.tipo, defecto: defecto, clase: p.clase })
+                    _ => {
+                        # '([k, v]) => k + v' usa par[0] y par[1].
+                        fijo suyo = self.temporal(segun p.nombre { Ex.Mapa(_) => "dato_", _ => "par" })
+                        push(parametros, Parametro { nombre: Ex.Nombre(suyo), clase: p.clase })
+                        bucle o en self.desarma(p.nombre, Ex.Nombre(suyo), "const") {
+                            segun o {
+                                Or.Asigna([Ex.Nombre(nombre)], _, dado, _, _) si dado != nulo => valor = cambiar_nombre(valor, nombre, dado)
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            self.salir()
+            self.esto = esto
+            lista = Funcion { nombre: id, parametros: parametros, resultado: funcion.resultado, cuerpo: [], valor: valor, es_asincrona: funcion.es_asincrona, marcas: funcion.marcas }
+        } sino {
+            lista = self.funcion(funcion, id)
+        }
+        self.se_puede = guardado.puede
+        self.leidos = guardado.leidos
+        self.hubo_llamada = guardado.llamada
+        dar Ex.Anonima(lista)
+    }
+
+    accion define_clase(self, definida: Clase) -> Clase {
+        fijo esto = self.esto
+        fijo nombre = self.vigente(definida.nombre)
+        fijo cuerpo: [Orden] = []
+        fijo campos: [Orden] = []
+        dato constructor: Orden? = nulo
+        fijo yo = Parametro { nombre: Ex.Nombre("self") }
+        bucle miembro en definida.cuerpo {
+            self.linea = miembro.linea
+            segun miembro.clase {
+                Or.Define(funcion) => {
+                    fijo es_de_clase = contains(funcion.marcas, "static")
+                    self.esto = si es_de_clase { Ex.Nombre(nombre) } sino { Ex.Nombre("self") }
+                    si funcion.nombre == "constructor" {
+                        constructor = miembro
+                        seguir
+                    }
+                    fijo suya = self.funcion(funcion, _ESPECIALES[funcion.nombre] ?? funcion.nombre, verdadero)
+                    si es_de_clase { suya.decoradores = [Ex.Nombre("staticmethod")] } sino { suya.parametros = [yo, ...suya.parametros] }
+                    si contains(funcion.marcas, "get") && !es_de_clase { suya.decoradores = [Ex.Nombre("property")] }
+                    si contains(funcion.marcas, "set") { suya.decoradores = [Ex.Campo(Ex.Nombre(funcion.nombre), "setter", falso)] }
+                    push(cuerpo, Orden { clase: Or.Define(suya), linea: miembro.linea, antes: miembro.antes })
+                }
+                Or.Asigna([Ex.Nombre(campo)], _, valor, tipo, "static") => {
+                    self.esto = Ex.Nombre(nombre)
+                    push(cuerpo, Orden { clase: Or.Asigna([Ex.Nombre(campo)], "=", self.expr(valor ?? Ex.Nombre("undefined")), tipo, ""), linea: miembro.linea, antes: miembro.antes })
+                }
+                Or.Asigna([Ex.Nombre(campo)], _, Ex.Anonima(funcion), _, _) => {
+                    # 'saludar = () => …' es un método que no pierde su objeto.
+                    self.esto = Ex.Nombre("self")
+                    fijo suya = self.funcion(funcion, campo, verdadero)
+                    suya.parametros = [yo, ...suya.parametros]
+                    push(cuerpo, Orden { clase: Or.Define(suya), linea: miembro.linea, antes: miembro.antes })
+                }
+                Or.Asigna([Ex.Nombre(campo)], _, valor, tipo, _) => {
+                    self.esto = Ex.Nombre("self")
+                    # 'nombre: string;' solo dice el tipo: el constructor le da su valor.
+                    si valor == nulo && tipo != nulo { seguir }
+                    push(campos, Orden {
+                        clase: Or.Asigna([Ex.Campo(Ex.Nombre("self"), campo, falso)], "=", self.expr(valor ?? Ex.Nombre("undefined")), tipo, ""), linea: miembro.linea
+                    })
+                }
+                _ => push(cuerpo, miembro)
+            }
+        }
+        self.esto = Ex.Nombre("self")
+        # 'this.area()' que solo está en las clases que heredan: aquí tiene que existir.
+        bucle falta en _llamados_en(definida.cuerpo) {
+            si _es_de(self.clases, definida.nombre, falta) { seguir }
+            fijo de_abajo = _metodo_de_abajo(self.clases, definida.nombre, falta)
+            si de_abajo == nulo { seguir }
+            push(cuerpo, self.hacer(Or.Define(Funcion {
+                nombre: falta, parametros: [yo, ...map(de_abajo.parametros, \p => Parametro { nombre: p.nombre, clase: p.clase })],
+                cuerpo: [self.hacer(Or.Lanza(Ex.Nueva(Ex.Nombre("TypeError"), [Ex.Texto("falta '{falta}' en esta clase")])))]
+            })))
+        }
+        fijo inicio = self.constructor(definida, constructor, campos)
+        si inicio != nulo {
+            fijo suyo = inicio.clase
+            segun suyo {
+                Or.Define(funcion) => funcion.parametros = [yo, ...funcion.parametros]
+                _ => {}
+            }
+        }
+        self.esto = esto
+        dar Clase { nombre: nombre, padres: map(definida.padres, \p => self.expr(p)), cuerpo: si inicio == nulo { cuerpo } sino { [inicio, ...cuerpo] } }
+    }
+
+    # El constructor con los campos que se escriben fuera de él.
+    accion constructor(self, definida: Clase, escrito: Orden?, campos: [Orden]) -> Orden? {
+        fijo padre = segun definida.padres { [Ex.Nombre(suyo)] => suyo, _ => "" }
+        si escrito == nulo {
+            si len(campos) == 0 { dar nulo }
+            si len(definida.padres) == 0 {
+                dar Orden { clase: Or.Define(Funcion { nombre: "__init__", parametros: [], cuerpo: campos }), linea: campos[0].linea }
+            }
+            # Recibe lo mismo que el de arriba, y se lo pasa.
+            fijo de_arriba = _parametros_del_constructor(self.clases, padre)
+            si de_arriba == nulo { dar Orden { clase: Or.Define(Funcion { nombre: "__init__", parametros: [], cuerpo: [_al_padre([], campos[0].linea), ...campos] }), linea: campos[0].linea } }
+            fijo dados = map(de_arriba, \p => Ex.Nombre(nombres_de(p.nombre)[0]))
+            dar Orden { clase: Or.Define(Funcion {
+                nombre: "__init__", parametros: map(de_arriba, \p => Parametro { nombre: p.nombre, tipo: p.tipo, defecto: p.defecto }),
+                cuerpo: [_al_padre(dados, campos[0].linea), ...campos]
+            }), linea: campos[0].linea }
+        }
+        segun escrito.clase {
+            Or.Define(funcion) => {
+                fijo suya = self.funcion(funcion, "__init__", verdadero)
+                # 'constructor(private nombre: string)' guarda lo que recibe.
+                fijo guardados: [Orden] = []
+                bucle i, p en funcion.parametros {
+                    si p.solo_con_nombre {
+                        fijo nombre = nombres_de(p.nombre)[0]
+                        push(guardados, Orden { clase: Or.Asigna([Ex.Campo(Ex.Nombre("self"), nombre, falso)], "=", suya.parametros[i].nombre, nulo, ""), linea: escrito.linea })
+                    }
+                }
+                fijo primero = posicion(map(suya.cuerpo, _llama_al_padre), verdadero) + 1
+                suya.cuerpo = [...cortar(suya.cuerpo, 0, primero), ...guardados, ...campos, ...cortar(suya.cuerpo, primero)]
+                dar Orden { clase: Or.Define(suya), linea: escrito.linea, antes: escrito.antes }
+            }
+            _ => dar nulo
+        }
+    }
+
+    # ---------- Expresiones ----------
+
+    accion varias(self, varias: [Ex]) -> [Ex] => map(varias, \e => self.expr(e))
+
+    # Algo que quizás no se ejecuta: no se puede adelantar.
+    accion quizas(self, adentro: accion()) {
+        fijo puede = self.se_puede
+        self.se_puede = falso
+        fijo resultado = adentro()
+        self.se_puede = puede
+        dar resultado
+    }
+
+    # 'en_condicion' deja las asignaciones donde están, porque el conversor las sabe sacar.
+    accion expr(self, expr: Ex, en_condicion: bool = falso) -> Ex {
+        segun expr {
+            Ex.Nombre("this") => dar self.esto
+            Ex.Campo(_, _, _) si _exportado_como(expr) != expr => dar self.expr(_exportado_como(expr))
+            Ex.Nombre(nombre) => {
+                fijo suyo = self.vigente(nombre)
+                push(self.leidos, suyo)
+                dar Ex.Nombre(suyo)
+            }
+            Ex.Plantilla(partes) => dar Ex.Plantilla(map(partes, \p => segun p {
+                Parte.Valor(e, c, f) => Parte.Valor(self.expr(e), c, f)
+                _ => p
+            }))
+            Ex.Lista(v) => dar Ex.Lista(self.varias(v))
+            Ex.Tupla(v) => {
+                # 'a, b' dentro de una expresión: lo primero tendría que hacerse antes.
+                dar Ex.Raro("varias expresiones separadas por comas")
+            }
+            Ex.Mapa(entradas) => {
+                si !_tiene_metodos(entradas) { dar self.mapa(entradas, self.esto) }
+                si !self.se_puede { dar self.mapa(entradas, Ex.Raro("'this' en un objeto sin nombre")) }
+                # '{ saluda() { this.nombre } }' necesita un nombre para verse a sí mismo.
+                fijo nombre = self.temporal("objeto")
+                fijo escrito = self.mapa(entradas, Ex.Nombre(nombre))
+                push(self.antes, self.hacer(Or.Asigna([Ex.Nombre(nombre)], "=", escrito, nulo, "const")))
+                dar Ex.Nombre(nombre)
+            }
+            Ex.Esparcido(v, m) => dar Ex.Esparcido(self.expr(v), m)
+            Ex.Campo(o, n, q) => dar Ex.Campo(self.expr(o), n, q)
+            Ex.Indice(o, i, q) => {
+                fijo base = self.expr(o)
+                dar Ex.Indice(base, si q { self.quizas(\() => self.expr(i)) } sino { self.expr(i) }, q)
+            }
+            Ex.Llamada(f, d, _, q) => {
+                fijo suya = segun f {
+                    Ex.Nombre("super") => Ex.Campo(Ex.Llamada(Ex.Nombre("super"), [], [], falso), "__init__", falso)
+                    Ex.Campo(Ex.Nombre("super"), nombre, _) => Ex.Campo(Ex.Llamada(Ex.Nombre("super"), [], [], falso), _ESPECIALES[nombre] ?? nombre, falso)
+                    _ => self.expr(f)
+                }
+                fijo datos = self.varias(d)
+                self.hubo_llamada = verdadero
+                dar Ex.Llamada(suya, datos, [], q)
+            }
+            Ex.Nueva(clase, d) => {
+                fijo suya = self.expr(clase)
+                fijo datos = self.varias(d)
+                self.hubo_llamada = verdadero
+                dar segun suya {
+                    Ex.Nombre(nombre) si contains(self.clases, nombre) => Ex.Llamada(suya, datos, [], falso)
+                    _ => Ex.Nueva(suya, datos)
+                }
+            }
+            Ex.Unaria(op, v) => dar Ex.Unaria(op, self.expr(v, en_condicion))
+            Ex.Binaria(a, op, b) => {
+                fijo izq = self.expr(a)
+                dar Ex.Binaria(izq, op, self.expr(b))
+            }
+            Ex.Logica(a, op, b) => {
+                fijo izq = self.expr(a, en_condicion)
+                dar Ex.Logica(izq, op, self.quizas(\() => self.expr(b)))
+            }
+            Ex.Compara(a, resto) => {
+                fijo izq = self.expr(a, en_condicion)
+                dar Ex.Compara(izq, map(resto, \r => Comparado { op: r.op, valor: self.expr(r.valor, en_condicion) }))
+            }
+            Ex.Eleccion(a, b, c) => {
+                fijo pregunta = self.expr(a)
+                dar Ex.Eleccion(pregunta, self.quizas(\() => self.expr(b)), self.quizas(\() => self.expr(c)))
+            }
+            Ex.Anonima(funcion) => dar self.anonima(funcion)
+            Ex.Espera(v) => dar Ex.Espera(self.expr(v))
+            Ex.Produce(v, de) => dar Ex.Produce(si v == nulo { nulo } sino { self.expr(v) }, de)
+            Ex.AsignaValor(destino, op, valor) => dar self.asigna_adentro(destino, op, valor, en_condicion)
+            Ex.Cambia(destino, op, antes) => dar self.cambia(destino, op, antes)
+            Ex.ConDefecto(_, _) => dar Ex.Raro("este valor por defecto")
+            _ => dar expr
+        }
+    }
+
+    # 'propio' es el 'this' de sus métodos.
+    accion mapa(self, entradas: [Par], propio: Ex) -> Ex {
+        fijo todas: [Par] = []
+        bucle e en entradas {
+            fijo clave = segun e.clave {
+                nulo => nulo
+                Ex.Texto(_) => e.clave
+                _ => self.expr(e.clave ?? Ex.Nada)
+            }
+            push(todas, Par { clave: clave, valor: segun e.valor {
+                Ex.Anonima(funcion) si len(funcion.marcas) > 0 && usa_esto_en(funcion.cuerpo) => self.metodo_de_mapa(funcion, propio)
+                _ => self.expr(e.valor)
+            } })
+        }
+        dar Ex.Mapa(todas)
+    }
+
+    accion metodo_de_mapa(self, funcion: Funcion, propio: Ex) -> Ex {
+        self.anonimas += 1
+        fijo puede = self.se_puede
+        fijo esto = self.esto
+        self.se_puede = falso
+        self.esto = propio
+        fijo suya = self.funcion(funcion, "anonima{self.anonimas}", verdadero)
+        self.se_puede = puede
+        self.esto = esto
+        dar Ex.Anonima(suya)
+    }
+
+    # 'x = 5' dentro de una expresión.
+    accion asigna_adentro(self, destino: Ex, op: text, valor: Ex, en_condicion: bool) -> Ex {
+        si en_condicion && op == "=" { dar Ex.AsignaValor(self.destino(destino), "=", self.expr(valor)) }
+        si !_es_lugar(destino) { dar Ex.Raro("una asignación dentro de una expresión") }
+        fijo suyo = self.destino(destino)
+        fijo nombre = segun suyo { Ex.Nombre(n) => n, _ => "" }
+        fijo codigo = self.expr(valor)
+        si !self.se_puede || self.hubo_llamada || nombre != "" && contains(self.leidos, nombre) && op == "=" {
+            dar self.enseguida(suyo, [self.hacer(Or.Asigna([suyo], op, codigo, nulo, ""))], suyo)
+        }
+        push(self.antes, self.hacer(Or.Asigna([suyo], op, codigo, nulo, "")))
+        dar suyo
+    }
+
+    # Lo que no se puede adelantar se hace en su lugar, dentro de una acción que se llama ahí mismo.
+    accion enseguida(self, lugar: Ex, hace: [Orden], valor: Ex) -> Ex {
+        self.anonimas += 1
+        fijo ajenas = segun lugar { Ex.Nombre(nombre) => [self.hacer(Or.DeAfuera([nombre]))], _ => [] }
+        fijo cuerpo = [...ajenas, ...hace, self.hacer(Or.Devuelve(valor))]
+        dar Ex.Llamada(Ex.Anonima(Funcion { nombre: "anonima{self.anonimas}", parametros: [], cuerpo: cuerpo }), [], [], falso)
+    }
+
+    # 'module.exports = \{ sumar, IVA: 0.19 \}': lo que no tiene nombre todavía lo recibe.
+    accion exporta(self, valor: Ex) -> [Or] {
+        fijo una = \nombre, suyo => self.asigna([Ex.Nombre(nombre)], "=", suyo, nulo, "const")
+        dar segun valor {
+            Ex.Nombre(_) | Ex.Campo(Ex.Nombre("exports"), _, _) => []
+            Ex.Mapa(entradas) => reducir(entradas, [], \todas, e => segun e {
+                { clave: Ex.Texto(nombre), valor: suyo } => si suyo == Ex.Nombre(nombre) || _es_nombre(suyo) { todas } sino { [...todas, ...una(nombre, suyo)] }
+                _ => [...todas, Or.Evalua(Ex.Raro("exportar '...' de otro objeto"))]
+            })
+            _ => una("principal", valor)
+        }
+    }
+
+    # 'x++' y '--x' dentro de una expresión.
+    accion cambia(self, destino: Ex, op: text, antes: bool) -> Ex {
+        fijo suyo = self.destino(destino)
+        fijo nombre = segun suyo { Ex.Nombre(n) => n, _ => "" }
+        fijo suma = self.hacer(Or.Asigna([suyo], si op == "++" { "+=" } sino { "-=" }, Ex.Entero("1"), nulo, ""))
+        fijo leido_antes = si nombre == "" { falso } sino { contains(self.leidos, nombre) }
+        si !_es_lugar(suyo) { dar Ex.Raro("'{op}' dentro de una expresión") }
+        si !self.se_puede || self.hubo_llamada || leido_antes {
+            si antes { dar self.enseguida(suyo, [suma], suyo) }
+            fijo guardado = Ex.Nombre(self.temporal("anterior"))
+            dar self.enseguida(suyo, [self.hacer(Or.Asigna([guardado], "=", suyo, nulo, "const")), suma], guardado)
+        }
+        si antes {
+            push(self.antes, suma)
+            dar suyo
+        }
+        fijo anterior = self.temporal("anterior")
+        push(self.antes, self.hacer(Or.Asigna([Ex.Nombre(anterior)], "=", suyo, nulo, "const")))
+        push(self.antes, suma)
+        dar Ex.Nombre(anterior)
+    }
+}
+
+# Los nombres que aparecen dentro de las acciones de un cuerpo.
+accion _usados_adentro(cuerpo: [Orden], ya_adentro: bool) -> [text] {
+    fijo nombres: [text] = []
+    accion en_expr(expr: Ex, adentro: bool) {
+        segun expr {
+            Ex.Nombre(nombre) => si adentro { push(nombres, nombre) }
+            Ex.Anonima(funcion) => {
+                si funcion.valor != nulo { en_expr(funcion.valor, verdadero) }
+                bucle n en _usados_adentro(funcion.cuerpo, verdadero) { push(nombres, n) }
+            }
+            _ => { bucle hija en hijas_de(expr) { en_expr(hija, adentro) } }
+        }
+    }
+    accion mirar(ordenes: [Orden]) {
+        bucle orden en ordenes {
+            segun orden.clase {
+                Or.Define(funcion) => { bucle n en _usados_adentro(funcion.cuerpo, verdadero) { push(nombres, n) } }
+                Or.DefineClase(definida) => { bucle n en _usados_adentro(definida.cuerpo, verdadero) { push(nombres, n) } }
+                _ => {
+                    bucle expr en expresiones_de(orden) { en_expr(expr, ya_adentro) }
+                    bucle bloque en bloques_de(orden) { mirar(bloque) }
+                }
+            }
+        }
+    }
+    mirar(cuerpo)
+    dar nombres
+}
+
+# Las variables declaradas con 'var', que son de toda la función aunque estén en un bloque.
+# Los nombres que un archivo de Node deja usar a otros, y cómo se llama cada uno adentro. Con ""
+# está lo que se exporta entero: 'module.exports = Caja'.
+accion exportados_de_node(ordenes: [Orden]) -> map {
+    fijo todos = {}
+    fijo de_exports = \valor => segun valor {
+        Ex.Nombre(suyo) => suyo
+        Ex.Campo(Ex.Nombre("exports"), suyo, _) => suyo
+        _ => "principal"
+    }
+    bucle orden en ordenes {
+        segun orden.clase {
+            Or.Asigna([Ex.Campo(Ex.Nombre("module"), "exports", _)], _, valor, _, _) => segun valor {
+                Ex.Mapa(entradas) => {
+                    bucle entrada en entradas {
+                        fijo nombre = si entrada.clave == nulo { "" } sino { _texto_de(entrada.clave) }
+                        si nombre != "" { todos[nombre] = segun entrada.valor { Ex.Nombre(suyo) => suyo, _ => nombre } }
+                    }
+                }
+                _ => todos[""] = de_exports(valor)
+            }
+            _ => {}
+        }
+    }
+    dar todos
+}
+
+accion con_var(cuerpo: [Orden], adentro: bool = falso) -> [text] {
+    fijo nombres: [text] = []
+    accion mirar(ordenes: [Orden]) {
+        bucle orden en ordenes {
+            segun orden.clase {
+                Or.Asigna(destinos, _, _, _, "var") => { bucle d en destinos { bucle n en nombres_de(d) { push(nombres, n) } } }
+                Or.Define(funcion) si adentro => { bucle n en con_var(funcion.cuerpo, verdadero) { push(nombres, n) } }
+                _ => { bucle bloque en bloques_de(orden) { mirar(bloque) } }
+            }
+        }
+    }
+    mirar(cuerpo)
+    dar nombres
+}
+
+# Los métodos con un significado especial, con el nombre que tienen en clases_python.urx.
+fijo _ESPECIALES = { "toString": "__str__" }
+
+# Toda clase del programa, por su nombre.
+accion clases_escritas(ordenes: [Orden]) -> map {
+    fijo clases = {}
+    accion mirar(varias: [Orden]) {
+        bucle orden en varias {
+            segun orden.clase {
+                Or.DefineClase(definida) => clases[definida.nombre] = definida
+                Or.Define(funcion) => mirar(funcion.cuerpo)
+                _ => { bucle bloque en bloques_de(orden) { mirar(bloque) } }
+            }
+        }
+    }
+    mirar(ordenes)
+    dar clases
+}
+
+# Los métodos que una clase llama con 'this.x()'.
+accion _llamados_en(cuerpo: [Orden]) -> [text] {
+    fijo nombres: [text] = []
+    accion en_expr(expr: Ex) {
+        segun expr {
+            Ex.Llamada(Ex.Campo(Ex.Nombre("this"), nombre, _), _, _, _) => si !contains(nombres, nombre) { push(nombres, nombre) }
+            Ex.Anonima(funcion) => {
+                si funcion.valor != nulo { en_expr(funcion.valor) }
+                mirar(funcion.cuerpo)
+            }
+            _ => {}
+        }
+        bucle hija en hijas_de(expr) { en_expr(hija) }
+    }
+    accion mirar(ordenes: [Orden]) {
+        bucle orden en ordenes {
+            bucle expr en expresiones_de(orden) { en_expr(expr) }
+            bucle bloque en bloques_de(orden) { mirar(bloque) }
+            segun orden.clase { Or.Define(funcion) => mirar(funcion.cuerpo), _ => {} }
+        }
+    }
+    mirar(cuerpo)
+    dar nombres
+}
+
+accion _metodo_propio(clase: Clase, nombre: text) -> Funcion? {
+    bucle miembro en clase.cuerpo {
+        segun miembro.clase {
+            Or.Define(funcion) si funcion.nombre == nombre => dar funcion
+            Or.Asigna([Ex.Nombre(campo)], _, Ex.Anonima(funcion), _, _) si campo == nombre => dar funcion
+            _ => {}
+        }
+    }
+    dar nulo
+}
+
+accion _padre_de(clase: Clase) -> text => segun clase.padres { [Ex.Nombre(padre)] => padre, _ => "" }
+
+# Si la clase, o una de arriba, tiene ese nombre. Lo que hereda de afuera no se sabe.
+accion _es_de(clases: map, clase: text, nombre: text) -> bool {
+    dato actual = clase
+    bucle mientras contains(clases, actual) {
+        fijo suya = clases[actual]
+        si _metodo_propio(suya, nombre) != nulo || alguna(suya.cuerpo, \o => segun o.clase {
+            Or.Asigna([Ex.Nombre(n)], _, _, _, _) | Or.Asigna([Ex.Campo(Ex.Nombre("this"), n, _)], _, _, _, _) => n == nombre
+            _ => falso
+        }, \_o => verdadero) { dar verdadero }
+        actual = _padre_de(suya)
+    }
+    dar actual != ""
+}
+
+accion _metodo_de_abajo(clases: map, clase: text, nombre: text) -> Funcion? {
+    bucle otra en claves(clases) {
+        dato arriba = _padre_de(clases[otra])
+        bucle mientras arriba != "" && arriba != clase && contains(clases, arriba) { arriba = _padre_de(clases[arriba]) }
+        fijo suyo = si arriba == clase { _metodo_propio(clases[otra], nombre) } sino { nulo }
+        si suyo != nulo { dar suyo }
+    }
+    dar nulo
+}
+
+accion _parametros_del_constructor(clases: map, nombre: text) -> [Parametro]? {
+    fijo clase = clases[nombre] ?? nulo
+    si clase == nulo { dar nulo }
+    bucle miembro en clase.cuerpo {
+        segun miembro.clase {
+            Or.Define(funcion) si funcion.nombre == "constructor" => dar funcion.parametros
+            _ => {}
+        }
+    }
+    dar segun clase.padres {
+        [Ex.Nombre(padre)] => _parametros_del_constructor(clases, padre)
+        _ => []
+    }
+}
+
+accion _al_padre(datos: [Ex], linea: int) -> Orden => Orden {
+    clase: Or.Evalua(Ex.Llamada(Ex.Campo(Ex.Llamada(Ex.Nombre("super"), [], [], falso), "__init__", falso), datos, [], falso)), linea: linea
+}
+
+accion _llama_al_padre(orden: Orden) -> bool => segun orden.clase {
+    Or.Evalua(Ex.Llamada(Ex.Campo(Ex.Llamada(Ex.Nombre("super"), _, _, _), "__init__", _), _, _, _)) => verdadero
+    _ => falso
+}
+
+# El módulo de 'require("fs")'.
+# Los módulos de Node como si fueran de 'import' y 'export': 'const x = require("y")' es un
+# 'import', y 'const a = exports.a = 1' es 'const a = 1'.
+accion con_importas(ordenes: [Orden]) -> [Orden] {
+    fijo todas: [Orden] = []
+    bucle orden_ en ordenes {
+        fijo orden = _con_destinos(orden_)
+        fijo otra = \clase => push(todas, Orden { clase: clase, linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado })
+        segun orden.clase {
+            # '(function (global, fabrica) { … module.exports = fabrica() … })(this, function () { … })'
+            Or.Evalua(Ex.Llamada(Ex.Anonima(envoltura), datos, _, _)) => {
+                fijo ultimo = datos[len(datos) - 1] ?? Ex.Nada
+                segun ultimo {
+                    Ex.Anonima(fabrica) si len(fabrica.parametros) == 0 && _exporta_adentro(envoltura.cuerpo) => otra(Or.Asigna([_DE_MODULO], "=", Ex.Llamada(ultimo, [], [], falso), nulo, ""))
+                    _ => push(todas, orden)
+                }
+            }
+            Or.Asigna([destino], "=", valor, _, _) si valor != nulo && _requerido(valor) != "" => {
+                fijo modulo = _requerido(valor)
+                segun destino {
+                    Ex.Nombre(nombre) => otra(Or.Importa(modulo, si _es_de_babel(valor) { [Importado { nombre: ENTERO_DE_JS, alias: nombre }] } sino { [] }, nombre))
+                    Ex.Mapa(entradas) => otra(Or.Importa(modulo, map(entradas, \e => Importado { nombre: _texto_de(e.clave), alias: nombres_de(e.valor)[0] ?? nulo }), nulo))
+                    _ => push(todas, orden)
+                }
+            }
+            Or.Asigna(destinos, "=", valor, tipo, cual) si alguno_exporta(destinos) => {
+                # 'exports = module.exports = {}' no guarda nada todavía.
+                si valor == Ex.Mapa([]) && len(filter(destinos, \d => d != Ex.Nombre("exports") && d != _DE_MODULO)) == 0 { seguir }
+                fijo quedan = filter(destinos, \d => d != Ex.Nombre("exports"))
+                si len(quedan) < 2 {
+                    otra(Or.Asigna(quedan, "=", valor, tipo, cual))
+                    seguir
+                }
+                # Primero la variable, y después cada nombre con que se exporta.
+                fijo propias = filter(quedan, \d => !alguno_exporta([d]))
+                fijo de_afuera = filter(quedan, \d => alguno_exporta([d]))
+                fijo primera = propias[0] ?? de_afuera[0]
+                otra(Or.Asigna([primera], "=", valor, tipo, cual))
+                bucle resto en filter(quedan, \d => d != primera) {
+                    fijo es_igual = segun resto { Ex.Campo(_, nombre, _) => primera == Ex.Nombre(nombre), _ => falso }
+                    si !es_igual { otra(Or.Asigna([resto], "=", _exportado_como(primera), nulo, "const")) }
+                }
+            }
+            Or.Evalua(Ex.Llamada(Ex.Campo(Ex.Nombre("Object"), "defineProperty", _), [Ex.Nombre("exports"), Ex.Texto("__esModule"), _], _, _)) => {}
+            # Los ayudantes que escribe Babel: con 'usar' no hacen falta.
+            Or.Define(funcion) si starts_with(funcion.nombre, "_interopRequire") || funcion.nombre == "_getRequireWildcardCache" => {}
+            Or.Define(funcion) => {
+                funcion.cuerpo = con_importas(funcion.cuerpo)
+                push(todas, orden)
+            }
+            _ => push(todas, orden)
+        }
+    }
+    dar todas
+}
+
+# 'const a = exports.b = 1' tiene dos destinos.
+accion _con_destinos(orden: Orden) -> Orden => segun orden.clase {
+    Or.Asigna(destinos, "=", Ex.AsignaValor(otro, "=", valor), tipo, cual) si alguno_exporta([...destinos, otro]) => _con_destinos(Orden {
+        clase: Or.Asigna([...destinos, otro], "=", valor, tipo, cual), linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado
+    })
+    _ => orden
+}
+
+# Si alguno de estos lugares es 'exports', 'exports.x' o 'module.exports'.
+accion alguno_exporta(destinos: [Ex]) -> bool => len(filter(destinos, \d => d == Ex.Nombre("exports") || d == _DE_MODULO || segun d {
+    Ex.Campo(objeto, _, _) => objeto == Ex.Nombre("exports") || objeto == _DE_MODULO
+    _ => falso
+})) > 0
+
+# 'exports.x' se lee después como la variable 'x'.
+accion _exportado_como(expr: Ex) -> Ex => segun expr {
+    Ex.Campo(objeto, nombre, _) si objeto == Ex.Nombre("exports") || objeto == _DE_MODULO => Ex.Nombre(nombre)
+    _ => expr
+}
+
+fijo _DE_MODULO = Ex.Campo(Ex.Nombre("module"), "exports", falso)
+
+accion _exporta_adentro(cuerpo: [Orden]) -> bool => alguna(cuerpo, \o => segun o.clase {
+    Or.Asigna([destino], _, _, _, _) => destino == _DE_MODULO
+    _ => falso
+}, \_o => verdadero)
+
+# Babel escribe 'import X from "y"' como 'var _x = _interopRequireDefault(require("y"))', y usa
+# '_x.default'. Con este nombre se pide el archivo entero, aunque exporte una sola cosa.
+fijo ENTERO_DE_JS = " entero"
+
+accion _es_de_babel(valor: Ex) -> bool => segun valor {
+    Ex.Llamada(Ex.Nombre(nombre), _, _, _) => starts_with(nombre, "_interopRequire")
+    _ => falso
+}
+
+accion _requerido(valor: Ex) -> text => segun valor {
+    Ex.Llamada(Ex.Nombre(nombre), datos, _, _) si starts_with(nombre, "_interopRequire") && len(datos) > 0 => _requerido(datos[0])
+    Ex.Llamada(Ex.Nombre("require"), [Ex.Texto(modulo)], _, _) => modulo
+    Ex.Campo(Ex.Llamada(Ex.Nombre("require"), [Ex.Texto(modulo)], _, _), "promises", _) => modulo + "/promises"
+    _ => ""
+}
+
+accion _texto_de(expr: Ex?) -> text => segun expr {
+    Ex.Texto(texto) => texto
+    _ => ""
+}
+
+accion _contraria(expr: Ex) -> Ex => segun expr {
+    Ex.Unaria("!", valor) => valor
+    Ex.Logico(valor) => Ex.Logico(!valor)
+    _ => Ex.Unaria("!", expr)
+}
+
+# Si un objeto escrito ahí mismo tiene métodos que lo usan. En 'id: this.siguiente', 'this' es
+# el de afuera.
+accion _tiene_metodos(entradas: [Par]) -> bool => len(filter(entradas, \e => segun e.valor {
+    Ex.Anonima(funcion) => len(funcion.marcas) > 0 && usa_esto_en(funcion.cuerpo)
+    _ => falso
+})) > 0
+
+# Si aparece 'this', sin contar las funciones de adentro, que tienen el suyo.
+accion usa_esto(expr: Ex) -> bool => segun expr {
+    Ex.Nombre(nombre) => nombre == "this"
+    Ex.Anonima(funcion) => (funcion.valor != nulo && usa_esto(funcion.valor)) || usa_esto_en(funcion.cuerpo)
+    _ => len(filter(hijas_de(expr), usa_esto)) > 0
+}
+
+accion usa_esto_en(cuerpo: [Orden]) -> bool => alguna(cuerpo, \o => len(filter(expresiones_de(o), usa_esto)) > 0, \_o => verdadero)
+
+# Si una expresión cambia algo: 'x++' o 'x = 1'.
+accion _hace_algo(expr: Ex) -> bool => segun expr {
+    Ex.Cambia(_, _, _) | Ex.AsignaValor(_, _, _) => verdadero
+    Ex.Anonima(_) => falso
+    _ => len(filter(hijas_de(expr), _hace_algo)) > 0
+}
+
+# Si los nombres de un parámetro se pueden cambiar por de dónde salen: '[a, b]' y '{ x, y }'.
+accion _se_reemplaza(destino: Ex) -> bool => segun destino {
+    Ex.Nombre(_) => verdadero
+    Ex.Lista(varios) => len(filter(varios, \v => !_es_nombre(v))) == 0
+    Ex.Mapa(entradas) => len(filter(entradas, \e => e.clave == nulo || !_es_nombre(e.valor))) == 0
+    _ => falso
+}
+
+# Una variable, 'a.b' o 'a[i]': algo que se puede leer dos veces sin que pase nada más.
+accion _es_lugar(expr: Ex) -> bool => segun expr {
+    Ex.Nombre(_) => verdadero
+    Ex.Campo(objeto, _, falso) => _es_lugar(objeto)
+    Ex.Indice(objeto, indice, falso) => _es_lugar(objeto) && (_es_lugar(indice) || _es_literal(indice))
+    _ => falso
+}
+
+accion _es_nombre(expr: Ex) -> bool => segun expr {
+    Ex.Nombre(_) => verdadero
+    _ => falso
+}
+
+accion _es_literal(expr: Ex) -> bool => segun expr {
+    Ex.Texto(_) | Ex.Entero(_) | Ex.Decimal(_) | Ex.Logico(_) | Ex.Nada | Ex.Unaria("-", Ex.Entero(_)) => verdadero
+    _ => falso
+}
+
+# ---------- Bucles ----------
+
+# 'for (let i = a; i < b; i += c)' como un rango, si nada de eso cambia mientras tanto.
+accion _rango_de(inicio: [Orden], condicion: Ex?, avance: [Ex], cuerpo: [Orden]) -> map? {
+    si len(inicio) == 0 || len(avance) != 1 || condicion == nulo { dar nulo }
+    fijo [nombre, desde] = segun inicio[0].clase {
+        Or.Asigna([Ex.Nombre(n)], "=", valor, _, "let") si valor != nulo => [n, valor]
+        _ => ["", nulo]
+    }
+    si nombre == "" || !_es_entero(desde) { dar nulo }
+    fijo paso = segun avance[0] {
+        Ex.Cambia(Ex.Nombre(n), op, _) si n == nombre => si op == "++" { 1 } sino { -1 }
+        Ex.AsignaValor(Ex.Nombre(n), "+=", Ex.Entero(cifras)) si n == nombre => int(cifras)
+        Ex.AsignaValor(Ex.Nombre(n), "-=", Ex.Entero(cifras)) si n == nombre => -int(cifras)
+        _ => 0
+    }
+    si paso == 0 { dar nulo }
+    fijo hasta = segun condicion {
+        Ex.Compara(Ex.Nombre(n), [{ op, valor }]) si n == nombre => segun op {
+            "<" | "<=" si paso > 0 => valor
+            ">" | ">=" si paso < 0 => valor
+            _ => nulo
+        }
+        _ => nulo
+    }
+    si hasta == nulo { dar nulo }
+    # 'for (let i = 0, n = lista.length; …)' deja 'n' antes.
+    fijo otras = cortar(inicio, 1)
+    fijo cambian = [nombre, ...reducir(otras, [], \todos, o => [...todos, ...segun o.clase { Or.Asigna(d, _, _, _, _) => nombres_de(d[0]), _ => [] }])]
+    bucle n en cambian { si _cambia_en(cuerpo, n) { dar nulo } }
+    si !_es_estable(hasta, cuerpo) { dar nulo }
+    fijo incluye = segun condicion { Ex.Compara(_, [{ op }]) => len(op) == 2, _ => falso }
+    dar { nombre, desde, hasta, incluye, paso: si paso < 0 { Ex.Unaria("-", Ex.Entero(text(-paso))) } sino { Ex.Entero(text(paso)) }, previas: otras }
+}
+
+accion _es_entero(expr: Ex) -> bool => segun expr {
+    Ex.Entero(_) | Ex.Nombre(_) | Ex.Campo(_, "length", _) => verdadero
+    Ex.Binaria(a, "+" | "-" | "*", b) => _es_entero(a) && _es_entero(b)
+    Ex.Llamada(Ex.Campo(Ex.Nombre("Math"), "floor" | "ceil" | "round" | "trunc", _), _, _, _) => verdadero
+    _ => falso
+}
+
+# Si vale lo mismo en todas las vueltas.
+accion _es_estable(expr: Ex, cuerpo: [Orden]) -> bool => segun expr {
+    Ex.Entero(_) | Ex.Decimal(_) => verdadero
+    Ex.Nombre(nombre) => !_cambia_en(cuerpo, nombre)
+    Ex.Campo(Ex.Nombre(nombre), "length", _) => !_cambia_en(cuerpo, nombre) && !_se_llena_en(cuerpo, Ex.Nombre(nombre))
+    Ex.Campo(objeto, "length", _) => !_se_llena_en(cuerpo, objeto) && _es_estable(objeto, cuerpo)
+    # 'this.filas' y 'matriz[i]' si nadie los vuelve a asignar adentro.
+    Ex.Campo(objeto, _, _) => !_se_asigna(cuerpo, expr) && _es_estable(objeto, cuerpo)
+    Ex.Indice(objeto, indice, _) => !_se_asigna(cuerpo, expr) && _es_estable(objeto, cuerpo) && _es_estable(indice, cuerpo)
+    Ex.Binaria(a, _, b) => _es_estable(a, cuerpo) && _es_estable(b, cuerpo)
+    Ex.Llamada(Ex.Campo(Ex.Nombre("Math"), _, _), datos, _, _) => len(filter(datos, \d => !_es_estable(d, cuerpo))) == 0
+    _ => falso
+}
+
+# Si alguna orden, o una acción de adentro, le da otro valor a la variable.
+accion _cambia_en(cuerpo: [Orden], nombre: text) -> bool {
+    accion en_expr(expr: Ex) -> bool => segun expr {
+        Ex.Cambia(Ex.Nombre(n), _, _) si n == nombre => verdadero
+        Ex.AsignaValor(destino, _, valor) => contains(nombres_de(destino), nombre) || en_expr(valor)
+        Ex.Anonima(funcion) => funcion.valor != nulo && en_expr(funcion.valor) || _cambia_en(funcion.cuerpo, nombre)
+        _ => len(filter(hijas_de(expr), en_expr)) > 0
+    }
+    dar alguna(cuerpo, \o => segun o.clase {
+        Or.Asigna(destinos, _, _, _, clase) si clase == "" && len(filter(destinos, \d => contains(_nombres_sueltos(d), nombre))) > 0 => verdadero
+        Or.Define(funcion) => _cambia_en(funcion.cuerpo, nombre)
+        Or.Cuenta(_, _, avance, _) => len(filter([...expresiones_de(o), ...avance], en_expr)) > 0
+        _ => len(filter(expresiones_de(o), en_expr)) > 0
+    }, \_o => verdadero)
+}
+
+accion _nombres_sueltos(destino: Ex) -> [text] => segun destino {
+    Ex.Nombre(_) | Ex.Lista(_) | Ex.Mapa(_) => nombres_de(destino)
+    _ => []
+}
+
+accion _se_asigna(cuerpo: [Orden], lugar: Ex) -> bool => alguna(cuerpo, \o => segun o.clase {
+    Or.Asigna(destinos, _, _, _, _) => contains(destinos, lugar)
+    _ => falso
+}, \_o => verdadero)
+
+fijo _CAMBIAN_EL_LARGO = ["push", "pop", "shift", "unshift", "splice"]
+
+# Si algo puede agregarle o quitarle elementos a una lista.
+accion _se_llena_en(cuerpo: [Orden], lista: Ex) -> bool {
+    accion en_expr(expr: Ex) -> bool => segun expr {
+        Ex.Llamada(Ex.Campo(objeto, metodo, _), datos, _, _) si objeto == lista && contains(_CAMBIAN_EL_LARGO, metodo) => verdadero
+        Ex.Llamada(Ex.Nombre(_), datos, _, _) si contains(datos, lista) => verdadero
+        Ex.Anonima(funcion) => funcion.valor != nulo && en_expr(funcion.valor) || _se_llena_en(funcion.cuerpo, lista)
+        _ => len(filter(hijas_de(expr), en_expr)) > 0
+    }
+    dar alguna(cuerpo, \o => len(filter(expresiones_de(o), en_expr)) > 0 || _se_asigna([o], Ex.Campo(lista, "length", falso)) || _se_asigna([o], lista), \_o => verdadero)
+}
+
+# Pone unas órdenes antes de cada 'continue' de este bucle.
+accion _antes_de_seguir(cuerpo: [Orden], pasos: [Orden]) -> [Orden] => _cambiar_ordenes(cuerpo, \o => segun o.clase {
+    Or.Seguir => [...pasos, o]
+    _ => nulo
+}, falso)
+
+# 'return' dentro de forEach pasa a la vuelta siguiente.
+accion _con_seguir(orden: Orden) -> Orden => _cambiar_ordenes([orden], \o => segun o.clase {
+    Or.Devuelve(valor) => [Orden { clase: Or.Seguir, linea: o.linea, antes: o.antes, al_lado: o.al_lado }]
+    _ => nulo
+}, falso)[0]
+
+accion _sale_dentro_de_un_bucle(cuerpo: [Orden]) -> bool => alguna(cuerpo, \o => es_bucle(o) && len(filter(bloques_de(o), \b => alguna(b, _devuelve, \_o => verdadero))) > 0, \_o => verdadero)
+
+accion _devuelve(orden: Orden) -> bool => segun orden.clase {
+    Or.Devuelve(_) => verdadero
+    _ => falso
+}
+
+# Las mismas órdenes con algunas cambiadas por otras. No entra en los bucles de adentro.
+accion _cambiar_ordenes(cuerpo: [Orden], cambio: accion(any) -> any, en_elige: bool) -> [Orden] {
+    fijo todas: [Orden] = []
+    fijo otra = \varias => _cambiar_ordenes(varias, cambio, en_elige)
+    bucle orden en cuerpo {
+        fijo nuevas = cambio(orden)
+        si nuevas != nulo {
+            bucle nueva en nuevas { push(todas, nueva) }
+            seguir
+        }
+        fijo clase = segun orden.clase {
+            Or.Si(c, a, b) => Or.Si(c, otra(a), otra(b))
+            Or.Intenta(a, atrapados, b, c) => Or.Intenta(otra(a), map(atrapados, \x => Atrapa { clases: x.clases, nombre: x.nombre, cuerpo: otra(x.cuerpo) }), otra(b), otra(c))
+            Or.Bloque(a) => Or.Bloque(otra(a))
+            Or.Elige(sujeto, casos) si !en_elige => Or.Elige(sujeto, map(casos, \k => Caso { patron: k.patron, condicion: k.condicion, cuerpo: otra(k.cuerpo), linea: k.linea }))
+            _ => orden.clase
+        }
+        push(todas, Orden { clase: clase, linea: orden.linea, antes: orden.antes, al_lado: orden.al_lado })
+    }
+    dar todas
+}
+
+# ---------- switch ----------
+
+accion _termina_caso(cuerpo: [Orden]) -> bool {
+    si len(cuerpo) == 0 { dar falso }
+    dar segun cuerpo[len(cuerpo) - 1].clase {
+        Or.Parar | Or.Seguir | Or.Devuelve(_) | Or.Lanza(_) => verdadero
+        Or.Bloque(adentro) => _termina_caso(adentro)
+        Or.Si(_, a, b) => _termina_caso(a) && _termina_caso(b)
+        _ => falso
+    }
+}
+
+# El cuerpo de un caso sin los 'break' que lo terminan.
+accion _sin_break(cuerpo: [Orden]) -> [Orden] {
+    si len(cuerpo) == 0 { dar cuerpo }
+    fijo ultima = cuerpo[len(cuerpo) - 1]
+    fijo antes = cortar(cuerpo, 0, len(cuerpo) - 1)
+    dar segun ultima.clase {
+        Or.Parar => antes
+        Or.Bloque(adentro) => [...antes, Orden { clase: Or.Bloque(_sin_break(adentro)), linea: ultima.linea, antes: ultima.antes, al_lado: ultima.al_lado }]
+        Or.Si(c, a, b) => [...antes, Orden { clase: Or.Si(c, _sin_break(a), _sin_break(b)), linea: ultima.linea, antes: ultima.antes, al_lado: ultima.al_lado }]
+        _ => cuerpo
+    }
+}
+
+accion _para_adentro(cuerpo: [Orden]) -> bool => alguna(cuerpo, \o => o.clase == Or.Parar, \o => !es_bucle(o) && segun o.clase { Or.Elige(_, _) => falso, _ => verdadero })
+
+# 'case 1: { … }' tiene un bloque que sobra.
+accion _sin_un_bloque(cuerpo: [Orden]) -> [Orden] => segun cuerpo {
+    [{ clase: Or.Bloque(adentro) }] si len(adentro) > 0 => adentro
+    _ => cuerpo
+}

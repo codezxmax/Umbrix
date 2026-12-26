@@ -1,0 +1,110 @@
+# Palabras que significan lo mismo al buscar, en español y en inglés. Una idea por línea.
+# Se escriben sin tildes. Las formas (leer, leo, lectura) se unen solas cuando comparten el
+# comienzo; aquí van las que no.
+leer lee read cargar load abrir open
+escribir write guardar save grabar store
+archivo file fichero documento
+carpeta folder directorio directory dir
+borrar delete remove quitar eliminar erase
+copiar copy duplicar
+mover move mueve renombrar rename nombre
+texto text string cadena str palabra
+largo length len tamano size cantidad count contar
+mayusculas upper uppercase
+minusculas lower lowercase
+dividir split separar partir
+unir une join concatenar concat juntar merge
+reemplazar replace cambiar sustituir
+buscar search find encontrar posicion index
+contiene contains incluye includes has
+ordenar sort order
+filtrar filter
+transformar map convertir convert
+sumar sum total
+agregar add append push anadir poner
+reducir reduce acumular fold
+promedio media mean average avg
+mediana median
+desviacion deviation std varianza variance
+lista list array arreglo vector
+mapa map diccionario dict dictionary objeto object
+conjunto set unicos unique distintos distinct
+clave key llave
+valor value
+contrasena password contra
+cifrar encrypt hash resumen digest
+aleatorio random azar
+numero number entero integer int
+decimal float dinero money moneda currency precio
+redondear round
+raiz sqrt
+potencia pow power
+fecha date dia day calendario calendar
+hora time tiempo reloj clock
+esperar wait sleep pausa pause dormir
+ahora now hoy today actual current
+tarea task hilo thread paralelo parallel concurrencia concurrent spawn
+canal channel
+cola queue trabajos jobs
+programar schedule cron periodico
+servidor server web http pagina page sitio site
+pedir pide request get fetch descargar download
+enviar send post
+ruta route path
+sesion session cookie
+iniciar login entrar autenticar auth usuario user
+formulario form
+validar validate comprobar check revisar
+plantilla template
+grafico chart plot diagrama graph
+imagen image foto picture
+tabla table
+base database datos data sql sqlite db consulta query
+fila row registro record
+columna column campo field
+error fallo fail excepcion exception falla
+intentar try atender catch rescatar
+probar test prueba testing assert
+registro log bitacora logging
+correo email mail
+notificacion notification notify aviso alert
+comprimir zip compress
+hoja excel spreadsheet xlsx
+pdf
+json
+csv
+expresion regex regular patron pattern
+configuracion config settings ajustes opciones env entorno
+argumentos args arguments parametros cli terminal consola
+preguntar input ask
+mostrar print show decir display
+color colour
+juego game dibujar draw lienzo canvas
+inteligencia ia ai modelo model gpt llm chat asistente
+agente agent herramienta tool
+embedding vector semantico semantic similitud similarity parecido
+entrenar train neuronal neural red network tensor
+socket websocket tiempo_real realtime
+cache memoria memory
+limite limit rate
+bucle loop repetir repeat for while recorrer iterate
+condicion if si when
+funcion function accion act def lambda
+clase class estructura shape struct
+interfaz interface contrato contract trait
+enumeracion enum opciones
+nulo null none nil vacio empty
+importar import usar use modulo module paquete package
+python javascript node puente bridge interoperar interop
+ventana window escritorio desktop
+primero first
+ultimo last
+invertir reverse
+minimo min menor
+maximo max mayor
+fraccion fraction
+estadistica statistics stats
+etl limpiar clean
+raspar scrape scraping extraer extract
+subir upload
+instalador installer

@@ -1,0 +1,11 @@
+const d = new Date("2024-02-28T10:30:00.000Z");
+console.log(d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getDay(), d.getHours(), d.getMinutes());
+d.setDate(d.getDate() + 2);
+console.log(d.toISOString());
+const a = new Date("2024-01-01"), b = new Date("2024-12-25");
+console.log(Math.round((b - a) / (1000 * 60 * 60 * 24)));
+console.log(new Date(0).toISOString(), new Date(2020, 0, 31).getMonth());
+const esBisiesto = y => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+console.log([1900, 2000, 2023, 2024].filter(esBisiesto));
+console.log(a < b, a.getTime() === new Date("2024-01-01").getTime());
+console.log(typeof Date.now(), Date.now() > 1600000000000);

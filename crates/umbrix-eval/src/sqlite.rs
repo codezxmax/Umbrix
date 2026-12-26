@@ -2,6 +2,7 @@
 //! include `winsqlite3.dll`, macOS its own library, and Linux almost always has one.
 //! It is loaded when first used, so nothing has to be compiled or installed.
 
+use crate::{limits, permissions};
 use crate::value::Value;
 use crate::value_map::ValueMap;
 use std::cell::RefCell;
@@ -14,10 +15,21 @@ use std::sync::OnceLock;
 const OK: c_int = 0;
 const ROW: c_int = 100;
 const DONE: c_int = 101;
+const OPEN_READONLY: c_int = 0x1;
 const OPEN_READWRITE_CREATE: c_int = 0x2 | 0x4;
 const BUSY_TIMEOUT_MS: c_int = 5000;
 
 type Handle = *mut c_void;
+
+/// `(datos, acción, detalle, detalle, base, vista)`: decides whether a query may do something.
+type Authorizer = unsafe extern "system" fn(
+    *mut c_void,
+    c_int,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+) -> c_int;
 
 /// Declares the functions taken from the library and how to look them up.
 macro_rules! api {
@@ -68,6 +80,7 @@ api! {
     column_double = c"sqlite3_column_double": fn(Handle, c_int) -> f64;
     column_bytes = c"sqlite3_column_bytes": fn(Handle, c_int) -> c_int;
     column_blob = c"sqlite3_column_blob": fn(Handle, c_int) -> *const u8;
+    set_authorizer = c"sqlite3_set_authorizer": fn(Handle, Authorizer, *mut c_void) -> c_int;
 }
 
 fn api() -> Result<&'static Api, String> {
@@ -172,13 +185,26 @@ impl Drop for Statement<'_> {
 impl Connection {
     fn open(path: &str) -> Result<Self, String> {
         let api = api()?;
-        let c_path = CString::new(path).map_err(|_| "Ruta de base de datos inválida")?;
+        let mut flags = OPEN_READWRITE_CREATE;
+        let mut real = path.to_string();
+        // In a confined program, the file that was looked at and no other: SQLite could read
+        // the name in its own way.
+        if let Some((file, only_read)) = permissions::database(path)? {
+            real = file.to_str().ok_or("Ruta de base de datos inválida")?.to_string();
+            if cfg!(windows) && !real.starts_with(r"\\?\UNC") {
+                real = real.trim_start_matches(r"\\?\").to_string();
+            }
+            if only_read {
+                flags = OPEN_READONLY;
+            }
+        }
+        let c_path = CString::new(real).map_err(|_| "Ruta de base de datos inválida")?;
         let mut db = ptr::null_mut();
         let code = unsafe {
             (api.open)(
                 c_path.as_ptr(),
                 &mut db,
-                OPEN_READWRITE_CREATE,
+                flags,
                 ptr::null(),
             )
         };
@@ -188,10 +214,23 @@ impl Connection {
             return Err(format!("No se pudo abrir '{}': {}", path, conn.message()));
         }
         unsafe { (api.busy_timeout)(db, BUSY_TIMEOUT_MS) };
+        if let Some(bytes) = limits::memory_limit() {
+            // SQLite asks for its memory by itself. The oldest copies ignore this.
+            conn.run(&format!("PRAGMA hard_heap_limit={bytes}"), &[])?;
+        }
+        if permissions::active().is_some() {
+            let code = unsafe { (api.set_authorizer)(db, authorize, ptr::null_mut()) };
+            if code != OK {
+                return Err("Esta copia de SQLite no permite aislar un programa".into());
+            }
+        }
         Ok(conn)
     }
 
     fn message(&self) -> String {
+        if let Some(refusal) = permissions::take_refusal() {
+            return refusal;
+        }
         if self.db.is_null() {
             return "memoria insuficiente".into();
         }
@@ -242,6 +281,57 @@ impl Connection {
             }
         }
         Ok(rows)
+    }
+}
+
+/// What the queries of a confined program may do. SQLite asks before running each one.
+///
+/// SAFETY: SQLite calls it with null or valid C strings, and it never unwinds.
+unsafe extern "system" fn authorize(
+    _: *mut c_void,
+    action: c_int,
+    first: *const c_char,
+    second: *const c_char,
+    _: *const c_char,
+    _: *const c_char,
+) -> c_int {
+    const PRAGMA: c_int = 19;
+    const READ: c_int = 20;
+    const ATTACH: c_int = 24;
+    const CREATE_VTABLE: c_int = 29;
+    const FUNCTION: c_int = 31;
+    const DENY: c_int = 1;
+    let text = |p: *const c_char| {
+        (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().to_lowercase())
+    };
+    // Their names, in the copies of SQLite that include them.
+    const ON_FILES: [&str; 9] = [
+        "load_extension", "readfile", "writefile", "edit", "fsdir", "lsmode", "zipfile", "sqlite_dbpage", "csv",
+    ];
+    const TABLES: [&str; 8] = ["fts3", "fts4", "fts5", "fts5vocab", "fts4aux", "rtree", "rtree_i32", "geopoly"];
+    let refused = |name: Option<String>| {
+        Err(format!("Este programa está aislado y no puede usar '{}' en una consulta", name.unwrap_or_default()))
+    };
+    let decision = match action {
+        // Also `VACUUM INTO`, which attaches the copy.
+        ATTACH => {
+            let path = (!first.is_null()).then(|| unsafe { CStr::from_ptr(first) }.to_str().ok());
+            permissions::attach(path.flatten())
+        }
+        FUNCTION if text(second).is_some_and(|f| ON_FILES.contains(&f.as_str())) => refused(text(second)),
+        READ if text(first).is_some_and(|t| ON_FILES.contains(&t.as_str())) => refused(text(first)),
+        CREATE_VTABLE if !text(second).is_some_and(|m| TABLES.contains(&m.as_str())) => refused(text(second)),
+        PRAGMA if text(first).is_some_and(|p| {
+            matches!(p.as_str(), "temp_store_directory" | "data_store_directory" | "writable_schema")
+        }) => refused(text(first)),
+        _ => Ok(()),
+    };
+    match decision {
+        Ok(()) => OK,
+        Err(why) => {
+            permissions::note_refusal(why);
+            DENY
+        }
     }
 }
 
@@ -408,7 +498,9 @@ pub fn transaction<T, E>(
     let (conn, depth) = match outer {
         Some(found) => found,
         None => {
+            let turn = permissions::files_turn();
             let conn = Rc::new(Connection::open(path).map_err(&to_error)?);
+            drop(turn);
             OPEN.with_borrow_mut(|open| {
                 open.push(Transaction {
                     file: file.clone(),

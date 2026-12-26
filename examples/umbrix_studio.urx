@@ -128,20 +128,25 @@ act vista_principal(req) {
         )
         + "</div>"
 
-    def js = "let vbBlocks=[];function vbRender()\{const p=document.getElementById('vb-preview');const c=document.getElementById('vb-code');p.innerHTML=vbBlocks.map(b=>b.html).join('');const lines=['usar \"std/ui\"','usar \"std/charts\"','usar \"std/forms\"','usar \"std/desktop\"','','accion inicio(req) \{','    fijo cuerpo = '+ (vbBlocks.length?vbBlocks.map(b=>b.urx).join('\\n        + '):'ui_hero(\"APP\",\"Mi App\",\"Hecha en .urx\",\"\")'),'    dar web.html(ui_pagina(\"Mi App Umbrix\", cuerpo, \"\"))','\}','','desktop_app(\"Mi App\", 8100, 1100, 740, \{ \"GET /\": inicio \})'];c.textContent=lines.join('\\n');\}function vbAdd(t)\{if(t==='hero')vbBlocks.push(\{html:'<div class=\"ux-hero\" style=\"padding:14px;\"><h3>Mi App Umbrix</h3><p style=\"color:var(--muted);font-size:13px;\">Diseñada visualmente</p></div>',urx:'ui_hero(\"NUEVO\", \"Mi App Umbrix\", \"Diseñada visualmente en .urx\", \"\")'\});if(t==='card')vbBlocks.push(\{html:'<div class=\"ux-glass\" style=\"margin:8px 0;\"><strong>Tarjeta Informativa</strong><p style=\"color:var(--muted);font-size:13px;\">Contenido moderno</p></div>',urx:'ui_card(\"Tarjeta\", \"Contenido moderno\")'\});if(t==='chart')vbBlocks.push(\{html:'<div class=\"ux-glass\" style=\"margin:8px 0;\">📊 Gráfico de Barras SVG (Umbrix 100, Rust 95)</div>',urx:'chart_barras(\"Métricas\", [\"Umbrix\", \"Rust\"], [100, 95])'\});if(t==='form')vbBlocks.push(\{html:'<div class=\"ux-glass\" style=\"margin:8px 0;\">📝 Formulario (Nombre + Botón Guardar)</div>',urx:'form_texto(\"nombre\", \"Nombre\", \"Escribe aquí\")'\});vbRender();\}function vbClear()\{vbBlocks=[];vbRender();\}function vbToPlay()\{document.getElementById('urx-code').value=document.getElementById('vb-code').textContent;uxTab('play');\}async function runUrx()\{const code=document.getElementById('urx-code').value;document.getElementById('urx-out').textContent='Ejecutando...';const r=await fetch('/api/eval_urx',\{method:'POST',body:JSON.stringify(\{code\})\});const d=await r.json();document.getElementById('urx-out').textContent=d.output;\}async function cargarArchivos()\{const d=document.getElementById('dir').value;const r=await fetch('/api/files?dir='+encodeURIComponent(d));const data=await r.json();const box=document.getElementById('files-list');box.innerHTML='';data.items.forEach(it=>\{const row=document.createElement('div');row.className='ux-file-row';row.innerHTML='<span>'+(it.is_dir?'📁 ':'📄 ')+it.name+'</span><span style=\"font-size:12px;color:var(--muted)\">'+(it.is_dir?'Carpeta':it.size+' B')+'</span>';row.onclick=()=>\{if(it.is_dir)\{document.getElementById('dir').value=it.path;cargarArchivos();\}else\{verArchivo(it.path);\}\};box.appendChild(row);\});\}async function verArchivo(p)\{const r=await fetch('/api/read?path='+encodeURIComponent(p));const d=await r.json();document.getElementById('preview-name').textContent=d.path+' ('+d.size+' B)';document.getElementById('preview-body').textContent=d.content;\}async function buscarDocs()\{const q=document.getElementById('q').value;const dir=document.getElementById('doc-dir').value;const r=await fetch('/api/search?q='+encodeURIComponent(q)+'&dir='+encodeURIComponent(dir));const d=await r.json();document.getElementById('out_docs').textContent='Coincidencias: '+d.total+'\\n\\n'+d.hits.map(h=>'- '+h.ruta+' ('+h.size+' B)').join('\\n');\}async function runBridge()\{const lang=document.getElementById('bridge-lang').value;const code=document.getElementById('bridge-code').value;const r=await fetch('/api/bridge',\{method:'POST',body:JSON.stringify(\{lang,code\})\});const d=await r.json();document.getElementById('bridge-out').textContent=d.output;\}async function sendAI()\{const model=document.getElementById('ai-model').value;const prompt=document.getElementById('ai-prompt').value;document.getElementById('ai-out').textContent='Consultando...';const r=await fetch('/api/ai',\{method:'POST',body:JSON.stringify(\{model,prompt\})\});const d=await r.json();document.getElementById('ai-out').textContent=d.reply;\}cargarArchivos();"
+    def js = "let vbBlocks=[];function vbRender()\{const p=document.getElementById('vb-preview');const c=document.getElementById('vb-code');p.innerHTML=vbBlocks.map(b=>b.html).join('');const lines=['usar \"std/ui\"','usar \"std/charts\"','usar \"std/forms\"','usar \"std/desktop\"','','accion inicio(req) \{','    fijo cuerpo = '+ (vbBlocks.length?vbBlocks.map(b=>b.urx).join('\\n        + '):'ui_hero(\"APP\",\"Mi App\",\"Hecha en .urx\",\"\")'),'    dar web.html(ui_pagina(\"Mi App Umbrix\", cuerpo, \"\"))','\}','','desktop_app(\"Mi App\", 8100, 1100, 740, \{ \"GET /\": inicio \})'];c.textContent=lines.join('\\n');\}function vbAdd(t)\{if(t==='hero')vbBlocks.push(\{html:'<div class=\"ux-hero\" style=\"padding:14px;\"><h3>Mi App Umbrix</h3><p style=\"color:var(--muted);font-size:13px;\">Diseñada visualmente</p></div>',urx:'ui_hero(\"NUEVO\", \"Mi App Umbrix\", \"Diseñada visualmente en .urx\", \"\")'\});if(t==='card')vbBlocks.push(\{html:'<div class=\"ux-glass\" style=\"margin:8px 0;\"><strong>Tarjeta Informativa</strong><p style=\"color:var(--muted);font-size:13px;\">Contenido moderno</p></div>',urx:'ui_card(\"Tarjeta\", \"Contenido moderno\")'\});if(t==='chart')vbBlocks.push(\{html:'<div class=\"ux-glass\" style=\"margin:8px 0;\">📊 Gráfico de Barras SVG (Umbrix 100, Rust 95)</div>',urx:'chart_barras(\"Métricas\", [\"Umbrix\", \"Rust\"], [100, 95])'\});if(t==='form')vbBlocks.push(\{html:'<div class=\"ux-glass\" style=\"margin:8px 0;\">📝 Formulario (Nombre + Botón Guardar)</div>',urx:'form_texto(\"nombre\", \"Nombre\", \"Escribe aquí\")'\});vbRender();\}function vbClear()\{vbBlocks=[];vbRender();\}function vbToPlay()\{document.getElementById('urx-code').value=document.getElementById('vb-code').textContent;uxTab('play');\}async function runUrx()\{const code=document.getElementById('urx-code').value;document.getElementById('urx-out').textContent='Ejecutando...';const r=await fetch('/api/eval_urx',\{method:'POST',body:JSON.stringify(\{code\})\});const d=await r.json();document.getElementById('urx-out').textContent=d.output;\}async function cargarArchivos()\{const d=document.getElementById('dir').value;const r=await fetch('/api/files?dir='+encodeURIComponent(d));const data=await r.json();const box=document.getElementById('files-list');box.innerHTML='';data.items.forEach(it=>\{const row=document.createElement('div');row.className='ux-file-row';row.innerHTML='<span></span><span style=\"font-size:12px;color:var(--muted)\">'+(it.is_dir?'Carpeta':it.size+' B')+'</span>';row.firstChild.textContent=(it.is_dir?'📁 ':'📄 ')+it.name;row.onclick=()=>\{if(it.is_dir)\{document.getElementById('dir').value=it.path;cargarArchivos();\}else\{verArchivo(it.path);\}\};box.appendChild(row);\});\}async function verArchivo(p)\{const r=await fetch('/api/read?path='+encodeURIComponent(p));const d=await r.json();document.getElementById('preview-name').textContent=d.path+' ('+d.size+' B)';document.getElementById('preview-body').textContent=d.content;\}async function buscarDocs()\{const q=document.getElementById('q').value;const dir=document.getElementById('doc-dir').value;const r=await fetch('/api/search?q='+encodeURIComponent(q)+'&dir='+encodeURIComponent(dir));const d=await r.json();document.getElementById('out_docs').textContent='Coincidencias: '+d.total+'\\n\\n'+d.hits.map(h=>'- '+h.ruta+' ('+h.size+' B)').join('\\n');\}async function runBridge()\{const lang=document.getElementById('bridge-lang').value;const code=document.getElementById('bridge-code').value;const r=await fetch('/api/bridge',\{method:'POST',body:JSON.stringify(\{lang,code\})\});const d=await r.json();document.getElementById('bridge-out').textContent=d.output;\}async function sendAI()\{const model=document.getElementById('ai-model').value;const prompt=document.getElementById('ai-prompt').value;document.getElementById('ai-out').textContent='Consultando...';const r=await fetch('/api/ai',\{method:'POST',body:JSON.stringify(\{model,prompt\})\});const d=await r.json();document.getElementById('ai-out').textContent=d.reply;\}cargarArchivos();"
 
     give web.html(ui_app_layout("Umbrix Studio v4 (.urx)", sidebar, topbar + tab_dash + tab_vb6 + tab_play + tab_files + tab_docs + tab_interop + tab_ai, js))
 }
 
+# Studio es para una persona en su propio equipo: abre la carpeta que ella escribe, y
+# desktop_app() rechaza a cualquier otra página que intente usarlo.
 act api_files(req) {
     def dir = req.query["dir"] or "."
+    # auditar: acepto SEG-RUTA porque explora los archivos de quien usa el programa
     def items = fs.list(dir) or []
     give web.json({ dir: dir, items: items })
 }
 
 act api_read(req) {
     def p = req.query["path"] or ""
+    # auditar: acepto SEG-RUTA porque explora los archivos de quien usa el programa
     def info = fs.stat(p)
+    # auditar: acepto SEG-RUTA porque explora los archivos de quien usa el programa
     def content = fs.read(p) or "[Archivo binario o no legible]"
     give web.json({ path: p, size: info.size, content: content })
 }
@@ -150,6 +155,7 @@ act api_search(req) {
     def q = req.query["q"] or "Umbrix"
     def dir = req.query["dir"] or "."
     def tmp = ".umbrix_studio_idx.json"
+    # auditar: acepto SEG-RUTA porque explora los archivos de quien usa el programa
     def idx = docs_indexar_carpeta(dir, tmp)
     def hits = docs_buscar(idx, q)
     fs.remove(tmp) or false
@@ -161,8 +167,10 @@ act api_bridge(req) {
     def payload = json.parse(req.body) or { lang: "python", code: "" }
     var out = ""
     when payload.lang == "python" {
+        # auditar: acepto SEG-CODIGO porque la persona escribe aquí el código que quiere probar
         out = py_run(payload.code)
     } else {
+        # auditar: acepto SEG-CODIGO porque la persona escribe aquí el código que quiere probar
         out = js_run(payload.code)
     }
     give web.json({ output: out })
@@ -178,7 +186,9 @@ act api_eval_urx(req) {
     def payload = json.parse(req.body) or { code: "" }
     def tmp = ".umbrix_playground_tmp.urx"
     fs.write(tmp, payload.code)
-    def out = py_run("import subprocess; r = subprocess.run(['umbrix', 'run', '.umbrix_playground_tmp.urx'], capture_output=True, text=True); print((r.stdout or '') + (r.stderr or ''))")
+    # Lo que se prueba aquí no toca nada de este equipo, y no se queda pensando para siempre.
+    def r = os.run("umbrix", ["run", "--aislado", "--tiempo=10s", "--memoria=500MB", tmp]) or { salida: "", error: "No se encontró 'umbrix'" }
+    def out = r.salida + r.error
     fs.remove(tmp) or false
     give web.json({ output: out })
 }

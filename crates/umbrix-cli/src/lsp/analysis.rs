@@ -83,10 +83,11 @@ impl Analysis {
             .map(|m| (&m.program, !m.is_std))
             .collect();
         let (checked, index) = TypeChecker::inspect_project(&project.main, &modules, true);
-        let errors = match checked {
+        let mut errors = match checked {
             Err(found) if errors.is_empty() => found,
             _ => errors,
         };
+        umbrix_eval::foreign::advise(&mut errors, &project.sources);
         let mut files = Vec::new();
         while let Some((name, text)) = project.sources.get(files.len() as u32) {
             let module = project

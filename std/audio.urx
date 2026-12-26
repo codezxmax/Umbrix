@@ -1,0 +1,289 @@
+###
+  std/audio.urx — Leer y escribir archivos WAV, crear tonos y aplicar efectos sencillos
+
+    usar "std/audio"
+    fijo a = audio_nuevo()
+    a.nota("Do4", 0.4).nota("Mi4", 0.4).nota("Sol4", 0.8).silencio(0.2)
+    a.ruido(0.1, volumen: 0.3).eco(0.25, 0.4).suavizar().guardar("melodia.wav")
+
+    fijo voz = audio_abrir("voz.wav")
+    decir "{voz.duracion():.1} segundos, {voz.canales} canales"
+    voz.recortar(1, 4.5).normalizar().guardar("voz_corta.wav")
+
+  Las notas se escriben en español o en inglés, con su octava: "La4" o "A4" son 440 Hz, "Do#4" y
+  "Reb4" son la misma. Cada acción cambia el sonido y da el mismo, para encadenarlas.
+
+  Lee WAV sin comprimir de 8, 16, 24 y 32 bits, y escribe de 16 bits. No abre MP3 ni OGG.
+###
+
+usar "std/bytes"
+
+fijo _MAX_MUESTRAS = 200_000_000
+
+estructura Sonido {
+    # Muestras por segundo: 44100 es la calidad de un CD.
+    frecuencia: int = 44100
+    # 1 es mono y 2, estéreo.
+    canales: int = 1
+    # Dos bytes por muestra, con los canales intercalados.
+    datos: bytes = bytes.nuevo()
+
+    accion copia(self) -> Sonido => Sonido { frecuencia: self.frecuencia, canales: self.canales, datos: cortar(self.datos, 0) }
+    # Cuántas muestras hay por canal.
+    accion largo(self) -> int => len(self.datos) / (2 * self.canales)
+    accion duracion(self) -> float => float(self.largo()) / float(self.frecuencia)
+
+    # Una muestra, de -1 a 1.
+    accion muestra(self, i: int, canal: int = 0) -> float => float(bytes.entero(self.datos, (i * self.canales + canal) * 2, 2, falso, verdadero)) / 32768.0
+
+    # Cambia cada muestra con una acción que recibe su valor (de -1 a 1), su posición y su canal.
+    accion cambiar(self, accion_muestra: any) -> Sonido {
+        fijo d = self.datos
+        fijo n = len(d) / 2
+        fijo c = self.canales
+        bucle k en 0..n { bytes.poner_entero(d, k * 2, _entero(accion_muestra(float(bytes.entero(d, k * 2, 2, falso, verdadero)) / 32768.0, k / c, k % c)), 2) }
+        dar self
+    }
+
+    # ---------- Agregar al final ----------
+
+    # Un tono de tantos hercios. forma: "seno" (suave), "cuadrada" (de videojuego), "triangular" o
+    # "sierra". Entra y sale de a poco para que no suene un clic.
+    accion tono(self, hercios: any, segundos: any, volumen: any = 0.6, forma: text = "seno") -> Sonido {
+        si !contains(["seno", "cuadrada", "triangular", "sierra"], forma) => fallar("La forma es \"seno\", \"cuadrada\", \"triangular\" o \"sierra\", no \"{forma}\"")
+        fijo n = self._cuantas(segundos)
+        fijo borde = math.max(1.0, math.min(float(n) / 2.0, float(self.frecuencia) * 0.008))
+        fijo paso_tono = float(hercios) / float(self.frecuencia)
+        fijo fuerza = float(volumen)
+        bucle i en 0..n {
+            fijo vuelta = float(i) * paso_tono
+            fijo f = vuelta - math.floor(vuelta)
+            fijo onda = segun forma {
+                "seno" => math.sin(f * 6.283185307179586)
+                "cuadrada" => si f < 0.5 { 0.7 } sino { -0.7 }
+                "triangular" => 1.0 - 4.0 * math.abs(f - 0.5)
+                _ => 2.0 * f - 1.0
+            }
+            fijo entrada = math.min(1.0, math.min(float(i), float(n - 1 - i)) / borde)
+            fijo v = _entero(onda * fuerza * entrada)
+            bucle self.canales { bytes.agregar_entero(self.datos, v, 2) }
+        }
+        dar self
+    }
+
+    accion nota(self, nombre: text, segundos: any, volumen: any = 0.6, forma: text = "seno") -> Sonido => self.tono(audio_hercios(nombre), segundos, volumen, forma)
+
+    # Varias notas a la vez.
+    accion acorde(self, notas: [text], segundos: any, volumen: any = 0.6, forma: text = "seno") -> Sonido {
+        si len(notas) == 0 => fallar("Un acorde necesita notas")
+        fijo suma = Sonido { frecuencia: self.frecuencia, canales: self.canales, datos: bytes.nuevo() }.silencio(segundos)
+        bucle n en notas { suma.mezclar(Sonido { frecuencia: self.frecuencia, canales: self.canales, datos: bytes.nuevo() }.nota(n, segundos, float(volumen) / float(len(notas)), forma)) }
+        dar self.unir(suma)
+    }
+
+    accion silencio(self, segundos: any) -> Sonido {
+        bytes.agregar(self.datos, bytes.nuevo(self._cuantas(segundos) * self.canales * 2))
+        dar self
+    }
+
+    accion ruido(self, segundos: any, volumen: any = 0.5) -> Sonido {
+        bucle self._cuantas(segundos) * self.canales { bytes.agregar_entero(self.datos, _entero((math.random() * 2.0 - 1.0) * float(volumen)), 2) }
+        dar self
+    }
+
+    accion unir(self, otro: Sonido) -> Sonido {
+        bytes.agregar(self.datos, self._como_este(otro).datos)
+        dar self
+    }
+
+    accion _cuantas(self, segundos: any) -> int {
+        fijo n = math.round(float(segundos) * float(self.frecuencia))
+        si n < 0 || n + self.largo() > _MAX_MUESTRAS => fallar("No se puede hacer un sonido de {segundos} segundos")
+        dar n
+    }
+
+    accion _como_este(self, otro: Sonido) -> Sonido =>
+        si otro.frecuencia == self.frecuencia && otro.canales == self.canales { otro } sino { otro.copia().convertir(self.frecuencia, self.canales) }
+
+    # ---------- Cortar y mezclar ----------
+
+    accion recortar(self, desde: any, hasta: any) -> Sonido {
+        fijo lugar = \s => math.max(0, math.min(self.largo(), math.round(float(s) * float(self.frecuencia)))) * self.canales * 2
+        self.datos = cortar(self.datos, lugar(desde), math.max(lugar(desde), lugar(hasta)))
+        dar self
+    }
+
+    # Pone otro sonido encima, desde un segundo dado. Si termina después, este se alarga.
+    accion mezclar(self, otro: Sonido, desde: any = 0, volumen: any = 1) -> Sonido {
+        fijo o = self._como_este(otro).datos
+        fijo inicio = self._cuantas(0) + math.round(float(desde) * float(self.frecuencia)) * self.canales * 2
+        si inicio < 0 => fallar("No se puede mezclar antes del comienzo")
+        fijo d = self.datos
+        si len(d) < inicio + len(o) => bytes.agregar(d, bytes.nuevo(inicio + len(o) - len(d)))
+        fijo v = float(volumen)
+        bucle k en 0..len(o) / 2 {
+            fijo suma = bytes.entero(d, inicio + k * 2, 2, falso, verdadero) + int(float(bytes.entero(o, k * 2, 2, falso, verdadero)) * v)
+            bytes.poner_entero(d, inicio + k * 2, int(math.max(-32768, math.min(32767, suma))), 2)
+        }
+        dar self
+    }
+
+    accion repetir(self, veces: int) -> Sonido {
+        si veces < 1 || self.largo() * veces > _MAX_MUESTRAS => fallar("No se puede repetir {veces} veces")
+        self.datos = bytes.unir(map(0..veces, \_i => self.datos))
+        dar self
+    }
+
+    accion al_reves(self) -> Sonido {
+        fijo ancho = self.canales * 2
+        fijo n = self.largo()
+        fijo r = bytes.nuevo(len(self.datos))
+        bucle i en 0..n { bytes.poner(r, (n - 1 - i) * ancho, cortar(self.datos, i * ancho, i * ancho + ancho)) }
+        self.datos = r
+        dar self
+    }
+
+    # ---------- Efectos ----------
+
+    # 1 es igual, 0.5 más bajo y 2 más fuerte. Lo que se pasa del máximo se corta.
+    accion volumen(self, cuanto: any) -> Sonido {
+        fijo v = float(cuanto)
+        dar self.cambiar(\x, _i, _c => x * v)
+    }
+
+    # El valor más alto que alcanza, de 0 a 1.
+    accion pico(self) -> float {
+        dato m = 0
+        bucle k en 0..len(self.datos) / 2 {
+            fijo x = bytes.entero(self.datos, k * 2, 2, falso, verdadero)
+            si x > m { m = x } sino si -x > m { m = -x }
+        }
+        dar float(m) / 32768.0
+    }
+
+    # Lo más fuerte posible sin distorsionar.
+    accion normalizar(self, hasta: any = 0.95) -> Sonido {
+        fijo p = self.pico()
+        dar si p == 0.0 { self } sino { self.volumen(float(hasta) / p) }
+    }
+
+    # Entra de a poco y sale de a poco.
+    accion suavizar(self, entrada: any = 0.05, salida: any = 0.05) -> Sonido {
+        fijo [a, b] = [math.max(1.0, float(entrada) * float(self.frecuencia)), math.max(1.0, float(salida) * float(self.frecuencia))]
+        fijo n = self.largo()
+        dar self.cambiar(\x, i, _c => x * math.min(1.0, float(i) / a) * math.min(1.0, float(n - 1 - i) / b))
+    }
+
+    # Repite el sonido más bajo cada tantos segundos.
+    accion eco(self, segundos: any = 0.3, fuerza: any = 0.4, veces: int = 3) -> Sonido {
+        fijo original = self.copia()
+        bucle i en 1..=math.min(veces, 50) { self.mezclar(original, float(segundos) * float(i), math.pow(float(fuerza), i)) }
+        dar self
+    }
+
+    # Más rápido y agudo, o más lento y grave: 2 es el doble de velocidad.
+    accion velocidad(self, veces: any) -> Sonido {
+        si float(veces) <= 0.0 => fallar("La velocidad es un número mayor que cero")
+        fijo f = self.frecuencia
+        self.frecuencia = math.max(1, math.round(float(f) * float(veces)))
+        dar self.convertir(f, self.canales)
+    }
+
+    # Con otra cantidad de muestras por segundo o de canales.
+    accion convertir(self, frecuencia: int, canales: int) -> Sonido {
+        si frecuencia < 100 || frecuencia > 768000 || canales < 1 || canales > 2 => fallar("Un sonido lleva entre 100 y 768000 muestras por segundo, y 1 o 2 canales")
+        fijo n = self.largo()
+        fijo nuevas = math.round(float(n) * float(frecuencia) / float(self.frecuencia))
+        fijo r = bytes.nuevo()
+        fijo salto = float(self.frecuencia) / float(frecuencia)
+        bucle i en 0..nuevas {
+            fijo p = float(i) * salto
+            fijo a = math.min(n - 1, math.floor(p))
+            fijo b = math.min(n - 1, a + 1)
+            fijo parte = p - math.floor(p)
+            fijo leer = \c => self.muestra(int(a), c) * (1.0 - parte) + self.muestra(int(b), c) * parte
+            si canales == self.canales { bucle c en 0..canales { bytes.agregar_entero(r, _entero(leer(c)), 2) } } sino si canales == 1 {
+                bytes.agregar_entero(r, _entero(sum(map(0..self.canales, \c => leer(c))) / float(self.canales)), 2)
+            } sino {
+                fijo v = _entero(leer(0))
+                bytes.agregar_entero(r, v, 2)
+                bytes.agregar_entero(r, v, 2)
+            }
+        }
+        self.datos = r
+        self.frecuencia = frecuencia
+        self.canales = canales
+        dar self
+    }
+
+    # ---------- Guardar ----------
+
+    accion a_bytes(self) -> bytes {
+        fijo e = EscritorBytes {}
+        fijo ancho = self.canales * 2
+        e.texto("RIFF").entero(36 + len(self.datos)).texto("WAVEfmt ").entero(16).entero(1, 2).entero(self.canales, 2)
+        e.entero(self.frecuencia).entero(self.frecuencia * ancho).entero(ancho, 2).entero(16, 2).texto("data").entero(len(self.datos)).parte(self.datos)
+        dar e.datos
+    }
+
+    accion guardar(self, ruta: text) => bytes.escribir(ruta, self.a_bytes())
+}
+
+accion _entero(x: float) -> int => int(math.max(-32768.0, math.min(32767.0, math.floor(x * 32768.0 + 0.5))))
+
+accion audio_nuevo(frecuencia: int = 44100, canales: int = 1) -> Sonido {
+    si frecuencia < 100 || frecuencia > 768000 || canales < 1 || canales > 2 => fallar("Un sonido lleva entre 100 y 768000 muestras por segundo, y 1 o 2 canales")
+    dar Sonido { frecuencia: frecuencia, canales: canales, datos: bytes.nuevo() }
+}
+
+fijo _NOTAS = { do: 0, re: 2, mi: 4, fa: 5, sol: 7, la: 9, si: 11, c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 }
+
+# Los hercios de una nota: audio_hercios("La4") es 440.
+accion audio_hercios(nota: text) -> float {
+    fijo m = regex.search("^(do|re|mi|fa|sol|la|si|[a-g])(#|b)?(-?[0-9])$", lower(trim(nota)))
+    si m == nulo => fallar("No conozco la nota '{nota}': escribe algo como \"Do4\", \"Fa#3\" o \"A4\"")
+    fijo tono = _NOTAS[m.grupos[0]] + (segun m.grupos[1] ?? "" { "#" => 1, "b" => -1, _ => 0 }) + (int(m.grupos[2]) - 4) * 12
+    dar 440.0 * math.pow(2.0, float(tono - 9) / 12.0)
+}
+
+# Abre un WAV desde una ruta o desde bytes. Todo queda en 16 bits, y más de dos canales, en dos.
+accion audio_abrir(origen: any) -> Sonido {
+    fijo d = si type_of(origen) == "text" { bytes.leer(origen) } sino { bytes.unir([origen]) }
+    si bytes.buscar(cortar(d, 0, 4), "RIFF") != 0 || bytes.buscar(cortar(d, 8, 12), "WAVE") != 0 => fallar("No es un archivo WAV. Los MP3 y OGG hay que convertirlos antes con otro programa")
+    dato formato: any = nulo
+    dato p = 12
+    bucle mientras p + 8 <= len(d) {
+        fijo nombre = bytes.a_texto(cortar(d, p, p + 4), "latin-1")
+        fijo largo = bytes.entero(d, p + 4, 4)
+        fijo cuerpo = cortar(d, p + 8, p + 8 + largo)
+        si nombre == "fmt " {
+            si len(cuerpo) < 16 => fallar("El WAV está dañado: no dice cómo leer sus datos")
+            fijo l = lector_bytes(cuerpo)
+            formato = { clase: l.entero(2), canales: l.entero(2), frecuencia: l.entero(4), bits: bytes.entero(cuerpo, 14, 2) }
+            # La clase de los archivos nuevos está más adelante.
+            si formato.clase == 0xFFFE && len(cuerpo) >= 26 { formato.clase = bytes.entero(cuerpo, 24, 2) }
+        }
+        si nombre == "data" {
+            si formato == nulo => fallar("El WAV está dañado: no dice cómo leer sus datos")
+            dar _leer_muestras(cuerpo, formato)
+        }
+        p += 8 + largo + largo % 2
+    }
+    dar fallar("El WAV está dañado: no tiene sonido")
+}
+
+accion _leer_muestras(d: bytes, f: map) -> Sonido {
+    si f.canales < 1 || f.canales > 64 || f.frecuencia < 100 || f.frecuencia > 768000 => fallar("El WAV está dañado: dice cosas imposibles")
+    fijo ancho = f.bits / 8
+    si !((f.clase == 1 && contains([8, 16, 24, 32], f.bits)) || (f.clase == 3 && contains([32, 64], f.bits))) => fallar("Este WAV usa una compresión que Umbrix no lee: guárdalo como WAV PCM de 16 bits")
+    fijo usa = int(math.min(2, f.canales))
+    si f.clase == 1 && f.bits == 16 && f.canales <= 2 => dar Sonido { frecuencia: f.frecuencia, canales: f.canales, datos: cortar(d, 0, len(d) / (2 * f.canales) * (2 * f.canales)) }
+    fijo r = bytes.nuevo()
+    bucle i en 0..len(d) / (ancho * f.canales) {
+        bucle c en 0..usa {
+            fijo donde = (i * f.canales + c) * ancho
+            bytes.agregar_entero(r, si f.clase == 3 { _entero(bytes.decimal(d, donde, ancho)) } sino si f.bits == 8 { (d[donde] - 128) * 256 } sino { bytes.entero(d, donde + ancho - 2, 2, falso, verdadero) }, 2)
+        }
+    }
+    dar Sonido { frecuencia: f.frecuencia, canales: usa, datos: r }
+}

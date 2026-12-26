@@ -1,18 +1,24 @@
 ###
-  std/image.urx — Procesamiento de Imágenes (info, redimensionar, convertir) desde Umbrix (.urx)
+  std/image.urx — Medidas y tamaño de archivos de imagen
+
+  Son las dos acciones de siempre. Para recortar, dibujar, girar y todo lo demás usa std/imagen.
+  PNG, JPEG y BMP se leen con Umbrix; los demás formatos, con Pillow de Python si está instalado.
 ###
 
+usar "std/imagen"
 usar "std/interop"
 
+# "640x480 PNG"
 accion img_info(ruta: text) -> text {
-    fijo p = py_valor(ruta)
-    fijo script = "from PIL import Image; import json; im = Image.open(" + p + "); print(str(im.width) + 'x' + str(im.height) + ' ' + str(im.format))"
-    dar py_aislado(script)
+    fijo i = intentar(\() => imagen_datos(ruta))
+    si i.ok => dar "{i.valor.ancho}x{i.valor.alto} {upper(i.valor.formato)}"
+    si !fs.exists(ruta) => fallar(i.error)
+    dar py_aislado("from PIL import Image; im = Image.open(" + py_valor(ruta) + "); print(str(im.width) + 'x' + str(im.height) + ' ' + str(im.format))")
 }
 
 accion img_redimensionar(entrada: text, salida: text, ancho: int, alto: int) -> text {
-    fijo e = py_valor(entrada)
-    fijo s = py_valor(salida)
-    fijo script = "from PIL import Image; import json; im = Image.open(" + e + ").resize((" + text(ancho) + "," + text(alto) + ")); im.save(" + s + "); print('OK')"
-    dar py_aislado(script)
+    fijo r = intentar(\() => imagen_abrir(entrada).redimensionar(ancho, alto).guardar(salida))
+    si r.ok => dar "OK"
+    si !fs.exists(entrada) => fallar(r.error)
+    dar py_aislado("from PIL import Image; im = Image.open(" + py_valor(entrada) + ").resize((" + text(ancho) + "," + text(alto) + ")); im.save(" + py_valor(salida) + "); print('OK')")
 }

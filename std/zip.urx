@@ -1,26 +1,366 @@
 ###
-  std/zip.urx — Compresión y lectura real de archivos .zip desde Umbrix (.urx)
+  std/zip.urx — Crear, revisar y extraer archivos .zip, sin instalar nada
+
+    usar "std/zip"
+    zip_crear(["informe.pdf", "fotos"], "envio.zip")     # archivos y carpetas enteras
+    decir zip_listar("envio.zip")
+    zip_extraer("envio.zip", "recibido")
+
+  También sin pasar por archivos, por ejemplo para una descarga de tu página web:
+
+    fijo z = zip_nuevo()
+    z.agregar("saludo.txt", "Hola")                      # un texto o bytes
+    z.agregar("datos/notas.csv", csv_stringify(columnas, filas))
+    bytes.escribir("todo.zip", z.a_bytes())
+
+  y para leer solo lo que interesa:
+
+    fijo z = zip_abrir("envio.zip")                      # una ruta o bytes
+    decir z.texto("saludo.txt")
+    bucle e en z.entradas { decir "{e.nombre}: {e.tamano} bytes, {e.fecha}" }
+
+  Un .zip ajeno no puede hacer daño: nada se extrae fuera de la carpeta de destino, no se crean
+  enlaces, y hay un máximo de archivos y de bytes. Si algo no cuadra, zip_extraer falla antes de
+  escribir. No abre archivos con contraseña.
 ###
 
-usar "std/interop"
+usar "std/bytes"
 
-accion zip_listar(ruta_zip: text) {
-    fijo p_j = py_valor(ruta_zip)
-    fijo script = "import zipfile, json; z = zipfile.ZipFile(" + p_j + "); print(json.dumps(z.namelist())); z.close()"
-    fijo raw = py_aislado(script)
-    dar json.parse(raw) si_falla []
+# Lo que puede salir de un .zip si no se pide otra cosa.
+fijo _MAXIMO_BYTES = 1_000_000_000
+fijo _MAXIMO_ARCHIVOS = 100_000
+
+# Las letras de los .zip antiguos que no dicen que usan UTF-8, desde el código 128.
+fijo _CP437 = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ "
+
+# ---------- Escribir ----------
+
+# Un .zip que se arma en memoria o, si tiene ruta, directamente en el disco.
+estructura ZipNuevo {
+    # Bytes ya terminados, o los que faltan por escribir si hay ruta.
+    datos: bytes = bytes.nuevo()
+    ruta: text = ""
+    nivel: int = 6
+    # Dónde va lo próximo.
+    pos: int = 0
+    # La lista del final, que dice dónde está cada archivo.
+    indice: any = nulo
+    nombres: map = {}
+    cuantos: int = 0
+
+    # Agrega un archivo. El contenido es un texto, bytes o una lista de bytes.
+    accion agregar(self, nombre: text, contenido: any) -> ZipNuevo {
+        fijo corto = _nombre_sano(nombre)
+        si corto == "" => fallar("'{nombre}' no sirve como nombre dentro de un .zip: usa uno como \"carpeta/archivo.txt\"")
+        si contains(self.nombres, corto) => fallar("El .zip ya tiene '{corto}'")
+        self.nombres[corto] = verdadero
+        self._poner(corto, si type_of(contenido) == "text" { bytes.de_texto(contenido) } sino { contenido })
+        dar self
+    }
+
+    accion _poner(self, nombre: text, crudo: any) {
+        si len(crudo) > 0xFFFFFFFE || self.pos > 0xF0000000 => fallar("Este .zip pasa de 4 GB, el máximo")
+        fijo apretado = si self.nivel == 0 || ends_with(nombre, "/") { crudo } sino { bytes.comprimir(crudo, "deflate", self.nivel) }
+        # Lo que ya venía comprimido, como una foto, queda mejor tal cual.
+        fijo metodo = si len(apretado) < len(crudo) { 8 } sino { 0 }
+        fijo cuerpo = si metodo == 8 { apretado } sino { crudo }
+        fijo escrito = bytes.de_texto(nombre)
+        si len(escrito) > 65535 => fallar("El nombre '{cortar(nombre, 0, 40)}...' es demasiado largo")
+        fijo [dia, hora] = _fecha_dos()
+
+        # La misma ficha va antes del archivo y en el índice del final.
+        fijo ficha = EscritorBytes {}
+        ficha.entero(20, 2).entero(0x0800, 2).entero(metodo, 2).entero(hora, 2).entero(dia, 2)
+        ficha.entero(bytes.crc32(crudo)).entero(len(cuerpo)).entero(len(crudo)).entero(len(escrito), 2).entero(0, 2)
+
+        si self.indice == nulo { self.indice = EscritorBytes {} }
+        # Permisos de siempre: drwxr-xr-x para una carpeta y -rw-r--r-- para un archivo.
+        fijo permisos = si ends_with(nombre, "/") { 0x41ED } sino { 0x81A4 }
+        self.indice.entero(0x02014b50).entero(0x0314, 2).parte(ficha.datos).entero(0, 2).entero(0, 2).entero(0, 2)
+        self.indice.entero(permisos * 65536 + (si ends_with(nombre, "/") { 16 } sino { 0 })).entero(self.pos).parte(escrito)
+
+        self._sumar(bytes.unir([bytes.de_lista([0x50, 0x4b, 3, 4]), ficha.datos, escrito]))
+        self._sumar(cuerpo)
+        self.cuantos += 1
+    }
+
+    accion _sumar(self, parte: any) {
+        self.pos += len(parte)
+        si self.ruta == "" { bytes.agregar(self.datos, parte) } sino { bytes.escribir(self.ruta, parte, self.pos > len(parte)) }
+    }
+
+    # El índice y la ficha del final.
+    accion _final(self) -> bytes {
+        fijo indice = si self.indice == nulo { bytes.nuevo() } sino { self.indice.datos }
+        fijo cuantos = self.cuantos
+        fijo e = EscritorBytes {}
+        e.parte(indice)
+        si cuantos >= 65535 {
+            # Con más de 65534 archivos la cuenta no cabe y va en otra ficha.
+            e.entero(0x06064b50).entero(44, 8).entero(45, 2).entero(45, 2).entero(0).entero(0).entero(cuantos, 8).entero(cuantos, 8)
+            e.entero(len(indice), 8).entero(self.pos, 8)
+            e.entero(0x07064b50).entero(0).entero(self.pos + len(indice), 8).entero(1)
+        }
+        fijo visible = math.min(cuantos, 65535)
+        e.entero(0x06054b50).entero(0, 2).entero(0, 2).entero(visible, 2).entero(visible, 2)
+        dar e.entero(len(indice)).entero(self.pos).entero(0, 2).datos
+    }
+
+    # El .zip completo. Se puede seguir agregando después.
+    accion a_bytes(self) -> bytes => bytes.unir([self.datos, self._final()])
+
+    accion guardar(self, ruta: text) => bytes.escribir(ruta, self.a_bytes())
 }
 
-accion zip_crear(archivos: any, salida_zip: text) -> text {
-    fijo a_j = py_valor(archivos)
-    fijo s_j = py_valor(salida_zip)
-    fijo script = "import zipfile, json, os; z = zipfile.ZipFile(" + s_j + ", 'w', zipfile.ZIP_DEFLATED); [z.write(f, os.path.basename(f)) for f in " + a_j + "]; z.close(); print('OK')"
-    dar py_aislado(script)
+accion zip_nuevo(nivel: int = 6) -> ZipNuevo => ZipNuevo { nivel: nivel }
+
+# Mete archivos y carpetas en un .zip. Un archivo queda con su nombre, sin la ruta; una carpeta,
+# con todo lo que tiene adentro. En vez de una ruta puede ir { nombre, datos } o { nombre, ruta }.
+accion zip_crear(archivos: any, salida_zip: text, nivel: int = 6) -> text {
+    # Se escribe aparte: si algo falla, no queda un .zip a medias con el nombre bueno.
+    fijo aparte = "{salida_zip}.{crypto.random_hex(4)}.tmp"
+    fijo z = ZipNuevo { ruta: aparte, nivel: nivel }
+    intentar {
+        bucle a en archivos {
+            si type_of(a) != "text" {
+                z.agregar(a.nombre, a?.datos ?? bytes.leer(a.ruta))
+            } sino {
+                fijo info = fs.stat(a)
+                si !info.exists => fallar("No existe '{a}'")
+                si info.is_dir { _agregar_carpeta(z, a, info.name) } sino { z.agregar(info.name, bytes.leer(a)) }
+            }
+        }
+        bytes.escribir(aparte, z._final(), verdadero)
+        fs.rename(aparte, salida_zip)
+    } si_falla motivo {
+        si fs.exists(aparte) => fs.remove(aparte)
+        fallar("No se pudo crear '{salida_zip}': {motivo}")
+    }
+    dar "OK"
 }
 
-accion zip_extraer(ruta_zip: text, destino: text) -> text {
-    fijo p_j = py_valor(ruta_zip)
-    fijo d_j = py_valor(destino)
-    fijo script = "import zipfile, json; z = zipfile.ZipFile(" + p_j + "); z.extractall(" + d_j + "); z.close(); print('OK')"
-    dar py_aislado(script)
+accion _agregar_carpeta(z: ZipNuevo, ruta: text, nombre: text) {
+    fijo dentro = fs.list(ruta)
+    # Una carpeta vacía también cuenta.
+    si len(dentro) == 0 && nombre != "" => z._poner(_nombre_sano(nombre) + "/", bytes.nuevo())
+    bucle x en dentro {
+        fijo hijo = si nombre == "" { x.name } sino { "{nombre}/{x.name}" }
+        si x.is_dir { _agregar_carpeta(z, x.path, hijo) } sino { z.agregar(hijo, bytes.leer(x.path)) }
+    }
+}
+
+# La fecha y la hora de ahora como las guarda un .zip, en dos números.
+accion _fecha_dos() -> [int] {
+    fijo p = time.parts(time.now())
+    dar [(math.max(p.anio, 1980) - 1980) * 512 + p.mes * 32 + p.dia, p.hora * 2048 + p.minuto * 32 + p.segundo / 2]
+}
+
+# ---------- Leer ----------
+
+estructura ZipAbierto {
+    ruta: text
+    # Vacío si se lee del disco, parte por parte.
+    datos: any
+    largo: int
+    # Una ficha por archivo: { nombre, tamano, comprimido, fecha, es_carpeta, es_enlace, crc, ... }
+    entradas: [map]
+    _por_nombre: map
+
+    accion nombres(self) -> [text] => map(self.entradas, \e => e.nombre)
+    accion tiene(self, nombre: text) -> bool => contains(self._por_nombre, nombre)
+
+    accion _tramo(self, desde: int, cuantos: int) -> bytes {
+        si desde < 0 || cuantos < 0 || desde + cuantos > self.largo => fallar("El .zip está incompleto o dañado")
+        dar si self.datos == nulo { bytes.leer(self.ruta, desde, cuantos) } sino { cortar(self.datos, desde, desde + cuantos) }
+    }
+
+    # El contenido de un archivo. Falla si pasa del máximo o si está dañado.
+    accion leer(self, nombre: text, maximo: int = 1_000_000_000) -> bytes {
+        si !self.tiene(nombre) => fallar("El .zip no tiene '{nombre}'")
+        dar self._abrir(self._por_nombre[nombre], maximo)
+    }
+
+    accion texto(self, nombre: text, codificacion: text = "utf-8") -> text => bytes.a_texto(self.leer(nombre), codificacion)
+
+    accion _abrir(self, e: map, maximo: int) -> bytes {
+        si e.cifrado => fallar("'{e.nombre}' tiene contraseña, y Umbrix no abre archivos .zip con contraseña")
+        si e.tamano > maximo => fallar("'{e.nombre}' ocupa {e.tamano} bytes y el máximo pedido es {maximo}")
+        fijo cabeza = self._tramo(e.pos, 30)
+        si bytes.entero(cabeza, 0, 4) != 0x04034b50 => fallar("El .zip está dañado: '{e.nombre}' no está donde dice")
+        fijo inicio = e.pos + 30 + bytes.entero(cabeza, 26, 2) + bytes.entero(cabeza, 28, 2)
+        fijo cuerpo = self._tramo(inicio, e.comprimido)
+        fijo salida = segun e.metodo {
+            0 => cuerpo
+            8 => bytes.descomprimir(cuerpo, "deflate", e.tamano) ?? bytes.nuevo()
+            _ => fallar("'{e.nombre}' usa una compresión que Umbrix no conoce (la número {e.metodo}): vuelve a crear el .zip con la normal")
+        }
+        si len(salida) != e.tamano || bytes.crc32(salida) != e.crc => fallar("'{e.nombre}' está dañado dentro del .zip")
+        dar salida
+    }
+}
+
+# Abre un .zip desde una ruta o desde bytes.
+accion zip_abrir(origen: any, maximo_archivos: int = 100_000) -> ZipAbierto {
+    fijo en_disco = type_of(origen) == "text"
+    si en_disco && !fs.exists(origen) => fallar("No existe el archivo '{origen}'")
+    fijo z = ZipAbierto {
+        ruta: si en_disco { origen } sino { "" }, datos: si en_disco { nulo } sino { origen },
+        largo: si en_disco { fs.stat(origen).size } sino { len(origen) }, entradas: [], _por_nombre: {}
+    }
+    fijo [indice, cuantos] = _buscar_indice(z)
+    si cuantos > maximo_archivos => fallar("El .zip dice tener {cuantos} archivos y el máximo es {maximo_archivos}")
+    fijo l = lector_bytes(indice)
+    bucle cuantos {
+        fijo e = _leer_ficha(l)
+        push(z.entradas, e)
+        z._por_nombre[e.nombre] = e
+    }
+    dar z
+}
+
+# El índice está al final, antes de una ficha que dice dónde empieza.
+accion _buscar_indice(z: ZipAbierto) -> [any] {
+    # Después de esa ficha puede haber un comentario de hasta 65535 bytes, que puede contener
+    # cualquier cosa: es la buena si su comentario termina justo donde termina el archivo.
+    fijo cola = z._tramo(math.max(0, z.largo - 65557), math.min(z.largo, 65557))
+    fijo pos = _buscar_final(cola, \sobra => sobra == 0) ?? _buscar_final(cola, \sobra => sobra > 0) ?? -1
+    si pos < 0 => fallar("No es un archivo .zip, o le falta el final")
+    dato [cuantos, largo, inicio] = [bytes.entero(cola, pos + 10, 2), bytes.entero(cola, pos + 12, 4), bytes.entero(cola, pos + 16, 4)]
+    # Los .zip muy grandes guardan estos números en otra ficha, y otra más dice dónde está.
+    si pos >= 20 && bytes.entero(cola, pos - 20, 4) == 0x07064b50 {
+        fijo grande = z._tramo(bytes.entero(cola, pos - 12, 8), 56)
+        si bytes.entero(grande, 0, 4) != 0x06064b50 => fallar("El .zip está dañado: su índice no está donde dice")
+        cuantos = bytes.entero(grande, 32, 8)
+        largo = bytes.entero(grande, 40, 8)
+        inicio = bytes.entero(grande, 48, 8)
+    }
+    # Cada archivo ocupa al menos 46 bytes en el índice: más que eso es mentira.
+    si cuantos < 0 || largo < cuantos * 46 => fallar("El .zip está dañado: su índice no cuadra")
+    dar [z._tramo(inicio, largo), cuantos]
+}
+
+# La última ficha del final cuyo comentario deja esa cantidad de bytes sin usar.
+accion _buscar_final(cola: bytes, sirve: accion(int) -> bool) -> int? {
+    bucle pos en len(cola) - 22..=0 paso -1 {
+        si cola[pos] == 0x50 && bytes.entero(cola, pos, 4) == 0x06054b50 {
+            si sirve(len(cola) - pos - 22 - bytes.entero(cola, pos + 20, 2)) => dar pos
+        }
+    }
+    dar nulo
+}
+
+accion _leer_ficha(l: LectorBytes) -> map {
+    si l.entero(4) != 0x02014b50 => fallar("El .zip está dañado: su índice no se puede leer")
+    fijo sistema = l.entero(2) / 256
+    l.saltar(2)
+    fijo [marcas, metodo, hora, dia, crc] = [l.entero(2), l.entero(2), l.entero(2), l.entero(2), l.entero(4)]
+    dato [comprimido, tamano] = [l.entero(4), l.entero(4)]
+    fijo [largo_nombre, largo_extra, largo_nota] = [l.entero(2), l.entero(2), l.entero(2)]
+    l.saltar(4)
+    fijo atributos = l.entero(4)
+    dato pos = l.entero(4)
+    fijo escrito = l.tomar(largo_nombre)
+    fijo extra = lector_bytes(l.tomar(largo_extra))
+    l.saltar(largo_nota)
+    # Lo que no cabe en 32 bits va en un campo extra, en este orden.
+    bucle mientras extra.quedan() >= 4 {
+        fijo [tipo, ancho] = [extra.entero(2), extra.entero(2)]
+        fijo campo = lector_bytes(extra.tomar(math.min(ancho, extra.quedan())))
+        si tipo == 1 {
+            si tamano == 0xFFFFFFFF { tamano = campo.entero(8) }
+            si comprimido == 0xFFFFFFFF { comprimido = campo.entero(8) }
+            si pos == 0xFFFFFFFF { pos = campo.entero(8) }
+        }
+    }
+    si tamano < 0 || comprimido < 0 || pos < 0 => fallar("El .zip está dañado: un tamaño no tiene sentido")
+    fijo nombre = _leer_nombre(escrito, bits.y(marcas, 0x0800) != 0)
+    dar {
+        nombre: nombre,
+        tamano: tamano,
+        comprimido: comprimido,
+        fecha: "{dia / 512 + 1980:04}-{dia / 32 % 16:02}-{dia % 32:02} {hora / 2048:02}:{hora / 32 % 64:02}:{hora % 32 * 2:02}",
+        es_carpeta: ends_with(nombre, "/"),
+        # En los sistemas tipo Unix el tipo de archivo está en los permisos.
+        es_enlace: (sistema == 3 || sistema == 19) && atributos / 65536 / 4096 == 10,
+        cifrado: marcas % 2 == 1,
+        crc: crc,
+        metodo: metodo,
+        pos: pos
+    }
+}
+
+accion _leer_nombre(escrito: bytes, es_utf8: bool) -> text {
+    fijo leido = replace(intentar(\() => bytes.a_texto(escrito)).valor ?? "", "\\", "/")
+    si leido != "" || es_utf8 || len(escrito) == 0 => dar leido
+    dar join(map(escrito, \b => si b < 128 { caracter(b) } sino { _CP437[b - 128] }), "")
+}
+
+# Los nombres de lo que contiene un .zip.
+accion zip_listar(ruta_zip: any) -> [text] => zip_abrir(ruta_zip).nombres()
+
+# Extrae en una carpeta. Antes de escribir revisa todos los nombres y tamaños. 'solo' permite
+# elegir algunos nombres.
+accion zip_extraer(ruta_zip: any, destino: text, maximo: int = 1_000_000_000, maximo_archivos: int = 100_000, solo: [text]? = nulo) -> text {
+    fijo z = zip_abrir(ruta_zip, maximo_archivos)
+    dato entradas = z.entradas
+    si solo != nulo {
+        bucle n en solo { si !z.tiene(n) => fallar("El .zip no tiene '{n}'") }
+        entradas = filter(entradas, \e => contains(solo, e.nombre))
+    }
+    _revisar(entradas, maximo)
+    fs.mkdir(destino)
+    bucle e en entradas {
+        fijo salida = path.join(destino, e.nombre)
+        si e.es_carpeta {
+            fs.mkdir(salida)
+        } sino {
+            fs.mkdir(path.parent(salida))
+            bytes.escribir(salida, z._abrir(e, maximo))
+        }
+    }
+    dar "OK"
+}
+
+accion _revisar(entradas: [map], maximo: int) {
+    dato total = 0
+    fijo vistos = {}
+    bucle e en entradas {
+        si e.es_enlace => fallar("El .zip trae un enlace ('{e.nombre}'), que podría apuntar fuera de la carpeta. No se extrajo nada")
+        si _nombre_sano(e.nombre) != _quitar_barra(e.nombre) {
+            fallar("El .zip trae un nombre peligroso: '{e.nombre}'. No se extrajo nada")
+        }
+        # En Windows y macOS "A.txt" y "a.txt" son el mismo archivo.
+        fijo clave = lower(e.nombre)
+        si contains(vistos, clave) => fallar("El .zip trae dos veces '{e.nombre}'. No se extrajo nada")
+        vistos[clave] = verdadero
+        total += e.tamano
+        si total > maximo => fallar("El contenido del .zip pasa de {maximo} bytes. Si confías en él, pide un máximo mayor. No se extrajo nada")
+    }
+    # Un .zip tramposo usa muchas veces los mismos bytes para llenar el disco.
+    dato final = 0
+    bucle e en ordenar_por(entradas, \e => e.pos) {
+        si e.pos < final => fallar("El .zip está dañado: dos archivos ocupan el mismo lugar. No se extrajo nada")
+        final = e.pos + 30 + e.comprimido
+    }
+}
+
+accion _quitar_barra(nombre: text) -> text => si ends_with(nombre, "/") { cortar(nombre, 0, -1) } sino { nombre }
+
+# En Windows, estos nombres son aparatos y no archivos.
+fijo _RESERVADOS = ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"]
+
+# El nombre con barras normales y sin la del final, o "" si podría salir de su carpeta o
+# significar otra cosa en este sistema.
+accion _nombre_sano(nombre: text) -> text {
+    fijo n = _quitar_barra(replace(nombre, "\\", "/"))
+    fijo en_windows = os.name() == "windows"
+    bucle parte en split(n, "/") {
+        si trim(parte) == "" || parte == "." || parte == ".." => dar ""
+        si len(filter(split(parte, ""), \c => codigo(c) < 32)) > 0 => dar ""
+        si en_windows {
+            si regex.is_match("[<>:\"|?*]|[. ]$", parte) => dar ""
+            si contains(_RESERVADOS, lower(split(parte, ".")[0])) => dar ""
+        }
+    }
+    dar n
 }

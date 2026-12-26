@@ -1,0 +1,94 @@
+# std/zip: crear, leer y extraer sin otros programas, y archivos .zip con malas intenciones.
+usar "std/test"
+usar "std/zip"
+
+fijo carpeta = "tests/.zip ñ {crypto.random_hex(4)}"
+accion lugar(nombre: text) -> text => path.join(carpeta, nombre)
+fs.mkdir(lugar("fotos/vacía"))
+fs.write(lugar("fotos/año.txt"), "¡Hola! 😀")
+fs.write(lugar("nota.txt"), join(map(0..500, \i => "renglón {i}"), "\n"))
+fijo azar = map(0..3000, \_i => math.random_int(0, 255))
+fs.write_bytes(lugar("fotos/foto.bin"), azar)
+
+# ---------- Ida y vuelta ----------
+test_igual("crear", zip_crear([lugar("nota.txt"), lugar("fotos"), { nombre: "de/memoria.txt", datos: "hola" }], lugar("a.zip")), "OK")
+test_igual("listar", ordenar(zip_listar(lugar("a.zip"))), ["de/memoria.txt", "fotos/año.txt", "fotos/foto.bin", "fotos/vacía/", "nota.txt"])
+test_igual("extraer", zip_extraer(lugar("a.zip"), lugar("salida")), "OK")
+test_igual("texto igual", fs.read(lugar("salida/fotos/año.txt")), "¡Hola! 😀")
+test_igual("binario igual", fs.read_bytes(lugar("salida/fotos/foto.bin")), azar)
+test_verdad("carpeta vacía", fs.stat(lugar("salida/fotos/vacía")).is_dir)
+test_igual("sin restos", len(filter(fs.list(carpeta), \x => ends_with(x.name, ".tmp"))), 0)
+
+fijo z = zip_abrir(lugar("a.zip"))
+test_igual("leer uno", [z.texto("de/memoria.txt"), z.tiene("nada")], ["hola", falso])
+fijo nota = filter(z.entradas, \e => e.nombre == "nota.txt")[0]
+test_verdad("comprime", nota.comprimido < nota.tamano / 2)
+test_verdad("fecha", starts_with(nota.fecha, cortar(time.today(), 0, 4)))
+test_falla("leer con máximo", \() => z.leer("nota.txt", maximo: 10), "el máximo pedido es 10")
+test_falla("leer otro", \() => z.leer("nada"), "no tiene 'nada'")
+test_igual("solo algunos", zip_extraer(lugar("a.zip"), lugar("uno"), solo: ["nota.txt"]), "OK")
+test_igual("solo uno", len(fs.list(lugar("uno"))), 1)
+test_falla("solo uno que no está", \() => zip_extraer(lugar("a.zip"), lugar("uno"), solo: ["x"]), "no tiene 'x'")
+
+# ---------- En memoria ----------
+fijo nuevo = zip_nuevo().agregar("a.txt", "uno").agregar("b/c.txt", "dos").agregar("n.bin", [0, 255])
+test_igual("memoria", map(["a.txt", "b/c.txt"], \n => zip_abrir(nuevo.a_bytes()).texto(n)), ["uno", "dos"])
+test_igual("lista de bytes", zip_abrir(nuevo.a_bytes()).leer("n.bin"), bytes.de_lista([0, 255]))
+test_igual("vacío", zip_listar(zip_nuevo().a_bytes()), [])
+test_falla("repetido", \() => nuevo.agregar("a.txt", ""), "ya tiene 'a.txt'")
+test_falla("nombre con ..", \() => nuevo.agregar("../a.txt", ""), "no sirve como nombre")
+test_falla("no existe", \() => zip_crear([lugar("no hay")], lugar("x.zip")), "No existe")
+test_falla("no es zip", \() => zip_listar(bytes.de_texto(repetido("x", 100))), "No es un archivo .zip")
+accion repetido(t: text, n: int) -> text => join(map(0..n, \_i => t), "")
+
+# ---------- Archivos hostiles ----------
+# Cambia el nombre "XXXXXXXXXX" por otro del mismo largo.
+accion con_nombre(otro: text) -> bytes {
+    fijo b = zip_nuevo().agregar("XXXXXXXXXX", "x").a_bytes()
+    dato pos = bytes.buscar(b, "XXXXXXXXXX")
+    bucle mientras pos >= 0 {
+        bytes.poner(b, pos, otro)
+        pos = bytes.buscar(b, "XXXXXXXXXX")
+    }
+    dar b
+}
+bucle malo en ["../../malo", "/abs/malo1", "a/../../mm", "..\\..\\mal", "a/./malo12", "a//malo123"] {
+    test_falla("rechaza {malo}", \() => zip_extraer(con_nombre(malo), lugar("malo")), "nombre peligroso")
+}
+test_verdad("nada fuera", !fs.exists(lugar("malo")) && !fs.exists("tests/malo") && !fs.exists("malo"))
+
+fijo dos = zip_nuevo().agregar("a.txt", "primero").agregar("b.txt", "segundo").a_bytes()
+fijo indice = bytes.buscar(dos, [0x50, 0x4b, 1, 2])
+fijo enlace = cortar(dos, 0)
+bytes.poner_entero(enlace, indice + 38, 0xA1FF0000, 4)
+test_falla("rechaza enlaces", \() => zip_extraer(enlace, lugar("malo")), "trae un enlace")
+fijo cifrado = cortar(dos, 0)
+cifrado[indice + 8] = 1
+test_falla("con contraseña", \() => zip_extraer(cifrado, lugar("malo")), "contraseña")
+fijo cambiado = cortar(dos, 0)
+bytes.poner(cambiado, bytes.buscar(cambiado, "primero"), "PRIMERO")
+test_falla("contenido dañado", \() => zip_abrir(cambiado).leer("a.txt"), "está dañado")
+fijo encimados = cortar(dos, 0)
+bytes.poner_entero(encimados, bytes.buscar(dos, [0x50, 0x4b, 1, 2], indice + 4) + 42, 0, 4)
+test_falla("dos en el mismo lugar", \() => zip_extraer(encimados, lugar("malo")), "mismo lugar")
+fijo mayor = zip_nuevo().agregar("a.txt", "x").agregar("A.txt", "y").a_bytes()
+test_falla("mismo nombre en Windows", \() => zip_extraer(mayor, lugar("malo")), "dos veces")
+fijo bomba = zip_nuevo().agregar("ceros", bytes.nuevo(5_000_000)).a_bytes()
+test_falla("bomba", \() => zip_extraer(bomba, lugar("malo"), maximo: 1_000_000), "pasa de 1000000 bytes")
+test_falla("demasiados", \() => zip_extraer(dos, lugar("malo"), maximo_archivos: 1), "el máximo es 1")
+# Cortado o cambiado en cualquier parte, da un error y nunca otra cosa.
+fijo sano = nuevo.a_bytes()
+bucle largo en 0..len(sano) paso 7 { intentar(\() => zip_extraer(cortar(sano, 0, largo), lugar("malo"))) }
+bucle i en 0..len(sano) {
+    fijo raro = cortar(sano, 0)
+    raro[i] = 255 - raro[i]
+    intentar(\() => zip_extraer(raro, lugar("raro")))
+}
+test_verdad("nada se escapa", len(filter(fs.list("tests"), \x => starts_with(x.name, "raro") || starts_with(x.name, "malo"))) == 0)
+# Un comentario que imita el final del archivo.
+fijo nota_final = bytes.unir(["PK" + caracter(5) + caracter(6), " engaño", bytes.nuevo(30)])
+fijo comentado = bytes.unir([cortar(dos, 0, -2), [len(nota_final), 0], nota_final])
+test_igual("comentario tramposo", len(zip_listar(comentado)), 2)
+
+fs.remove_dir(carpeta, verdadero)
+test_resumen()

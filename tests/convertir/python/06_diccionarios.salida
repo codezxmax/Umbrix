@@ -1,0 +1,19 @@
+{'nombre': 'Ana', 'edad': 30, 'ciudad': 'Talca'}
+Ana 30 None Chile
+nombre -> Ana
+edad -> 30
+ciudad -> Talca
+nombre: Ana
+edad: 30
+ciudad: Talca
+['nombre', 'edad', 'ciudad'] ['Ana', 30, 'Talca'] 3
+31 False
+31 {'nombre': 'Ana'}
+{'nombre': 'Ana', 'a': 1, 'b': 2}
+2.49
+{0: 0, 1: 1, 2: 4, 3: 9} 9
+pan
+{'a': 5, 'b': 2, 'r': 2, 'c': 1, 'd': 1}
+[('a', 5), ('b', 2), ('r', 2), ('c', 1), ('d', 1)]
+{'a': ['ala', 'ave'], 'b': ['bote'], 'c': ['cama', 'casa']}
+3

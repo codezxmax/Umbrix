@@ -1,0 +1,84 @@
+# sql"..." y comando"...": un dato nunca cambia la consulta ni la orden.
+usar "std/test"
+usar "std/sql"
+usar "std/comando"
+usar "std/tabla"
+
+# ---------- Consultas ----------
+fijo ataque = "x'; DROP TABLE notas; --"
+fijo q = sql"SELECT * FROM notas WHERE autor = {ataque} AND n > {3}"
+test_igual("los datos van aparte", [q.texto, q.datos], ["SELECT * FROM notas WHERE autor = ? AND n > ?", [ataque, 3]])
+fijo por_lista = sql"SELECT 1 WHERE 2 IN {[1, 2]} AND 3 IN ({[3]}) AND 4 NOT IN {[]}"
+test_igual("una lista para IN", [por_lista.texto, por_lista.datos], ["SELECT 1 WHERE 2 IN (?, ?) AND 3 IN (?) AND 4 NOT IN ()", [1, 2, 3]])
+fijo filtro = si len(ataque) > 0 { sql"AND titulo = {ataque}" } sino { sql"" }
+fijo armada = sql"SELECT * FROM notas WHERE n = {1} {filtro} LIMIT {5}"
+test_igual("una condición opcional", [armada.texto, armada.datos], ["SELECT * FROM notas WHERE n = ? AND titulo = ? LIMIT ?", [1, ataque, 5]])
+fijo sumada = q + sql" LIMIT {9}"
+test_igual("sumar", [sumada.texto, len(sumada.datos)], ["SELECT * FROM notas WHERE autor = ? AND n > ? LIMIT ?", 3])
+test_falla("sumar un texto no", \() => q + " OR 1=1", "sql\"...\" con sql")
+test_falla("al revés tampoco", \() => "x" + q, "sql\"...\" con sql")
+
+test_igual("un nombre", sql"SELECT {sql_nombre("título")} FROM {sql_nombre("a.b_2")}".texto, "SELECT \"título\" FROM \"a\".\"b_2\"")
+bucle malo en ["a b", "a\"b", "a;b", "1a", "", "a.b.c", "a--", "*", "a\nb", "a\n"] {
+    test_falla("no es un nombre: {json.stringify(malo)}", \() => sql_nombre(malo), "no sirve como nombre")
+}
+test_falla("solo los permitidos", \() => sql_nombre("clave", ["titulo", "fecha"]), "permitidos: titulo, fecha")
+
+test_falla("comillas alrededor", \() => sql"SELECT * FROM t WHERE a = '{1}'", "sin comillas")
+test_falla("dentro de un LIKE", \() => sql"SELECT * FROM t WHERE a LIKE '%{1}%'", "LIKE")
+test_falla("en un nombre", \() => sql"SELECT [{1}]", "nombre entre [")
+test_falla("en un comentario", \() => sql"SELECT 1 /* {1} */", "comentario")
+test_falla("en un comentario de línea", \() => sql"SELECT 1 -- {1}", "comentario")
+test_falla("un ? escrito", \() => sql"SELECT ? = {1}", "entre llaves")
+test_falla("un texto sin cerrar", \() => sql"SELECT 'a", "Falta cerrar")
+test_igual("comillas de verdad", sql"SELECT 'it''s ?' AS a, \"b\" /* ? */, {1} -- ?".datos, [1])
+test_falla("un mapa", \() => sql"SELECT {{ a: 1 }}", "json.stringify")
+test_falla("una lista dentro de otra", \() => sql"SELECT {[[1]]}", "json.stringify")
+
+# ---------- Con una base de verdad ----------
+fijo archivo = "prueba_etiquetas_{crypto.uuid()}.db"
+fijo bd = base_datos(archivo)
+fijo notas = bd.tabla("notas", { autor: "text", n: "int" })
+notas.crear({ autor: ataque, n: 5 })
+notas.crear({ autor: "Ana", n: 7 })
+test_igual("bd.consultar", bd.consultar(sql"SELECT n FROM notas WHERE autor = {ataque}"), [{ n: 5 }])
+test_igual("bd.ejecutar", bd.ejecutar(sql"UPDATE notas SET n = {8} WHERE autor IN {["Ana", "Leo"]}"), 1)
+test_igual("con ? como antes", bd.consultar("SELECT n FROM notas WHERE autor = ?", ["Ana"]), [{ n: 8 }])
+test_falla("los datos no se dan dos veces", \() => bd.consultar(sql"SELECT 1", [1]), "ya lleva sus datos")
+test_falla("algo que no es una consulta", \() => bd.consultar(5), "una consulta")
+test_igual("sql_query", sql_query(archivo, sql"SELECT count(*) AS c FROM notas WHERE n > {5}"), [{ c: 1 }])
+test_igual("sql_exec", sql_exec(archivo, sql"DELETE FROM notas WHERE autor = {"nadie"}"), "OK")
+test_verdad("sql_exec avisa los errores", starts_with(sql_exec(archivo, sql"DELETE FROM nada"), "[Error SQL]"))
+test_igual("desde la consulta", sql"SELECT autor FROM notas WHERE n = {8}".consultar(archivo), [{ autor: "Ana" }])
+test_igual("y cuántas cambió", sql"UPDATE notas SET n = n + {1}".ejecutar(archivo), 2)
+test_igual("la tabla sigue ahí", notas.contar(), 2)
+fs.remove(archivo)
+
+# ---------- Comandos ----------
+accion partes_de(c: any) => [c.programa, ...c.argumentos]
+fijo raro = "a b; rm -rf / $(x) `y` 'z' \"w\" | c > d"
+test_igual("cada valor es un argumento", partes_de(comando"git  log {raro} -n {3}"), ["git", "log", raro, "-n", "3"])
+test_igual("una lista son varios", partes_de(comando"git add {["a b", "c"]} fin"), ["git", "add", "a b", "c", "fin"])
+test_igual("una lista vacía es ninguno", partes_de(comando"git add {[]}"), ["git", "add"])
+test_igual("un texto vacío es un argumento", partes_de(comando"git add {""} x"), ["git", "add", "", "x"])
+test_igual("pegado a su opción", partes_de(comando"git log --author={"-x y"}{"z"}"), ["git", "log", "--author=-x yz"])
+test_igual("comillas simples", partes_de(comando"git commit -m 'Primer cambio de {"Ana"}' ''"), ["git", "commit", "-m", "Primer cambio de Ana", ""])
+test_falla("un valor no es una opción", \() => comando"git log {"--output=/etc/x"}", "empieza con '-'")
+test_falla("ni entre comillas", \() => comando"git log '{"--output=x"}'", "empieza con '-'")
+test_falla("ni tras uno vacío", \() => comando"git log {""}{"-x"}", "empieza con '-'")
+test_falla("ni en una lista", \() => comando"git log {["a", "-x"]}", "empieza con '-'")
+test_igual("salvo después de --", partes_de(comando"git log -- {"-x"} {["-y"]}"), ["git", "log", "--", "-x", "-y"])
+test_falla("un -- que viene de un valor no cuenta", \() => comando"git log {"--"} {"-x"}", "empieza con '-'")
+test_igual("un número negativo", partes_de(comando"seq {-3} {1.5}"), ["seq", "-3", "1.5"])
+test_falla("el programa no es un valor", \() => comando"{"rm"} -rf", "se escribe en el código")
+test_falla("ni una parte", \() => comando"g{"it"} log", "se escribe en el código")
+bucle signo en ["|", ">", "&&", ";"] {
+    test_falla("no hay terminal: {signo}", \() => comando(["cat a {signo} b"], []), "no pasa por una terminal")
+}
+test_igual("un signo como dato sí", partes_de(comando"grep -e {"|"} '>'"), ["grep", "-e", "|", ">"])
+test_falla("sin programa", \() => comando"  ", "necesita el nombre")
+test_falla("comilla sin cerrar", \() => comando"git 'a", "Falta una comilla")
+test_falla("un mapa", \() => comando"git {{ a: 1 }}", "tipo 'map'")
+test_falla("nulo", \() => comando"git {nulo}", "tipo 'void'")
+test_igual("se puede mostrar", text(comando"git log {"a b"} {"it's"} x"), "git log 'a b' 'it'\\''s' x")
+test_resumen()

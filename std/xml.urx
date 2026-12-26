@@ -1,0 +1,240 @@
+###
+  std/xml.urx — Leer y escribir XML
+
+    usar "std/xml"
+    fijo d = xml_leer(fs.read("libros.xml"))
+    bucle l en d.todos("libro") {
+        decir "{l.atributo("id")}: {l.hijo("titulo").texto()}"
+    }
+    decir d.buscar("libro/autor/nombre")          # el primero que siga ese camino
+
+  Para escribir, cada etiqueta es un xml_nodo(nombre, atributos, contenido):
+
+    fijo n = xml_nodo("libro", { id: 7 }, [xml_nodo("titulo", {}, ["Cien años & más"])])
+    fs.write("libro.xml", xml_escribir(n))        # los signos se escriben solos: &amp;
+
+  o directamente desde mapas y listas, con xml_de_datos("libro", { titulo: "...", autor: "..." }).
+
+  Es seguro con archivos ajenos: no abre otros archivos ni direcciones, no hace caso de lo que
+  declare el DOCTYPE, solo conoce &lt; &gt; &amp; &quot; &apos; y los códigos de letras, y tiene
+  límites de tamaño y de niveles. Los espacios entre etiquetas se descartan, salvo que uses
+  conservar_espacios: verdadero.
+###
+
+fijo _MAX_NIVEL = 500
+fijo _MAX_NODOS = 5_000_000
+
+estructura NodoXml {
+    nombre: text
+    atributos: map = {}
+    # Lo de adentro, en orden: textos y otros NodoXml.
+    hijos: [any] = []
+
+    accion a_texto(self) -> text => xml_escribir(self, cabecera: falso)
+
+    accion atributo(self, nombre: text, respaldo: any = "") => self.atributos[nombre] ?? respaldo
+
+    # Todo el texto de adentro, también el de las etiquetas que contiene.
+    accion texto(self) -> text => trim(join(map(self.hijos, \h => si type_of(h) == "text" { h } sino { h._texto_entero() }), ""))
+    accion _texto_entero(self) -> text => join(map(self.hijos, \h => si type_of(h) == "text" { h } sino { h._texto_entero() }), "")
+
+    # Las etiquetas de adentro, sin los textos.
+    accion nodos(self) -> [any] => filter(self.hijos, \h => type_of(h) != "text")
+
+    # El primer hijo con ese nombre, o nulo.
+    accion hijo(self, nombre: text) {
+        bucle h en self.hijos { si type_of(h) != "text" && _coincide(h.nombre, nombre) => dar h }
+        dar nulo
+    }
+
+    # Todos los que tengan ese nombre, a cualquier profundidad y en orden.
+    accion todos(self, nombre: text) -> [any] {
+        fijo r = []
+        accion mirar(n: any) {
+            bucle h en n.nodos() {
+                si _coincide(h.nombre, nombre) => push(r, h)
+                mirar(h)
+            }
+        }
+        mirar(self)
+        dar r
+    }
+
+    # Los que se llega siguiendo un camino de hijos: "libro/autor". "*" es cualquier nombre.
+    accion camino(self, ruta: text) -> [any] {
+        dato actuales = [self]
+        bucle parte en split(ruta, "/") {
+            fijo siguen = []
+            bucle a en actuales { bucle h en a.nodos() { si parte == "*" || _coincide(h.nombre, parte) => push(siguen, h) } }
+            actuales = siguen
+        }
+        dar actuales
+    }
+
+    # El primero de ese camino, o nulo.
+    accion buscar(self, ruta: text) {
+        fijo r = self.camino(ruta)
+        dar si len(r) == 0 { nulo } sino { r[0] }
+    }
+
+    # Agrega un texto u otro nodo al final.
+    accion agregar(self, contenido: any) -> NodoXml {
+        push(self.hijos, si type_of(contenido) == "NodoXml" { contenido } sino { text(contenido) })
+        dar self
+    }
+}
+
+# "x:libro" también se encuentra como "libro".
+accion _coincide(nombre: text, buscado: text) -> bool => nombre == buscado || (ends_with(nombre, ":" + buscado) && !contains(buscado, ":"))
+
+accion xml_nodo(nombre: text, atributos: map = {}, contenido: any = nulo) -> NodoXml {
+    si !regex.is_match("^[^\\s<>&\"'=/!?0-9.-][^\\s<>&\"'=/!?]*$", nombre) => fallar("'{nombre}' no sirve como nombre de etiqueta XML")
+    fijo hijos = si contenido == nulo { [] } sino si type_of(contenido) == "list" { contenido } sino { [contenido] }
+    dar NodoXml { nombre: nombre, atributos: atributos, hijos: map(hijos, \h => si type_of(h) == "NodoXml" { h } sino { text(h) }) }
+}
+
+# ---------- Leer ----------
+
+# La etiqueta principal de un XML. Recibe un texto o bytes, en la codificación que digan.
+accion xml_leer(contenido: any, conservar_espacios: bool = falso) -> NodoXml {
+    fijo t = si type_of(contenido) == "text" { contenido } sino { _descifrar(contenido) }
+    dato raiz: any = nulo
+    fijo pila: [any] = []
+    dato [desde, cuantos] = [0, 0]
+    bucle mientras desde >= 0 {
+        fijo [trozos, sigue] = xml.trocear(t, desde, 20000)
+        desde = sigue
+        cuantos += len(trozos)
+        si cuantos > _MAX_NODOS => fallar("El XML tiene más de {_MAX_NODOS} partes")
+        bucle p en trozos {
+            si type_of(p) == "text" {
+                fijo en_blanco = trim(p) == ""
+                si len(pila) > 0 {
+                    si conservar_espacios || !en_blanco => push(pila[len(pila) - 1].hijos, p)
+                } sino si !en_blanco {
+                    fallar("XML inválido: hay texto fuera de la etiqueta principal")
+                }
+            } sino si len(p) == 2 {
+                fijo n = NodoXml { nombre: p[0], atributos: p[1] }
+                si len(pila) > 0 {
+                    push(pila[len(pila) - 1].hijos, n)
+                } sino {
+                    si raiz != nulo => fallar("XML inválido: hay más de una etiqueta principal")
+                    raiz = n
+                }
+                push(pila, n)
+                si len(pila) > _MAX_NIVEL => fallar("El XML tiene más de {_MAX_NIVEL} niveles")
+            } sino {
+                si len(pila) == 0 => fallar("XML inválido: sobra </{p[0]}>")
+                fijo abierta = pop(pila)
+                si abierta.nombre != p[0] => fallar("XML inválido: <{abierta.nombre}> se cierra con </{p[0]}>")
+            }
+        }
+    }
+    si len(pila) > 0 => fallar("XML inválido: falta cerrar <{pila[len(pila) - 1].nombre}>")
+    si raiz == nulo => fallar("XML inválido: no tiene ninguna etiqueta")
+    dar raiz
+}
+
+accion _descifrar(b: any) -> text {
+    fijo inicio = bytes.a_texto(cortar(b, 0, 200), "latin-1")
+    fijo dice = regex.search("^<[?]xml[^>]*encoding=[\"']([A-Za-z0-9._-]+)[\"']", inicio)
+    dar bytes.a_texto(b, si dice != nulo { dice.grupos[0] } sino { bytes.codificacion(b) })
+}
+
+# ---------- Escribir ----------
+
+# Letras que ningún XML puede llevar.
+fijo _PROHIBIDAS = "[" + caracter(0) + "-" + caracter(8) + caracter(11) + caracter(12) + caracter(14) + "-" + caracter(31) + caracter(0xFFFE) + caracter(0xFFFF) + "]"
+
+# Un texto listo para ir dentro de una etiqueta o de un atributo.
+accion xml_escapar(t: any) -> text {
+    fijo limpio = regex.replace(_PROHIBIDAS, "", text(t))
+    dar replace(replace(replace(replace(limpio, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;")
+}
+
+# Con sangria: 0 sale todo en una línea. Las etiquetas que mezclan texto y otras etiquetas se
+# dejan juntas, porque ahí un espacio cambia lo que dicen.
+accion xml_escribir(nodo: NodoXml, sangria: int = 2, cabecera: bool = verdadero) -> text {
+    fijo partes = []
+    si cabecera => push(partes, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    _escribir(nodo, 0, sangria, partes)
+    dar join(partes, "") + (si sangria > 0 && cabecera { "\n" } sino { "" })
+}
+
+accion _escribir(n: any, nivel: int, sangria: int, partes: [text]) {
+    si nivel > _MAX_NIVEL => fallar("El XML tiene demasiados niveles, o una etiqueta se contiene a sí misma")
+    push(partes, "<{n.nombre}" + join(map(claves(n.atributos), \k => " {_nombre(k)}=\"{replace(replace(xml_escapar(n.atributos[k]), "\n", "&#10;"), "\t", "&#9;")}\""), ""))
+    si len(n.hijos) == 0 {
+        push(partes, "/>")
+        dar nulo
+    }
+    push(partes, ">")
+    fijo con_texto = len(filter(n.hijos, \h => type_of(h) == "text")) > 0
+    fijo margen = si con_texto || sangria <= 0 { "" } sino { "\n" + join(map(0..(nivel + 1) * sangria, \_i => " "), "") }
+    bucle h en n.hijos {
+        push(partes, margen)
+        si type_of(h) == "text" { push(partes, replace(xml_escapar(h), "\r", "&#13;")) } sino { _escribir(h, nivel + 1, si con_texto { 0 } sino { sangria }, partes) }
+    }
+    push(partes, si margen == "" { "" } sino { cortar(margen, 0, len(margen) - sangria) })
+    push(partes, "</{n.nombre}>")
+}
+
+accion _nombre(t: text) -> text => xml_nodo(t).nombre
+
+# ---------- Desde y hacia mapas ----------
+
+# { titulo: "X", autor: ["A", "B"] } es <libro><titulo>X</titulo><autor>A</autor>...: una lista
+# repite la etiqueta. Las claves que no sirven de nombre se arreglan: "año 1" es <año_1>.
+accion xml_de_datos(nombre: text, valor: any) -> NodoXml {
+    fijo n = xml_nodo(_arreglar(nombre))
+    _llenar(n, valor, 0)
+    dar n
+}
+
+accion _llenar(n: NodoXml, valor: any, nivel: int) {
+    si nivel > _MAX_NIVEL => fallar("El valor tiene demasiados niveles, o se contiene a sí mismo")
+    si type_of(valor) == "map" {
+        bucle k, v en valor {
+            bucle uno en si type_of(v) == "list" { v } sino { [v] } {
+                fijo h = xml_nodo(_arreglar(k))
+                _llenar(h, uno, nivel + 1)
+                push(n.hijos, h)
+            }
+        }
+    } sino si type_of(valor) == "list" {
+        bucle v en valor {
+            fijo h = xml_nodo("elemento")
+            _llenar(h, v, nivel + 1)
+            push(n.hijos, h)
+        }
+    } sino si valor != nulo && text(valor) != "" {
+        push(n.hijos, text(valor))
+    }
+}
+
+accion _arreglar(nombre: text) -> text {
+    fijo limpio = regex.replace("[\\s<>&\"'=/!?:]+", "_", trim(nombre))
+    dar si limpio == "" || regex.is_match("^[0-9.-]", limpio) { "_" + limpio } sino { limpio }
+}
+
+# Al revés: los hijos como mapa. Una etiqueta repetida es una lista, los atributos van con "@" y
+# el texto que acompaña a otras etiquetas con "#texto". Todo queda como texto.
+accion xml_a_datos(nodo: NodoXml) {
+    fijo hijos = nodo.nodos()
+    si len(hijos) == 0 && len(nodo.atributos) == 0 => dar nodo.texto()
+    fijo r = {}
+    bucle k, v en nodo.atributos { r["@" + k] = v }
+    bucle h en hijos {
+        fijo v = xml_a_datos(h)
+        si !contains(r, h.nombre) {
+            r[h.nombre] = [v]
+        } sino {
+            push(r[h.nombre], v)
+        }
+    }
+    bucle h en hijos { si type_of(r[h.nombre]) == "list" && len(r[h.nombre]) == 1 && !starts_with(h.nombre, "@") { r[h.nombre] = r[h.nombre][0] } }
+    fijo suelto = trim(join(filter(nodo.hijos, \h => type_of(h) == "text"), ""))
+    si suelto != "" { r["#texto"] = suelto }
+    dar r
+}

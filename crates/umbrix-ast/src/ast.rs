@@ -204,6 +204,7 @@ pub enum StmtKind {
     /// `opciones Estado { Activo, Inactivo }`
     EnumDecl {
         name: String,
+        type_params: Vec<String>,
         variants: Vec<VariantDef>,
     },
     /// `intentar { ... } si_falla error { ... }`
@@ -257,9 +258,42 @@ pub struct Expr {
     pub span: Span,
 }
 
+/// `html"<p>{nombre}</p>"`, which the parser writes as a call with two lists.
+pub struct TaggedText<'a> {
+    pub tag: &'a Expr,
+    /// Fixed pieces, always one more than the values.
+    pub parts: &'a [Expr],
+    pub values: &'a [Expr],
+}
+
 impl Expr {
     pub fn new(kind: ExprKind, span: Span) -> Self {
         Self { kind, span }
+    }
+
+    /// Tells `html"..."` from the same call written by hand: there, no list can be in the same
+    /// place as another.
+    pub fn as_tagged_text(&self) -> Option<TaggedText<'_>> {
+        let ExprKind::Call { callee, args } = &self.kind else {
+            return None;
+        };
+        let [parts, values] = args.as_slice() else {
+            return None;
+        };
+        match (&parts.kind, &values.kind) {
+            (ExprKind::List(fixed), ExprKind::List(given))
+                if parts.span == values.span
+                    && fixed.len() == given.len() + 1
+                    && fixed.iter().all(|p| p.span == parts.span) =>
+            {
+                Some(TaggedText {
+                    tag: callee,
+                    parts: fixed,
+                    values: given,
+                })
+            }
+            _ => None,
+        }
     }
 }
 

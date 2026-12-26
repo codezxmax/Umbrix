@@ -4,10 +4,13 @@ use super::analysis::{is_name, Analysis, SourceFile};
 use super::completion::import_edit;
 use super::json::{self, Json};
 use super::navigation::is_foreign;
-use super::{library, Answer, Server, Spot};
+use super::text::path_to_uri;
+use super::{canonical, guarded, library, Answer, Server, Spot};
+use crate::answers::Remedy;
 use std::ops::Range;
+use std::path::Path;
 use umbrix_ast::Diagnostic;
-use umbrix_eval::modules::plain_name;
+use umbrix_eval::modules::{plain_name, Sources};
 use umbrix_eval::Value;
 use umbrix_lexer::{Token, TokenKind};
 
@@ -46,6 +49,64 @@ struct Fix {
     title: String,
     uri: String,
     edits: Vec<Value>,
+}
+
+/// The changes that would correct each error, for tools that do not use the protocol.
+pub fn remedies(found: &[Diagnostic], sources: &Sources) -> Vec<Vec<Remedy>> {
+    let mut server = Server::default();
+    let mut out = Vec::new();
+    for d in found {
+        // An error of an imported file is corrected there, as if it was the open one.
+        let known = sources.get(d.span.file).filter(|(name, _)| !name.starts_with('<'));
+        let Some((name, text)) = known else {
+            out.push(Vec::new());
+            continue;
+        };
+        let uri = path_to_uri(&canonical(Path::new(name)).to_string_lossy());
+        if !server.documents.contains_key(&uri) {
+            server.open(&json::object([
+                ("uri", json::text(&uri)),
+                ("text", json::text(text)),
+            ]));
+        }
+        let mut own = d.clone();
+        own.span.file = 0;
+        let fixes = guarded(|| {
+            let mut fixes: Vec<Fix> = Vec::new();
+            if let Some(analysis) = server.analysis(&uri) {
+                let spot = Spot {
+                    uri: uri.clone(),
+                    offset: own.span.start,
+                    analysis,
+                };
+                server.fixes_for(&spot, &own, &mut fixes);
+            }
+            Ok(fixes)
+        });
+        let analysis = server.analysis(&uri);
+        let remedy = |f: Fix| {
+            let analysis = analysis.as_ref()?;
+            let file = analysis.files.iter().find(|x| server.uri_of(&x.path) == f.uri)?;
+            let edits = f.edits.iter().map(|e| {
+                let range = e.at("range");
+                let start = file.source.read_position(&range.at("start"));
+                let end = file.source.read_position(&range.at("end"));
+                (start..end, e.text_at("newText").unwrap_or_default())
+            });
+            Some(Remedy {
+                title: f.title,
+                file: if f.uri == uri {
+                    name.to_string()
+                } else {
+                    file.path.to_string_lossy().into_owned()
+                },
+                edits: edits.collect(),
+                source: file.source.clone(),
+            })
+        };
+        out.push(fixes.unwrap_or_default().into_iter().filter_map(remedy).collect());
+    }
+    out
 }
 
 impl Server {
@@ -99,6 +160,11 @@ impl Server {
         };
         let here = || spot.uri.clone();
 
+        if let Some(known) = &d.fix {
+            let edit = replace(main, known.start..known.end, &known.text);
+            fix(known.title.clone(), here(), edit);
+            return;
+        }
         let meant = hint.starts_with("¿Quisiste decir '") || hint.contains("se escribe '");
         if let (true, Some(right)) = (meant, last_quoted(&hint)) {
             // `[text]` and the like replace the name just the same.

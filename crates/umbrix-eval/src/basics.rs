@@ -3,6 +3,8 @@
 use crate::builtins::Numbers;
 use crate::collections;
 use crate::text::Text;
+use umbrix_ast::natives::NATIVES;
+use umbrix_ast::Type;
 use crate::value::Value;
 
 /// First float that an `int` cannot hold.
@@ -23,8 +25,13 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
     Some(match (name, args) {
         ("len", [Value::Text(s)]) => Ok(Value::Int(s.char_count() as i64)),
         ("len", [Value::List(l)]) => Ok(Value::Int(l.borrow().len() as i64)),
+        ("len", [Value::Bytes(b)]) => Ok(Value::Int(b.borrow().len() as i64)),
         ("len", [Value::Map(m)]) => Ok(Value::Int(m.borrow().len() as i64)),
-        ("len", [Value::Shape(s)]) => Ok(Value::Int(s.fields.borrow().len() as i64)),
+        ("len", [Value::Tensor(t)]) => match t.shape().first() {
+            Some(n) => Ok(Value::Int(*n as i64)),
+            None => Err("Un tensor de un solo número no tiene largo".into()),
+        },
+        ("len", [Value::Shape(s)]) => Ok(Value::Int(s.view().len() as i64)),
         ("len", [other]) => Err(format!("len() no soporta '{}'", other.type_name())),
 
         ("int", [Value::Int(v)]) => Ok(Value::Int(*v)),
@@ -35,6 +42,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
             .parse()
             .map(Value::Int)
             .map_err(|_| format!("No se puede convertir '{}' a int", s)),
+        ("int", [Value::Tensor(t)]) if t.len() == 1 => float_to_int(t.number(0)).map(Value::Int),
         ("int", [other]) => Err(format!("No se puede convertir '{}' a int", other.type_name())),
 
         ("float", [Value::Float(v)]) => Ok(Value::Float(*v)),
@@ -44,6 +52,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
             .parse()
             .map(Value::Float)
             .map_err(|_| format!("No se puede convertir '{}' a float", s)),
+        ("float", [Value::Tensor(t)]) if t.len() == 1 => Ok(Value::Float(t.number(0))),
         ("float", [other]) => Err(format!(
             "No se puede convertir '{}' a float",
             other.type_name()
@@ -64,12 +73,23 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
             l.borrow_mut().push(v.clone());
             Ok(Value::Void)
         }
+        ("push", [Value::Bytes(b), v]) => {
+            crate::bytes::checked_byte(v).map(|v| b.borrow_mut().push(v)).map(|()| Value::Void)
+        }
+        ("pop", [Value::Bytes(b)]) => b
+            .borrow_mut()
+            .pop()
+            .map(|b| Value::Int(i64::from(b)))
+            .ok_or_else(|| "No se puede hacer pop() sin bytes".into()),
         ("pop", [Value::List(l)]) => l
             .borrow_mut()
             .pop()
             .ok_or_else(|| "No se puede hacer pop() en una lista vacía".into()),
         ("reverse", [Value::List(l)]) => {
             Ok(Value::list(l.borrow().iter().rev().cloned().collect()))
+        }
+        ("reverse", [Value::Bytes(b)]) => {
+            Ok(crate::bytes::new(b.borrow().iter().rev().copied().collect()))
         }
         ("reverse", [Value::Text(s)]) => text(s.chars().rev().collect()),
 
@@ -103,6 +123,9 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
         }
         ("contains", [Value::List(l), target]) => {
             Ok(Value::Bool(l.borrow().iter().any(|v| v.equals(target))))
+        }
+        ("contains", [Value::Bytes(_), target]) => {
+            collections::index_of(&args[0], target).map(|at| Value::Bool(at >= 0))
         }
         ("contains", [Value::Map(m), Value::Text(k)]) => {
             Ok(Value::Bool(m.borrow().contains_key(k)))
@@ -157,7 +180,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
                 None => Err(format!("Se mueven entre 0 y 63 bits, no {}", n)),
             }
         }
-        _ => return usage(name).map(|how| Err(how.to_string())),
+        _ => return usage(name).map(|how| Err(misfit(name, args).unwrap_or_else(|| how.into()))),
     })
 }
 
@@ -169,6 +192,34 @@ fn round_to(v: f64, places: i64) -> f64 {
         scaled
     } else {
         v
+    }
+}
+
+/// The first argument that is not of the type that its native asks for.
+pub fn misfit(name: &str, args: &[Value]) -> Option<String> {
+    let (module, short) = name.rsplit_once('.').unwrap_or(("", name));
+    let native = NATIVES.iter().find(|n| n.module == module && n.name == short)?;
+    let Type::Act { params, .. } = native.ty() else {
+        return None;
+    };
+    let (asked, given) = params.iter().zip(args).find(|(ty, v)| !fits(ty, v))?;
+    let name = native.aliases.first().copied().unwrap_or(name);
+    let asked = match asked {
+        Type::List(_) => "list".to_string(),
+        other => other.to_string(),
+    };
+    Some(format!("{}() requiere '{}', no '{}'", name, asked, given.type_name()))
+}
+
+fn fits(ty: &Type, v: &Value) -> bool {
+    match ty {
+        Type::Int => matches!(v, Value::Int(_)),
+        Type::Float | Type::Number => matches!(v, Value::Int(_) | Value::Float(_)),
+        Type::Bool => matches!(v, Value::Bool(_)),
+        Type::Text => matches!(v, Value::Text(_)),
+        Type::List(_) => matches!(v, Value::List(_)),
+        Type::Map(_) => matches!(v, Value::Map(_) | Value::Shape(_)),
+        _ => true,
     }
 }
 

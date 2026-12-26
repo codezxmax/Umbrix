@@ -1,0 +1,57 @@
+# Una factura en PDF, con logo, tabla y totales exactos.
+#   umbrix run examples/factura.urx
+usar "std/pdf"
+usar "std/decimal"
+
+fijo empresa = { nombre: "Panadería La Espiga", rut: "76.123.456-7", direccion: "Av. Los Aromos 1234, Talca", correo: "ventas@laespiga.example" }
+fijo cliente = { nombre: "Café Ñuble Ltda.", rut: "77.987.654-3", direccion: "Calle Sol 56, Chillán" }
+fijo lineas = [
+    { detalle: "Marraqueta, kilo", cantidad: 25, precio: decimal("1990") },
+    { detalle: "Hallulla, kilo", cantidad: 18, precio: decimal("2190") },
+    { detalle: "Kuchen de nuez, entero, con entrega en el local antes de las ocho de la mañana", cantidad: 4, precio: decimal("12990") },
+    { detalle: "Pan de molde integral", cantidad: 12, precio: decimal("2490") }
+]
+
+accion pesos(d: Decimal) -> text => "${d:miles.0}"
+
+fijo p = pdf_nuevo("Factura 1042", autor: empresa.nombre)
+fijo derecha = p.ancho - p.margen
+
+# El encabezado se ubica a mano; lo demás se acomoda solo.
+p.rectangulo(0, 0, p.ancho, 110, relleno: "#263238")
+p.texto(p.margen, 34, empresa.nombre, tamano: 22, negrita: verdadero, color: "#FFFFFF")
+p.texto(p.margen, 64, "{empresa.rut}  ·  {empresa.direccion}", tamano: 9.5, color: "#CFD8DC")
+p.texto(p.margen, 78, empresa.correo, tamano: 9.5, color: "#CFD8DC")
+p.zona_enlace(p.margen, 76, 130, 14, "mailto:{empresa.correo}")
+p.texto(0, 34, "FACTURA", tamano: 18, negrita: verdadero, color: "#FFFFFF", ancho: derecha, alinear: "derecha")
+p.texto(0, 60, "N° 1042", tamano: 12, color: "#FFCC80", ancho: derecha, alinear: "derecha")
+p.texto(0, 78, time.format(time.now(), "DD de MMMM de YYYY"), tamano: 9.5, color: "#CFD8DC", ancho: derecha, alinear: "derecha")
+p.y = 135.0
+
+p.parrafo("CLIENTE", tamano: 8.5, negrita: verdadero, color: "#78909C", despues: 0)
+p.parrafo(cliente.nombre, tamano: 13, negrita: verdadero, despues: 0)
+p.parrafo("RUT {cliente.rut}\n{cliente.direccion}", tamano: 10, color: "#546E7A", despues: 16)
+
+p.tabla(
+    ["Detalle", "Cantidad", "Precio", "Total"],
+    map(lineas, \l => [l.detalle, l.cantidad, pesos(l.precio), pesos(l.precio * l.cantidad)]),
+    anchos: [5, 1.2, 1.5, 1.6], alinear: ["izquierda", "derecha", "derecha", "derecha"], tamano: 10
+)
+
+fijo neto = sum(map(lineas, \l => l.precio * l.cantidad)).redondear(0)
+fijo iva = (neto * decimal("0.19")).redondear(0)
+bucle fila en [["Neto", neto, falso], ["IVA 19 %", iva, falso], ["Total", neto + iva, verdadero]] {
+    fijo tamano = si fila[2] { 13 } sino { 10.5 }
+    p.necesita(22)
+    si fila[2] => p.linea(derecha - 190.0, p.y, derecha, p.y, "#263238", 1)
+    p.texto(derecha - 190.0, p.y + 6.0, fila[0], tamano: tamano, negrita: fila[2])
+    p.texto(0, p.y + 6.0, pesos(fila[1]), tamano: tamano, negrita: fila[2], ancho: derecha, alinear: "derecha")
+    p.espacio(22)
+}
+
+p.espacio(20)
+p.parrafo("Gracias por su compra. El pago vence en 30 días; pasado ese plazo se aplica el interés corriente.", tamano: 9.5, color: "#546E7A", alinear: "justificado")
+p.pie(\n, total => "{empresa.nombre}  ·  Página {n} de {total}")
+
+p.guardar("factura.pdf")
+decir "Listo: factura.pdf, {pdf_info("factura.pdf")}, total {pesos(neto + iva)}"

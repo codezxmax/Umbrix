@@ -4,20 +4,28 @@
   Cada archivo se guarda con un nombre al azar: el que traía puede chocar con otro o apuntar a
   otra carpeta. No permitas "html" ni "svg" si después vas a mostrarlos en tu sitio, porque
   pueden llevar código.
+
+    # <form method="post" enctype="multipart/form-data"> con <input type="file" name="foto">
+    accion subir(req) {
+        fijo foto = upload_recibir(req, "foto", "fotos", ["png", "jpg"])
+        si !foto.ok => dar web.status(422, foto.error)
+        dar "Guardada como {foto.nombre}"
+    }
+    web.serve(8080, { "POST /subir": subir }, { max_mb: 20 })
 ###
 
 accion upload_validar(nombre_archivo: text, extensiones_permitidas: any) -> bool =>
     contains(map(extensiones_permitidas, \e => lower(e)), lower(path.ext(nombre_archivo)))
 
 accion _bytes(contenido: any) -> int {
-    si type_of(contenido) == "list" => dar len(contenido)
+    si type_of(contenido) != "text" => dar len(contenido)
     # Una letra puede ocupar varios bytes. En Base64, cada tres son cuatro letras; los "=" del
     # final son relleno.
     fijo escrito = crypto.b64_encode(contenido)
     dar len(escrito) / 4 * 3 - len(split(cortar(escrito, -2), "=")) + 1
 }
 
-# El contenido es un texto, o una lista de bytes para imágenes y otros binarios. Da
+# El contenido es un texto, o bytes (también como lista de números) para imágenes y otros binarios. Da
 # { ok: verdadero, ruta, nombre } o { ok: falso, error }.
 accion upload_guardar(carpeta: text, nombre_original: text, contenido: any, extensiones_permitidas: any, maximo_bytes: int = 10485760) -> map {
     fijo ext = lower(path.ext(nombre_original))
@@ -26,6 +34,31 @@ accion upload_guardar(carpeta: text, nombre_original: text, contenido: any, exte
     fs.mkdir(carpeta)
     fijo nombre_seguro = crypto.uuid() + "." + ext
     fijo destino = path.join(carpeta, nombre_seguro)
-    si type_of(contenido) == "list" { fs.write_bytes(destino, contenido) } sino { fs.write(destino, contenido) }
+    si type_of(contenido) == "text" { fs.write(destino, contenido) } sino { fs.write_bytes(destino, contenido) }
     dar { ok: verdadero, ruta: destino, nombre: nombre_seguro }
+}
+
+# Guarda el archivo que alguien eligió en el campo 'campo' de un formulario.
+# Da { ok: verdadero, ruta, nombre, original, bytes } o { ok: falso, error }.
+accion upload_recibir(req: any, campo: text, carpeta: text, extensiones_permitidas: any, maximo_bytes: int = 10485760) -> map {
+    fijo todos = upload_recibir_todos(req, campo, carpeta, extensiones_permitidas, maximo_bytes)
+    si len(todos) == 0 => dar { ok: falso, error: "Falta elegir un archivo" }
+    dar todos[0]
+}
+
+# Igual, para un campo que admite varios (<input type="file" multiple>).
+accion upload_recibir_todos(req: any, campo: text, carpeta: text, extensiones_permitidas: any, maximo_bytes: int = 10485760) -> [map] {
+    fijo elegidos = filter(req.files, \archivo => archivo.field == campo)
+    dar map(elegidos, \archivo => _recibir(archivo, carpeta, extensiones_permitidas, maximo_bytes))
+}
+
+accion _recibir(archivo: any, carpeta: text, extensiones_permitidas: any, maximo_bytes: int) -> map {
+    fijo ext = lower(path.ext(archivo.name))
+    si !upload_validar(archivo.name, extensiones_permitidas) => dar { ok: falso, error: "Extensión no permitida: " + ext }
+    si archivo.size > maximo_bytes => dar { ok: falso, error: "El archivo es demasiado grande" }
+    fs.mkdir(carpeta)
+    fijo nombre = crypto.uuid() + "." + ext
+    fijo destino = path.join(carpeta, nombre)
+    fs.copy(archivo.path, destino)
+    dar { ok: verdadero, ruta: destino, nombre: nombre, original: archivo.name, bytes: archivo.size }
 }

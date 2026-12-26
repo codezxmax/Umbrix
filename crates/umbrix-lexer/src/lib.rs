@@ -101,7 +101,14 @@ impl<'a> Lexer<'a> {
                     let word = self.written(&tok).to_string();
                     tokens.push(Token::new(TokenKind::Ident(word), tok.span))
                 }
-                Ok(tok) => tokens.push(tok),
+                Ok(mut tok) => {
+                    let is_text = matches!(tok.kind, TokenKind::Text(_) | TokenKind::TemplateText(_));
+                    tok.is_tagged = is_text
+                        && tokens.last().is_some_and(|t: &Token| {
+                            matches!(t.kind, TokenKind::Ident(_)) && t.span.end == tok.span.start
+                        });
+                    tokens.push(tok)
+                }
                 Err(diag) => errors.push(diag),
             }
         }
@@ -788,6 +795,11 @@ fn dedent(raw: &str) -> String {
         .map(|l| l.get(common..).unwrap_or(""))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Whether a text can be the name of a variable.
+pub fn is_name(s: &str) -> bool {
+    s.starts_with(is_ident_start) && s.chars().all(is_ident_continue) && keyword(s).is_none()
 }
 
 fn is_ident_start(c: char) -> bool {

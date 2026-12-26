@@ -1,0 +1,426 @@
+###
+  std/imagen.urx — Abrir, cambiar, dibujar y guardar imágenes PNG, JPEG y BMP, sin instalar nada
+
+    usar "std/imagen"
+    fijo foto = imagen_abrir("vacaciones.jpg")
+    decir "{foto.ancho} x {foto.alto}"
+    foto.redimensionar(800).guardar("chica.jpg", calidad: 80)
+
+    foto.copia().miniatura(200).gris().guardar("miniatura.png")
+
+  Para dibujar, desde cero o encima de una foto:
+
+    fijo i = imagen_nueva(400, 200, "#FFFFFF")
+    i.rectangulo(20, 20, 360, 160, relleno: "#E3F2FD", borde: "azul", grosor: 3, radio: 16)
+    i.circulo(100, 100, 40, relleno: "rojo")
+    i.linea(160, 140, 360, 140, "#37474F", 4)
+    i.texto(160, 70, "¡Hola, Ñandú!", tamano: 32, negrita: verdadero)
+    i.guardar("tarjeta.png")
+
+  Las medidas son puntos, desde la esquina de arriba a la izquierda. Los colores se escriben
+  "#RGB", "#RRGGBB", "#RRGGBBAA" (con opacidad) o con su nombre: negro, blanco, rojo, verde, azul,
+  amarillo, naranjo, morado, rosado, celeste, cafe, gris y transparente.
+
+  Cada acción cambia la imagen y da la misma, para encadenarlas; copia() da otra aparte. Una foto
+  tomada con el teléfono de lado se endereza sola al abrirla. No abre GIF, WebP ni HEIC.
+###
+
+fijo _COLORES = {
+    negro: "000000", blanco: "FFFFFF", rojo: "E53935", verde: "43A047", azul: "1E88E5", amarillo: "FDD835", naranjo: "FB8C00", naranja: "FB8C00",
+    morado: "8E24AA", rosado: "EC407A", celeste: "4FC3F7", cafe: "6D4C41", "café": "6D4C41", gris: "9E9E9E", transparente: "00000000"
+}
+
+# Un color como cuatro números: [rojo, verde, azul, opacidad].
+accion imagen_color(color: any) -> [int] {
+    si type_of(color) == "list" => dar si len(color) == 3 { [...color, 255] } sino { color }
+    fijo sin_signo = _COLORES[lower(color)] ?? regex.replace("^#", "", color)
+    fijo cifras = si len(sin_signo) == 3 { join(map(split(sin_signo, ""), \c => c + c), "") } sino { sin_signo }
+    fijo n = si len(cifras) == 6 || len(cifras) == 8 { bytes.a_lista(bytes.de_hex(cifras)) ?? [] } sino { [] }
+    dar segun len(n) { 3 => [...n, 255], 4 => n, _ => fallar("No conozco el color '{color}': usa \"#1565C0\" o un nombre como \"azul\"") }
+}
+
+# ---------- Imagen ----------
+
+estructura Imagen {
+    ancho: int
+    alto: int
+    # Cuatro bytes por punto: rojo, verde, azul y opacidad.
+    pixeles: bytes
+
+    accion copia(self) -> Imagen => Imagen { ancho: self.ancho, alto: self.alto, pixeles: cortar(self.pixeles, 0) }
+
+    accion _cambiar(self, pixeles: bytes, ancho: int, alto: int) -> Imagen {
+        self.pixeles = pixeles
+        self.ancho = ancho
+        self.alto = alto
+        dar self
+    }
+
+    # El color de un punto, como [rojo, verde, azul, opacidad].
+    accion punto(self, x: int, y: int) -> [int] {
+        si x < 0 || y < 0 || x >= self.ancho || y >= self.alto => fallar("El punto {x}, {y} está fuera de la imagen de {self.ancho} x {self.alto}")
+        dar bytes.a_lista(cortar(self.pixeles, (y * self.ancho + x) * 4, (y * self.ancho + x) * 4 + 4))
+    }
+
+    accion poner_punto(self, x: int, y: int, color: any) -> Imagen {
+        self.punto(x, y)
+        bytes.poner(self.pixeles, (y * self.ancho + x) * 4, imagen_color(color))
+        dar self
+    }
+
+    # ---------- Tamaño y forma ----------
+
+    # Con una sola medida, la otra se calcula para no deformarla. suave: falso mantiene los
+    # puntos cuadrados al agrandar dibujos.
+    accion redimensionar(self, ancho: any = 0, alto: any = 0, suave: bool = verdadero) -> Imagen {
+        si ancho <= 0 && alto <= 0 => fallar("Di el ancho, el alto o los dos")
+        fijo w = si ancho > 0 { int(ancho) } sino { math.max(1, math.round(float(self.ancho) * float(alto) / float(self.alto))) }
+        fijo h = si alto > 0 { int(alto) } sino { math.max(1, math.round(float(self.alto) * float(ancho) / float(self.ancho))) }
+        dar self._cambiar(imagen.redimensionar(self.pixeles, self.ancho, self.alto, w, h, suave), w, h)
+    }
+
+    # La achica hasta que quepa en un cuadro. Si ya cabe, la deja igual.
+    accion miniatura(self, lado: int, alto: int = 0) -> Imagen {
+        fijo escala = math.min(float(lado) / float(self.ancho), float(si alto > 0 { alto } sino { lado }) / float(self.alto))
+        si escala >= 1.0 => dar self
+        dar self.redimensionar(math.max(1, math.round(float(self.ancho) * escala)), math.max(1, math.round(float(self.alto) * escala)))
+    }
+
+    # Llena justo ese tamaño: agranda o achica y recorta lo que sobra por los lados.
+    accion llenar(self, ancho: int, alto: int) -> Imagen {
+        si self.ancho * alto > ancho * self.alto { self.redimensionar(alto: alto) } sino { self.redimensionar(ancho) }
+        dar self.recortar((self.ancho - ancho) / 2, (self.alto - alto) / 2, ancho, alto)
+    }
+
+    # Se queda con una parte. Lo que quede fuera de la imagen es transparente.
+    accion recortar(self, x: int, y: int, ancho: int, alto: int) -> Imagen =>
+        self._cambiar(imagen.recortar(self.pixeles, self.ancho, self.alto, x, y, ancho, alto), ancho, alto)
+
+    # Gira hacia la derecha. Con cuartos de vuelta no pierde calidad; con otros ángulos la
+    # imagen crece y las esquinas quedan transparentes.
+    accion girar(self, grados: any) -> Imagen {
+        fijo g = float(grados) - math.floor(float(grados) / 360.0) * 360.0
+        si g == 0.0 => dar self
+        si g == 90.0 => dar self._cambiar(imagen.girar(self.pixeles, self.ancho, self.alto, 6), self.alto, self.ancho)
+        si g == 180.0 => dar self._cambiar(imagen.girar(self.pixeles, self.ancho, self.alto, 3), self.ancho, self.alto)
+        si g == 270.0 => dar self._cambiar(imagen.girar(self.pixeles, self.ancho, self.alto, 8), self.alto, self.ancho)
+        fijo r = g * math.pi / 180.0
+        fijo [s, c] = [math.abs(math.sin(r)), math.abs(math.cos(r))]
+        fijo w = math.ceil(float(self.ancho) * c + float(self.alto) * s - 0.001)
+        fijo h = math.ceil(float(self.ancho) * s + float(self.alto) * c - 0.001)
+        dar self._cambiar(imagen.rotar(self.pixeles, self.ancho, self.alto, g, w, h), w, h)
+    }
+
+    accion espejo(self) -> Imagen => self._cambiar(imagen.girar(self.pixeles, self.ancho, self.alto, 2), self.ancho, self.alto)
+    accion voltear(self) -> Imagen => self._cambiar(imagen.girar(self.pixeles, self.ancho, self.alto, 4), self.ancho, self.alto)
+
+    # ---------- Colores ----------
+
+    # Cada color nuevo sale de sumar los anteriores: cuatro filas de rojo, verde, azul, opacidad
+    # y un número fijo.
+    accion matriz_color(self, matriz: [any]) -> Imagen => self._cambiar(imagen.color(self.pixeles, matriz), self.ancho, self.alto)
+
+    accion gris(self) -> Imagen => self.matriz_color([0.299, 0.587, 0.114, 0, 0, 0.299, 0.587, 0.114, 0, 0, 0.299, 0.587, 0.114, 0, 0, 0, 0, 0, 1, 0])
+    accion sepia(self) -> Imagen => self.matriz_color([0.393, 0.769, 0.189, 0, 0, 0.349, 0.686, 0.168, 0, 0, 0.272, 0.534, 0.131, 0, 0, 0, 0, 0, 1, 0])
+    accion invertir(self) -> Imagen => self.matriz_color([-1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0])
+    # 1 es igual, 1.5 más claro y 0.5 más oscuro.
+    accion brillo(self, cuanto: any) -> Imagen => self.matriz_color([cuanto, 0, 0, 0, 0, 0, cuanto, 0, 0, 0, 0, 0, cuanto, 0, 0, 0, 0, 0, 1, 0])
+    accion contraste(self, cuanto: any) -> Imagen {
+        fijo fijo_medio = 128.0 * (1.0 - float(cuanto))
+        dar self.matriz_color([cuanto, 0, 0, 0, fijo_medio, 0, cuanto, 0, 0, fijo_medio, 0, 0, cuanto, 0, fijo_medio, 0, 0, 0, 1, 0])
+    }
+    # De 0, invisible, a 1.
+    accion opacidad(self, cuanta: any) -> Imagen => self.matriz_color([1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, cuanta, 0])
+
+    accion desenfocar(self, radio: any = 3) -> Imagen => self._cambiar(imagen.desenfocar(self.pixeles, self.ancho, self.alto, radio), self.ancho, self.alto)
+    accion enfocar(self) -> Imagen => self._cambiar(imagen.filtro(self.pixeles, self.ancho, self.alto, [0, -0.5, 0, -0.5, 3, -0.5, 0, -0.5, 0]), self.ancho, self.alto)
+
+    # ---------- Dibujar ----------
+
+    # Pinta una figura de cualquier forma: contornos [x, y, x, y, ...]. Uno que gira al revés,
+    # dentro de otro, hace un agujero.
+    accion figura(self, contornos: [any], color: any) -> Imagen {
+        imagen.poligono(self.pixeles, self.ancho, self.alto, contornos, imagen_color(color))
+        dar self
+    }
+
+    accion _pintar(self, contorno: [any], por_dentro: [any], relleno: any, borde: any) -> Imagen {
+        si relleno != "" => self.figura([contorno], relleno)
+        si borde != "" => self.figura([contorno, _al_reves(por_dentro)], borde)
+        dar self
+    }
+
+    # Con relleno, borde o los dos. 'radio' redondea las esquinas.
+    accion rectangulo(self, x: any, y: any, ancho: any, alto: any, relleno: any = "", borde: any = "", grosor: any = 1, radio: any = 0) -> Imagen {
+        fijo g = float(grosor)
+        fijo caja = \m => _caja(float(x) + m, float(y) + m, float(ancho) - 2.0 * m, float(alto) - 2.0 * m, math.max(0.0, float(radio) - m))
+        dar self._pintar(caja(0.0), caja(g), relleno, si borde == "" && relleno == "" { "negro" } sino { borde })
+    }
+
+    accion circulo(self, x: any, y: any, radio: any, relleno: any = "", borde: any = "", grosor: any = 1) -> Imagen =>
+        self.elipse(x, y, radio, radio, relleno, borde, grosor)
+
+    # 'x' e 'y' son el centro.
+    accion elipse(self, x: any, y: any, radio_x: any, radio_y: any, relleno: any = "", borde: any = "", grosor: any = 1) -> Imagen {
+        fijo g = float(grosor)
+        fijo vuelta = \m => _arco(float(x), float(y), math.max(0.0, float(radio_x) - m), math.max(0.0, float(radio_y) - m), 0.0, 2.0 * math.pi)
+        dar self._pintar(vuelta(0.0), vuelta(g), relleno, si borde == "" && relleno == "" { "negro" } sino { borde })
+    }
+
+    accion linea(self, x1: any, y1: any, x2: any, y2: any, color: any = "negro", grosor: any = 1) -> Imagen =>
+        self.trazo([x1, y1, x2, y2], color, grosor)
+
+    # Una línea que pasa por varios puntos, con las esquinas redondas.
+    accion trazo(self, puntos: [any], color: any = "negro", grosor: any = 1) -> Imagen => self.figura(_trazar(puntos, float(grosor)), color)
+
+    accion poligono(self, puntos: [any], relleno: any = "", borde: any = "", grosor: any = 1) -> Imagen {
+        si relleno != "" => self.figura([puntos], relleno)
+        si borde != "" || relleno == "" => self.trazo([...puntos, puntos[0], puntos[1]], si borde == "" { "negro" } sino { borde }, grosor)
+        dar self
+    }
+
+    # Pone otra imagen encima.
+    accion pegar(self, otra: Imagen, x: any = 0, y: any = 0, opacidad: any = 1) -> Imagen {
+        imagen.pegar(self.pixeles, self.ancho, self.alto, otra.pixeles, otra.ancho, otra.alto, x, y, opacidad)
+        dar self
+    }
+
+    # Escribe un texto de una o varias líneas. 'y' es la parte de arriba. Con ancho, 'alinear'
+    # puede ser "centro" o "derecha" dentro de él.
+    accion texto(self, x: any, y: any, contenido: any, tamano: any = 20, color: any = "negro", negrita: bool = falso, cursiva: bool = falso, ancho: any = 0, alinear: text = "izquierda") -> Imagen {
+        fijo unidad = float(tamano) * 0.08
+        fijo grosor = unidad * (si negrita { 1.75 } sino { 1.0 })
+        fijo contornos = []
+        bucle i, renglon en split(text(contenido), "\n") {
+            fijo sobra = float(ancho) - imagen_ancho_texto(renglon, tamano)
+            dato donde = float(x) + (segun alinear { "centro" => sobra / 2.0, "derecha" => sobra, _ => 0.0 })
+            fijo arriba = float(y) + (float(i) * 16.0 + 2.2) * unidad
+            bucle letra en renglon {
+                fijo g = _letra(letra)
+                bucle t en g.trazos {
+                    # La cursiva inclina cada punto según su altura.
+                    fijo puesto = []
+                    bucle k en 0..len(t) / 2 {
+                        push(puesto, donde + (t[k * 2] + 1.0 + (si cursiva { (9.0 - t[k * 2 + 1]) * 0.21 } sino { 0.0 })) * unidad)
+                        push(puesto, arriba + t[k * 2 + 1] * unidad)
+                    }
+                    bucle c en _trazar(puesto, grosor) { push(contornos, c) }
+                }
+                donde += (g.ancho + 2.0) * unidad
+            }
+        }
+        si len(contornos) > 0 => self.figura(contornos, color)
+        dar self
+    }
+
+    # ---------- Guardar ----------
+
+    # Los bytes del archivo, en "png", "jpeg" o "bmp". La calidad, de 1 a 100, es solo de JPEG.
+    accion a_bytes(self, formato: text = "png", calidad: int = 85) -> bytes =>
+        imagen.codificar(self.pixeles, self.ancho, self.alto, formato, calidad)
+
+    # El formato sale del nombre: .png, .jpg o .bmp.
+    accion guardar(self, ruta: text, calidad: int = 85) => bytes.escribir(ruta, self.a_bytes(lower(path.ext(ruta)), calidad))
+}
+
+accion imagen_nueva(ancho: int, alto: int, fondo: any = "transparente") -> Imagen {
+    si ancho < 1 || alto < 1 || ancho * alto > 100_000_000 => fallar("Una imagen mide al menos 1 x 1 y hasta 100 millones de puntos, no {ancho} x {alto}")
+    fijo color = bytes.de_lista(imagen_color(fondo))
+    # Se duplica hasta llenarla, que es mucho más rápido que punto por punto.
+    fijo todo = cortar(color, 0)
+    bucle mientras len(todo) < ancho * alto * 4 { bytes.agregar(todo, cortar(todo, 0, ancho * alto * 4 - len(todo))) }
+    dar Imagen { ancho: ancho, alto: alto, pixeles: todo }
+}
+
+# Abre una imagen desde una ruta o desde bytes. Una de más de 64 millones de puntos es un error,
+# salvo que pidas un máximo mayor.
+accion imagen_abrir(origen: any, maximo_puntos: int = 64_000_000) -> Imagen {
+    fijo i = imagen.decodificar(si type_of(origen) == "text" { bytes.leer(origen) } sino { origen }, maximo_puntos)
+    fijo derecha = Imagen { ancho: i.ancho, alto: i.alto, pixeles: i.pixeles }
+    si i.orientacion == 1 => dar derecha
+    fijo girados = imagen.girar(i.pixeles, i.ancho, i.alto, i.orientacion)
+    dar si i.orientacion >= 5 { derecha._cambiar(girados, i.alto, i.ancho) } sino { derecha._cambiar(girados, i.ancho, i.alto) }
+}
+
+# El tamaño y el formato sin abrirla entera: { ancho, alto, formato, canales, orientacion }.
+accion imagen_datos(origen: any) -> map => imagen.info(si type_of(origen) == "text" { bytes.leer(origen) } sino { origen })
+
+# Una copia chica de un archivo, que cabe en un cuadro de ese lado.
+accion imagen_miniatura(entrada: text, salida: text, lado: int = 200) => imagen_abrir(entrada).miniatura(lado).guardar(salida)
+
+# ---------- Formas ----------
+
+accion _al_reves(puntos: [any]) -> [any] {
+    fijo r = []
+    bucle i en len(puntos) / 2 - 1..=0 paso -1 {
+        push(r, puntos[i * 2])
+        push(r, puntos[i * 2 + 1])
+    }
+    dar r
+}
+
+# Puntos de una curva, más mientras más grande es.
+accion _arco(x: float, y: float, rx: float, ry: float, desde: float, hasta: float) -> [any] {
+    fijo n = math.max(4, math.min(400, math.ceil(math.sqrt(math.max(rx, ry)) * 6.0 * math.abs(hasta - desde) / (2.0 * math.pi)) + 2))
+    fijo r = []
+    bucle i en 0..=n {
+        fijo a = desde + (hasta - desde) * float(i) / float(n)
+        push(r, x + rx * math.cos(a))
+        push(r, y + ry * math.sin(a))
+    }
+    dar r
+}
+
+accion _caja(x: float, y: float, w: float, h: float, radio: float) -> [any] {
+    fijo r = math.min(radio, math.min(w, h) / 2.0)
+    si r <= 0.0 => dar [x, y, x + w, y, x + w, y + h, x, y + h]
+    fijo cuarto = math.pi / 2.0
+    dar [
+        ..._arco(x + w - r, y + r, r, r, -cuarto, 0.0), ..._arco(x + w - r, y + h - r, r, r, 0.0, cuarto),
+        ..._arco(x + r, y + h - r, r, r, cuarto, 2.0 * cuarto), ..._arco(x + r, y + r, r, r, 2.0 * cuarto, 3.0 * cuarto)
+    ]
+}
+
+# Una línea gruesa: un rectángulo por cada tramo y un círculo en cada punto. Todos giran hacia
+# el mismo lado, así que juntos son una sola figura.
+accion _trazar(puntos: [any], grosor: float) -> [any] {
+    fijo r = math.max(grosor, 0.1) / 2.0
+    fijo contornos = []
+    fijo n = len(puntos) / 2
+    si n < 1 => fallar("Una línea necesita puntos: [x, y, x, y]")
+    # Un punto, como el de la "i", es un círculo algo más grueso.
+    si n == 2 && math.abs(float(puntos[2]) - float(puntos[0])) + math.abs(float(puntos[3]) - float(puntos[1])) < grosor {
+        dar [_arco((float(puntos[0]) + float(puntos[2])) / 2.0, (float(puntos[1]) + float(puntos[3])) / 2.0, r * 1.2, r * 1.2, 0.0, 2.0 * math.pi)]
+    }
+    bucle i en 0..n {
+        fijo [x, y] = [float(puntos[i * 2]), float(puntos[i * 2 + 1])]
+        si r > 0.6 => push(contornos, _arco(x, y, r, r, 0.0, 2.0 * math.pi))
+        si i + 1 < n {
+            fijo [x2, y2] = [float(puntos[i * 2 + 2]), float(puntos[i * 2 + 3])]
+            fijo largo = math.sqrt((x2 - x) * (x2 - x) + (y2 - y) * (y2 - y))
+            si largo > 0.0 {
+                fijo [nx, ny] = [(y2 - y) / largo * r, (x - x2) / largo * r]
+                push(contornos, [x + nx, y + ny, x2 + nx, y2 + ny, x2 - nx, y2 - ny, x - nx, y - ny])
+            }
+        }
+    }
+    dar contornos
+}
+
+# ---------- Letras ----------
+
+# Letras propias de Umbrix, dibujadas con trazos: "ancho|x y x y ...;otro trazo". Las mayúsculas
+# van de la altura 0 a la 9, donde se apoyan, y las minúsculas empiezan en la 3. Un punto con ~
+# no se toca: curva la línea hacia él.
+fijo _LETRAS = {
+    " ": "3|", "!": "0|0 0 0 6;0 8.9 0 9", "\"": "1.8|0 0 0 2.4;1.8 0 1.8 2.4", "#": "6|2 0.5 1 8.5;5 0.5 4 8.5;0.3 3 6 3;0 6 5.7 6",
+    "$": "5.2|4.9 1.9 ~4.2 0.4 2.6 0.4 ~0.4 0.4 0.4 2.4 ~0.4 4 2.6 4.4 ~5.2 4.9 5.2 6.6 ~5.2 8.6 2.6 8.6 ~0.7 8.6 0 7;2.6 -1 2.6 10",
+    "%": "7.4|6.4 0 1 9;1.7 0 ~0 0 0 2 ~0 4 1.7 4 ~3.4 4 3.4 2 ~3.4 0 1.7 0;5.7 5 ~4 5 4 7 ~4 9 5.7 9 ~7.4 9 7.4 7 ~7.4 5 5.7 5",
+    "&": "6.2|6.2 9 1.5 3.6 ~0.7 2.6 0.7 1.8 ~0.7 0 2.4 0 ~4 0 4 1.7 ~4 3 2.2 4 ~0 5.2 0 6.8 ~0 9 2.4 9 ~4.8 9 5.6 5.6",
+    "'": "0|0 0 0 2.4", "(": "2|2 -0.8 ~0 1.5 0 4.6 ~0 7.9 2 10.2", ")": "2|0 -0.8 ~2 1.5 2 4.6 ~2 7.9 0 10.2",
+    "*": "3.4|1.7 0 1.7 4;0 1 3.4 3;3.4 1 0 3", "+": "5|2.5 2.5 2.5 7.5;0 5 5 5", ",": "0.6|0.6 8.8 0 10.6", "-": "3|0 5.4 3 5.4",
+    ".": "0|0 8.9 0 9", "/": "3.6|3.6 -0.5 0 10", "0": "5.2|2.6 0 ~0 0 0 4.5 ~0 9 2.6 9 ~5.2 9 5.2 4.5 ~5.2 0 2.6 0",
+    "1": "5.2|0.8 1.8 2.8 0 2.8 9", "2": "5.2|0.2 2.2 ~0.3 0 2.6 0 ~5 0 5 2.4 ~5 4 3 6 0 9 5.2 9",
+    "3": "5.2|0.3 1.6 ~1 0 2.6 0 ~4.9 0 4.9 2.2 ~4.9 4.3 2.4 4.3 ~5.2 4.3 5.2 6.6 ~5.2 9 2.5 9 ~0.6 9 0 7.3", "4": "5.2|3.9 9 3.9 0 0 6.4 5.2 6.4",
+    "5": "5.2|4.7 0 0.8 0 0.4 4.3 ~1.2 3.4 2.6 3.4 ~5.2 3.4 5.2 6.1 ~5.2 9 2.5 9 ~0.6 9 0 7.4",
+    "6": "5.2|4.7 1.5 ~4 0 2.8 0 ~0 0 0 5 ~0 9 2.6 9 ~5.2 9 5.2 6.2 ~5.2 3.6 2.7 3.6 ~0.4 3.6 0 5.8", "7": "5.2|0 0 5.2 0 2 9",
+    "8": "5.2|2.6 0 ~0.4 0 0.4 2.1 ~0.4 4.3 2.6 4.3 ~4.8 4.3 4.8 2.1 ~4.8 0 2.6 0;2.6 4.3 ~0 4.3 0 6.6 ~0 9 2.6 9 ~5.2 9 5.2 6.6 ~5.2 4.3 2.6 4.3",
+    "9": "5.2|0.5 7.5 ~1.2 9 2.4 9 ~5.2 9 5.2 4 ~5.2 0 2.6 0 ~0 0 0 2.8 ~0 5.4 2.5 5.4 ~4.8 5.4 5.2 3.2",
+    ":": "0|0 3.7 0 3.8;0 8.9 0 9", ";": "0.6|0.6 3.7 0.6 3.8;0.6 8.8 0 10.6", "<": "4.6|4.6 2.2 0 5 4.6 7.8", "=": "5|0 3.7 5 3.7;0 6.3 5 6.3", ">": "4.6|0 2.2 4.6 5 0 7.8",
+    "?": "4.4|0 1.8 ~0.4 0 2.3 0 ~4.4 0 4.4 2 ~4.4 3.4 3.1 4.4 ~2.2 5.1 2.2 6.4;2.2 8.9 2.2 9",
+    "@": "8.6|6 3.2 ~5.6 2.4 4.4 2.4 ~2.4 2.4 2.4 4.8 ~2.4 7 4.2 7 ~6 7 6 4.6 6 2.6;6 5 ~6 7 7.2 7 ~8.6 7 8.6 4.4 ~8.6 0 4.4 0 ~0 0 0 4.8 ~0 10 4.6 10 ~6 10 7 9.3",
+    A: "6|0 9 3 0 6 9;1 6 5 6", B: "5.5|3 4.3 ~5 4.3 5 2.2 ~5 0 3 0 0 0 0 9 3 9 ~5.5 9 5.5 6.6 ~5.5 4.3 3 4.3 0 4.3",
+    C: "6|6 1.8 ~5.2 0 3.3 0 ~0 0 0 4.5 ~0 9 3.3 9 ~5.2 9 6 7.2", D: "6|0 0 0 9 2.5 9 ~6 9 6 4.5 ~6 0 2.5 0 0 0", E: "5|5 0 0 0 0 9 5 9;0 4.3 4.2 4.3", F: "5|5 0 0 0 0 9;0 4.3 4.2 4.3",
+    G: "6.3|6.2 1.8 ~5.2 0 3.3 0 ~0 0 0 4.5 ~0 9 3.3 9 ~6.3 9 6.3 6 6.3 5 3.8 5", H: "6|0 0 0 9;6 0 6 9;0 4.4 6 4.4", I: "0|0 0 0 9", J: "4|4 0 4 6.5 ~4 9 2 9 ~0 9 0 6.8",
+    K: "5.5|0 0 0 9;5.3 0 0 5.5;1.9 3.6 5.5 9", L: "4.6|0 0 0 9 4.6 9", M: "7|0 9 0 0 3.5 6 7 0 7 9", N: "6|0 9 0 0 6 9 6 0",
+    O: "7|3.5 0 ~0 0 0 4.5 ~0 9 3.5 9 ~7 9 7 4.5 ~7 0 3.5 0", P: "5.3|0 9 0 0 3 0 ~5.3 0 5.3 2.5 ~5.3 5 3 5 0 5",
+    Q: "7|3.5 0 ~0 0 0 4.5 ~0 9 3.5 9 ~7 9 7 4.5 ~7 0 3.5 0;4.3 6.6 7 9.6", R: "5.6|0 9 0 0 3 0 ~5.3 0 5.3 2.5 ~5.3 5 3 5 0 5;2.8 5 5.6 9",
+    S: "5.4|5.2 1.6 ~4.5 0 2.7 0 ~0.3 0 0.3 2.2 ~0.3 4 2.7 4.4 ~5.4 4.9 5.4 6.7 ~5.4 9 2.7 9 ~0.6 9 0 7.2", T: "6|0 0 6 0;3 0 3 9", U: "6|0 0 0 6 ~0 9 3 9 ~6 9 6 6 6 0",
+    V: "6|0 0 3 9 6 0", W: "8.4|0 0 2.1 9 4.2 1.5 6.3 9 8.4 0", X: "5.8|0 0 5.8 9;5.8 0 0 9", Y: "6|0 0 3 4.6 6 0;3 4.6 3 9", Z: "5.6|0 0 5.6 0 0 9 5.6 9",
+    "[": "1.8|1.8 -0.8 0 -0.8 0 10.2 1.8 10.2", "\\": "3.6|0 -0.5 3.6 10", "]": "1.8|0 -0.8 1.8 -0.8 1.8 10.2 0 10.2", "^": "4|0 3.4 2 0 4 3.4", "_": "5|0 10.6 5 10.6", "`": "1.4|0 0 1.4 1.6",
+    a: "4.6|4.6 3 4.6 9;4.6 5 ~4 3 2.4 3 ~0 3 0 6 ~0 9 2.4 9 ~4 9 4.6 7", b: "4.7|0 0 0 9;0 5 ~0.6 3 2.3 3 ~4.7 3 4.7 6 ~4.7 9 2.3 9 ~0.6 9 0 7",
+    c: "4.4|4.4 4.4 ~3.8 3 2.4 3 ~0 3 0 6 ~0 9 2.4 9 ~3.8 9 4.4 7.6", d: "4.6|4.6 0 4.6 9;4.6 5 ~4 3 2.4 3 ~0 3 0 6 ~0 9 2.4 9 ~4 9 4.6 7",
+    e: "4.7|0.1 5.9 4.7 5.9 ~4.7 3 2.4 3 ~0 3 0 6 ~0 9 2.5 9 ~3.9 9 4.5 7.8", f: "3|3 0.2 ~1.2 -0.4 1.2 1.8 1.2 9;0 3.2 2.8 3.2",
+    g: "4.6|4.6 3 4.6 9.6 ~4.6 12 2.3 12 ~0.8 12 0.3 11;4.6 5 ~4 3 2.4 3 ~0 3 0 6 ~0 9 2.4 9 ~4 9 4.6 7", h: "4.3|0 0 0 9;0 5.2 ~0.7 3 2.4 3 ~4.3 3 4.3 5.4 4.3 9",
+    i: "0|0 3 0 9;0 0.6 0 0.7", j: "1.4|1.4 3 1.4 10 ~1.4 12 0 11.9;1.4 0.6 1.4 0.7", k: "4.2|0 0 0 9;4 3 0 6.6;1.6 5.3 4.2 9", l: "0|0 0 0 9",
+    m: "7.4|0 3 0 9;0 5 ~0.6 3 2.1 3 ~3.7 3 3.7 5.2 3.7 9;3.7 5 ~4.4 3 5.8 3 ~7.4 3 7.4 5.2 7.4 9", n: "4.3|0 3 0 9;0 5.2 ~0.7 3 2.4 3 ~4.3 3 4.3 5.4 4.3 9",
+    o: "5|2.5 3 ~0 3 0 6 ~0 9 2.5 9 ~5 9 5 6 ~5 3 2.5 3", p: "4.7|0 3 0 12;0 5 ~0.6 3 2.3 3 ~4.7 3 4.7 6 ~4.7 9 2.3 9 ~0.6 9 0 7",
+    q: "4.6|4.6 3 4.6 12;4.6 5 ~4 3 2.4 3 ~0 3 0 6 ~0 9 2.4 9 ~4 9 4.6 7", r: "2.8|0 3 0 9;0 5.5 ~0.5 3 2.8 3.1",
+    s: "4|3.9 4.2 ~3.4 3 2 3 ~0.2 3 0.2 4.5 ~0.2 5.6 2 5.9 ~4 6.2 4 7.5 ~4 9 2 9 ~0.4 9 0 7.8", t: "2.8|1.1 1 1.1 7.4 ~1.1 9.2 2.8 8.8;0 3.2 2.7 3.2",
+    u: "4.3|0 3 0 6.6 ~0 9 1.9 9 ~3.6 9 4.3 6.8;4.3 3 4.3 9", v: "4.6|0 3 2.3 9 4.6 3", w: "7|0 3 1.75 9 3.5 3.8 5.25 9 7 3", x: "4.3|0 3 4.3 9;4.3 3 0 9",
+    y: "4.6|0 3 2.3 9;4.6 3 2 10.4 ~1.4 12 0 11.9", z: "4|0 3 4 3 0 9 4 9",
+    "\{": "2.4|2.4 -0.8 ~1 -0.8 1 0.8 1 3 ~1 4.7 0 4.7 ~1 4.7 1 6.4 1 8.6 ~1 10.2 2.4 10.2", "|": "0|0 -1 0 11",
+    "\}": "2.4|0 -0.8 ~1.4 -0.8 1.4 0.8 1.4 3 ~1.4 4.7 2.4 4.7 ~1.4 4.7 1.4 6.4 1.4 8.6 ~1.4 10.2 0 10.2", "~": "5|0 5.6 ~0 4.2 1.3 4.2 ~2.1 4.2 2.6 5 ~3.1 5.8 3.8 5.8 ~5 5.8 5 4.4",
+    "¡": "0|0 3 0 3.1;0 6 0 12", "¿": "4.4|4.4 10.2 ~4 12 2.1 12 ~0 12 0 10 ~0 8.6 1.3 7.6 ~2.2 6.9 2.2 5.6;2.2 3.1 2.2 3", "·": "0|0 5 0 5.1",
+    "€": "5.6|5.6 1.6 ~4.8 0 3.6 0 ~1 0 1 4.5 ~1 9 3.6 9 ~4.8 9 5.6 7.4;0 3.6 4.4 3.6;0 5.4 4 5.4", "£": "5|4.8 1.4 ~4.4 0 3 0 ~1.2 0 1.2 2.4 1.2 6 ~1.2 8 0 9 5 9;0 4.6 3.6 4.6",
+    "°": "2.4|1.2 0 ~0 0 0 1.2 ~0 2.4 1.2 2.4 ~2.4 2.4 2.4 1.2 ~2.4 0 1.2 0", "º": "2.6|1.3 0 ~0 0 0 1.6 ~0 3.2 1.3 3.2 ~2.6 3.2 2.6 1.6 ~2.6 0 1.3 0;0 4.6 2.6 4.6",
+    "ª": "2.4|2.4 0 2.4 3.2;2.4 1.2 ~2.2 0 1.2 0 ~0 0 0 1.6 ~0 3.2 1.2 3.2 ~2.2 3.2 2.4 2;0 4.6 2.4 4.6", "«": "4|1.8 3.8 0 6 1.8 8.2;4 3.8 2.2 6 4 8.2", "»": "4|0 3.8 1.8 6 0 8.2;2.2 3.8 4 6 2.2 8.2",
+    "×": "4|0 3.2 4 7.2;4 3.2 0 7.2", "÷": "5|0 5 5 5;2.5 2.6 2.5 2.7;2.5 7.3 2.5 7.4", "–": "5|0 5.4 5 5.4", "—": "8|0 5.4 8 5.4", "…": "6|0 8.9 0 9;3 8.9 3 9;6 8.9 6 9", "•": "1.4|0.7 4.6 0.7 5.4;0.3 5 1.1 5",
+    "→": "6|0 5 6 5;3.8 2.8 6 5 3.8 7.2", "←": "6|6 5 0 5;2.2 2.8 0 5 2.2 7.2", "✓": "6|0 5.5 2 8 6 1.5", "ß": "4.8|0 9 0 2.4 ~0 0 2.2 0 ~4.2 0 4.2 2 ~4.2 3.6 2.6 4.2 ~4.8 4.8 4.8 6.8 ~4.8 9 1.8 9",
+    "ı": "0|0 3 0 9", "æ": "8.6|4.2 5.9 8.6 5.9 ~8.6 3 6.4 3 ~4.2 3 4.2 6 ~4.2 9 6.4 9 ~7.8 9 8.4 7.8;4.2 5 ~3.8 3 2.2 3 ~0 3 0 6 ~0 9 2.2 9 ~3.8 9 4.2 7", "ø": "5|2.5 3 ~0 3 0 6 ~0 9 2.5 9 ~5 9 5 6 ~5 3 2.5 3;4.8 2.4 0.2 9.6"
+}
+# Las letras con marcas se arman con la letra y su marca, centrada.
+fijo _MARCAS = {
+    agudo: "-0.4 1.6 0.8 0", grave: "0.4 1.6 -0.8 0", tilde: "-1.6 1.3 ~-1.4 0.3 -0.7 0.4 ~-0.3 0.4 0 0.8 ~0.3 1.2 0.8 1.2 ~1.5 1.2 1.6 0.2", dos: "-1.1 0.8 -1.1 0.9;1.1 0.8 1.1 0.9",
+    gorro: "-1.3 1.6 0 0.2 1.3 1.6", aro: "0 -0.4 ~-0.9 -0.4 -0.9 0.5 ~-0.9 1.4 0 1.4 ~0.9 1.4 0.9 0.5 ~0.9 -0.4 0 -0.4", cola: "0 9 0.2 10 ~1.2 10.2 1 11.2 ~0.6 12.2 -0.9 11.6"
+}
+fijo _CON_MARCA = { agudo: "áéíóúýÁÉÍÓÚÝ=aeıouyAEIOUY", grave: "àèìòùÀÈÌÒÙ=aeıouAEIOU", tilde: "ãñõÃÑÕ=anoANO", dos: "äëïöüÿÄËÏÖÜ=aeıouyAEIOU", gorro: "âêîôûÂÊÎÔÛ=aeıouAEIOU", aro: "åÅ=aA", cola: "çÇ=cC" }
+
+fijo _listas = {}
+
+# Los trazos de una letra: { ancho, trazos: [[x, y, x, y...]] }. Una que no existe es un cuadro.
+accion _letra(c: text) -> map {
+    si contains(_listas, c) => dar _listas[c]
+    dato hecha: any = nulo
+    si contains(_LETRAS, c) {
+        fijo [ancho, trazos] = split(_LETRAS[c], "|")
+        hecha = { ancho: float(ancho), trazos: _curvas(trazos, 0.0, 0.0) }
+    }
+    bucle marca, pares en _CON_MARCA {
+        fijo [con, sin] = split(pares, "=")
+        si contains(con, c) {
+            fijo base = _letra(sin[posicion(con, c)])
+            fijo sube = si marca == "cola" { 0.0 } sino si codigo(sin[posicion(con, c)]) < 97 { -2.6 } sino { 0.0 }
+            hecha = { ancho: base.ancho, trazos: [...base.trazos, ..._curvas(_MARCAS[marca], base.ancho / 2.0, sube)] }
+        }
+    }
+    si hecha == nulo { hecha = { ancho: 5.0, trazos: [[0.0, 0.0, 5.0, 0.0, 5.0, 9.0, 0.0, 9.0, 0.0, 0.0]] } }
+    _listas[c] = hecha
+    dar hecha
+}
+
+# Cambia las curvas por tramos cortos.
+accion _curvas(escrito: text, mover_x: float, mover_y: float) -> [any] {
+    fijo hechos = []
+    bucle t en split(escrito, ";") {
+        fijo puntos: [float] = []
+        dato control: any = nulo
+        fijo partes = filter(split(t, " "), \x => x != "")
+        bucle i en 0..len(partes) / 2 {
+            fijo es_control = starts_with(partes[i * 2], "~")
+            fijo x = float(replace(partes[i * 2], "~", "")) + mover_x
+            fijo y = float(partes[i * 2 + 1]) + mover_y
+            si es_control {
+                control = [x, y]
+            } sino {
+                si control != nulo {
+                    fijo [x0, y0] = [puntos[len(puntos) - 2], puntos[len(puntos) - 1]]
+                    bucle k en 1..8 {
+                        fijo q = float(k) / 8.0
+                        push(puntos, (1.0 - q) * (1.0 - q) * x0 + 2.0 * q * (1.0 - q) * control[0] + q * q * x)
+                        push(puntos, (1.0 - q) * (1.0 - q) * y0 + 2.0 * q * (1.0 - q) * control[1] + q * q * y)
+                    }
+                    control = nulo
+                }
+                push(puntos, x)
+                push(puntos, y)
+            }
+        }
+        si len(puntos) > 0 => push(hechos, puntos)
+    }
+    dar hechos
+}
+
+# Cuántos puntos ocupa un texto de una línea, para centrarlo o ponerle un fondo.
+accion imagen_ancho_texto(contenido: text, tamano: any = 20) -> float =>
+    sum(map(split(contenido, ""), \c => _letra(c).ancho + 2.0)) * float(tamano) * 0.08

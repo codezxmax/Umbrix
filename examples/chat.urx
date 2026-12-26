@@ -7,7 +7,9 @@
   El servidor recuerda los últimos mensajes y avisa quién entra y quién sale.
 ###
 
+usar "std/html"
 usar "std/router"
+usar "std/web"
 usar "std/ws"
 
 fijo PUERTO = int(os.args()[0] ?? "8090")
@@ -46,15 +48,7 @@ accion cerrar(c: any) {
     publicar("aviso", c.datos.nombre, "salió")
 }
 
-# La página pone los mensajes con textContent: lo que escribe la gente nunca se lee como HTML.
-fijo PAGINA = '''
-<!DOCTYPE html>
-<html lang="es">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chat</title>
-<style>
+fijo ESTILO = '''
 :root { color-scheme: light dark; --panel: #f1f3f5; --suave: #5b6b7a; --marca: #1d5fd1; }
 @media (prefers-color-scheme: dark) { :root { --panel: #1b2430; --suave: #9aabbb; --marca: #7fb0ff; } }
 * { box-sizing: border-box; }
@@ -69,13 +63,10 @@ h1 { font-size: 1.2rem; margin: 0; }
 form { display: flex; gap: 8px; }
 input { flex: 1; min-width: 0; font: inherit; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--suave); }
 button { font: inherit; font-weight: 600; padding: 10px 16px; border: 0; border-radius: 10px; background: var(--marca); color: Canvas; cursor: pointer; }
-</style>
-</head>
-<body>
-<header><h1>Chat</h1><span id="estado" role="status">Escribe tu nombre para entrar</span></header>
-<div id="mensajes" aria-live="polite"></div>
-<form><input id="texto" maxlength="20" placeholder="Tu nombre" aria-label="Tu nombre" autocomplete="off" autofocus required><button>Entrar</button></form>
-<script>
+'''
+
+# Pone los mensajes con textContent: lo que escribe la gente nunca se lee como HTML.
+fijo CODIGO = '''
 const ver = (id) => document.getElementById(id);
 const mensajes = ver("mensajes"), texto = ver("texto"), boton = document.querySelector("button");
 let nombre = "", conexion = null, espera = 500;
@@ -128,12 +119,32 @@ document.querySelector("form").addEventListener("submit", (e) => {
   }
   texto.value = "";
 });
-</script>
-</body>
-</html>
 '''
 
+# El navegador solo ejecuta lo que lleva el nonce de esta respuesta, que nadie puede adivinar.
+accion pagina(_req: any) {
+    fijo nonce = csp_nonce()
+    fijo contenido = html"""
+        <!DOCTYPE html>
+        <html lang="es">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Chat</title>
+        {html_estilo(ESTILO, nonce)}
+        </head>
+        <body>
+        <header><h1>Chat</h1><span id="estado" role="status">Escribe tu nombre para entrar</span></header>
+        <div id="mensajes" aria-live="polite"></div>
+        <form><input id="texto" maxlength="20" placeholder="Tu nombre" aria-label="Tu nombre" autocomplete="off" autofocus required><button>Entrar</button></form>
+        {html_script(CODIGO, nonce)}
+        </body>
+        </html>
+        """
+    dar con_csp(web.html(contenido), nonce, { "connect-src": "'self' ws: wss:" })
+}
+
 fijo rutas = router_nuevo()
-router_get(rutas, "/", \_req => web.html(PAGINA))
+router_get(rutas, "/", pagina)
 router_ws(rutas, "/chat", { abrir, mensaje: recibir, cerrar })
 router_iniciar(rutas, PUERTO)

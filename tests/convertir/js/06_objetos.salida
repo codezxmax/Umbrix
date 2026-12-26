@@ -1,0 +1,22 @@
+{
+  nombre: 'Ana',
+  edad: 30,
+  'con guion': 1,
+  ciudad: 'Lima',
+  pais: 'Perú'
+}
+Ana 30 undefined
+[ 'nombre', 'edad', 'con guion', 'ciudad', 'pais' ] 5
+false true true
+nombre = Ana
+edad = 30
+con guion = 1
+pais = Perú
+nombre: Ana
+edad: 30
+con guion: 1
+pais: Perú
+31 30
+Ana 31 nada
+{ dinamica: 5, x: { y: { z: 1 } } } 1 undefined 1
+{ a: 1, b: 2 } { a: 1, b: 2 }

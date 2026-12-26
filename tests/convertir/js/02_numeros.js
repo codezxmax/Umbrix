@@ -1,0 +1,13 @@
+const a = 7, b = 2;
+console.log(a + b, a - b, a * b, a / b, a % b, a ** b);
+console.log(8 / 2, 1 / 3, 0.1 + 0.2, 5 / 0, -5 / 0, 0 / 0);
+console.log(Math.floor(a / b), Math.ceil(a / b), Math.round(2.5), Math.round(-2.5), Math.trunc(-3.7));
+console.log(Math.max(1, 5, 3), Math.min(4, 2), Math.abs(-3), Math.sqrt(16), Math.pow(2, 10));
+console.log((3.14159).toFixed(2), (1.005).toFixed(2), (255).toString(16), (5).toString(2));
+console.log(0xff, 0b101, 0o17, 1e3, 1_000_000);
+console.log(Number.MAX_SAFE_INTEGER, Number.isInteger(5.0), Number.isInteger(5.5));
+let x = 10;
+x -= 3; x *= 2; x /= 7;
+console.log(x, -x, +"42", -7 % 3);
+console.log(5 & 3, 5 | 3, 5 ^ 3, ~5, 1 << 4, -16 >> 2, -1 >>> 28);
+console.log((1234567.891).toLocaleString("en-US"));

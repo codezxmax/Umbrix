@@ -1,0 +1,11 @@
+console.log(Number("12.5"), Number(""), Number("abc"), Number(true), Number(null));
+console.log(parseInt("42px"), parseInt("101", 2), parseFloat("3.14abc"), parseInt("nada"));
+console.log(String(5), String(true), String(null), String(undefined), String([1, [2, 3]]), String({}));
+console.log(Boolean(0), Boolean("0"), Boolean([]), !!"", !!1);
+console.log("5" * "2", "5" - 2, "5" + 2, 1 + 2 + "3", "3" + 1 + 2, +true);
+console.log(5 == "5", 5 === "5", null == 0, "" == 0, 1 == true);
+console.log(isNaN("abc"), isNaN("12"), Number.isNaN(NaN), NaN === NaN);
+console.log([1, 2] + "", [] + [], `${[1, 2]}`, `${{ a: 1 }}`);
+console.log(["1", "2", "3"].map(Number), ["1", "2", "3"].map(parseInt), [1, 0, 2, null].filter(Boolean));
+console.log((25).toString(2), parseInt("ff", 16), (0.5).toString(), Number("0x1f"));
+console.log(typeof [], typeof {}, typeof (() => 1), typeof undefined, typeof NaN);

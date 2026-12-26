@@ -1,0 +1,27 @@
+let i = 0;
+const xs = [];
+xs[i++] = "a";
+xs[i++] = "b";
+console.log(i, xs);
+let j = 5;
+const k = j--;
+console.log(j, k, --j);
+let a, b, c;
+a = b = c = 7;
+console.log(a, b, c);
+let n = 3;
+while (n--) console.log("queda", n);
+function siguiente() { return contador++; }
+let contador = 10;
+console.log(siguiente(), siguiente(), contador);
+let s = null;
+s ??= "nuevo"; s ||= "no"; s &&= s + "!";
+console.log(s);
+const o = { v: 1 };
+o.v++; o.v += 2; ++o.v;
+console.log(o.v, o);
+let t = 0;
+for (const x of [1, 2, 3]) t += x % 2 ? x : -x;
+console.log(t);
+i > 1 && console.log("mayor");
+i > 5 ? console.log("no") : console.log("menor");

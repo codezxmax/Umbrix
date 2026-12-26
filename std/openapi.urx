@@ -1,0 +1,234 @@
+###
+  std/openapi.urx — Hacer el cliente de una API a partir de su documento OpenAPI
+
+    umbrix api https://petstore3.swagger.io/api/v3/openapi.json -o petstore.urx
+
+  y después, en tu programa:
+
+    usar "petstore"
+    fijo tienda = petstore({ clave_de: "TIENDA_CLAVE" })
+    decir tienda.get_pet_by_id(10)
+
+  Cada operación queda como una acción, con su explicación, sus parámetros y sus tipos. Sirve
+  para OpenAPI 3 y Swagger 2, en JSON o en YAML.
+
+  Desde un programa:
+    fijo documento = openapi_leer("api.yaml")
+    fs.write("cliente.urx", openapi_cliente(documento, "tienda"))
+###
+
+usar "std/yaml"
+
+fijo _METODOS = ["get", "post", "put", "patch", "delete"]
+fijo _RESERVADAS = [
+    "fijo", "def", "dato", "var", "accion", "act", "acción", "dar", "give", "decir", "say", "estructura", "shape", "usar", "use", "si", "when", "sino",
+    "else", "segun", "según", "match", "bucle", "loop", "en", "in", "mientras", "while", "si_falla", "or", "parar", "stop", "seguir", "skip", "paralelo",
+    "spawn", "puente", "bridge", "verdadero", "true", "falso", "false", "nulo", "null", "self", "opciones", "enum", "contrato", "contract", "intentar",
+    "try", "externo", "extern", "api"
+]
+
+# El documento de un archivo o de una dirección.
+accion openapi_leer(origen: text) -> map {
+    fijo escrito = si regex.is_match("^https?://", origen) { http.get(origen) } sino { fs.read(origen) }
+    fijo documento = json.parse(escrito) ?? yaml_leer(escrito)
+    si type_of(documento) != "map" || !contains(documento, "paths") { fallar("'{origen}' no es un documento OpenAPI: no tiene 'paths'") }
+    dar documento
+}
+
+# El programa en Umbrix que usa esa API. 'nombre' es el de la acción que la abre.
+accion openapi_cliente(documento: map, nombre: text = "") -> text {
+    fijo datos = documento["info"] ?? {}
+    fijo titulo = text(datos["title"] ?? "API")
+    fijo suyo = _nombre(si nombre != "" { nombre } sino { titulo })
+    fijo estructura_ = join(map(split(suyo, "_"), \p => upper(cortar(p, 0, 1)) + cortar(p, 1)), "")
+    fijo renglones: [text] = []
+    bucle linea en _comentario("{titulo} {datos["version"] ?? ""}, hecho con 'umbrix api'.\n{datos["description"] ?? ""}", 6) { push(renglones, linea) }
+    bucle linea en ["", "usar \"std/api\"", "", "estructura {estructura_} \{", "    api: Api"] { push(renglones, linea) }
+    fijo usados: [text] = ["api"]
+    bucle ruta, lugar en documento.paths {
+        bucle metodo en _METODOS {
+            si !contains(lugar, metodo) { seguir }
+            fijo comunes = lugar["parameters"] ?? []
+            bucle linea en _operacion(documento, text(ruta), metodo, lugar[metodo], comunes, usados) { push(renglones, linea) }
+        }
+    }
+    si len(usados) == 1 { fallar("El documento no tiene ninguna operación") }
+    fijo seguridad = _seguridad(documento)
+    push(renglones, "\}")
+    push(renglones, "")
+    push(renglones, "# Opciones, las de api(): \{ clave_de: \"VARIABLE\" \} dice dónde está la clave.")
+    push(renglones, "accion {suyo}(opciones_: map = \{\}) -> {estructura_} =>")
+    push(renglones, "    {estructura_} \{ api: api({_texto(_direccion(documento))}, \{ {si seguridad == "" { "" } sino { "clave_en: {_texto(seguridad)}, " }}...opciones_ \}) \}")
+    dar join(renglones, "\n") + "\n"
+}
+
+# Lo que ejecuta 'umbrix api'.
+accion openapi_orden() {
+    fijo datos = os.args()
+    fijo salida = si contains(datos, "-o") { datos[posicion(datos, "-o") + 1] ?? fallar("Falta el archivo después de -o") } sino { "" }
+    fijo libres = filter(datos, \d => d != "-o" && d != salida)
+    si len(libres) != 1 { fallar("Uso: umbrix api <openapi.json, .yaml o dirección> [-o cliente.urx]") }
+    fijo archivo = si salida != "" { salida } sino { "" }
+    fijo escrito = openapi_cliente(openapi_leer(libres[0]), si archivo == "" { "" } sino { regex.replace("\\.urx$", "", path.name(archivo)) })
+    si archivo == "" {
+        print(escrito)
+        dar
+    }
+    fs.write(archivo, escrito)
+    decir "{archivo}: {len(regex.find_all("(?m)^    accion ", escrito))} operaciones"
+}
+
+# ---------- Cada operación ----------
+
+accion _operacion(documento: map, ruta: text, metodo: text, op: map, comunes: any, usados: [text]) -> [text] {
+    dato nombre = _nombre(text(op["operationId"] ?? "{metodo}_{ruta}"))
+    fijo base = nombre
+    dato vez = 2
+    bucle mientras contains(usados, nombre) {
+        nombre = "{base}_{vez}"
+        vez += 1
+    }
+    push(usados, nombre)
+
+    # Los de la operación reemplazan a los de la ruta.
+    fijo parametros = {}
+    bucle p en [...comunes, ...(op["parameters"] ?? [])] {
+        fijo real = _resolver(documento, p)
+        parametros["{real["in"] ?? ""}:{real["name"] ?? ""}"] = real
+    }
+    fijo en_ruta = filter(valores(parametros), \p => p["in"] == "path")
+    fijo en_consulta = filter(valores(parametros), \p => p["in"] == "query")
+    fijo en_cabecera = filter(valores(parametros), \p => p["in"] == "header" && !contains(["accept", "content-type", "authorization"], lower(text(p["name"]))))
+    fijo cuerpo = _cuerpo(documento, op, valores(parametros))
+
+    # Primero los obligatorios.
+    fijo tomados = ["self", "datos"]
+    fijo nombres = {}
+    fijo obligatorios: [text] = []
+    fijo opcionales: [text] = []
+    bucle p en [...en_ruta, ...en_consulta, ...en_cabecera] {
+        dato local = _nombre(text(p["name"]))
+        bucle mientras contains(tomados, local) { local += "_" }
+        push(tomados, local)
+        nombres["{p["in"]}:{p["name"]}"] = local
+        si p["in"] == "path" || (p["required"] ?? falso) { push(obligatorios, "{local}: {_tipo(documento, p)}") } sino { push(opcionales, "{local}: any = nulo") }
+    }
+    si cuerpo.tiene { si cuerpo.obligatorio { push(obligatorios, "datos: any") } sino { push(opcionales, "datos: any = nulo") } }
+
+    fijo por_nombre = \varios => join(map(varios, \p => "{_texto(text(p["name"]))}: {nombres["{p["in"]}:{p["name"]}"]}"), ", ")
+    fijo escrita = si len(en_ruta) == 0 { _texto(ruta) } sino { "api_ruta({_texto(ruta)}, \{ {por_nombre(en_ruta)} \})" }
+    fijo consulta = si len(en_consulta) == 0 { "" } sino { "\{ {por_nombre(en_consulta)} \}" }
+    fijo renglones = [""]
+    fijo explica = op["summary"] ?? op["description"] ?? ""
+    bucle linea en _comentario("{explica}\n{upper(metodo)} {ruta}{si op["deprecated"] ?? falso { ". Está en desuso" } sino { "" }}", 4) { push(renglones, "    " + linea) }
+    dato hace = ""
+    si len(en_cabecera) > 0 || cuerpo.es_formulario {
+        fijo partes: [text] = []
+        si consulta != "" { push(partes, "consulta: {consulta}") }
+        fijo cabeceras: [text] = map(en_cabecera, \p => "{_texto(text(p["name"]))}: text({nombres["header:{p["name"]}"]} ?? \"\")")
+        si cuerpo.es_formulario {
+            push(partes, "datos: api_consulta(datos ?? \{\})")
+            push(cabeceras, "\"Content-Type\": \"application/x-www-form-urlencoded\"")
+        } sino si cuerpo.tiene { push(partes, "datos: datos") }
+        push(partes, "cabeceras: \{ {join(cabeceras, ", ")} \}")
+        hace = "self.api.pedir(\"{upper(metodo)}\", {escrita}, \{ {join(partes, ", ")} \}).datos"
+    } sino si metodo == "get" || metodo == "delete" {
+        hace = "self.api.{si metodo == "get" { "get" } sino { "borrar" }}({escrita}{si consulta == "" { "" } sino { ", " + consulta }})"
+    } sino {
+        fijo datos = si cuerpo.tiene { "datos" } sino si consulta != "" { "nulo" } sino { "" }
+        hace = "self.api.{metodo}({join(filter([escrita, datos, consulta], \x => x != ""), ", ")})"
+    }
+    push(renglones, "    accion {nombre}({join(["self", ...obligatorios, ...opcionales], ", ")}) => {hace}")
+    dar renglones
+}
+
+accion _cuerpo(documento: map, op: map, parametros: [any]) -> map {
+    # En Swagger 2 el cuerpo es un parámetro más.
+    fijo viejos = filter(parametros, \p => p["in"] == "body" || p["in"] == "formData")
+    si len(viejos) > 0 {
+        dar { tiene: verdadero, obligatorio: len(filter(viejos, \p => p["required"] ?? falso)) > 0, es_formulario: viejos[0]["in"] == "formData" }
+    }
+    fijo pedido = _resolver(documento, op["requestBody"] ?? {})
+    fijo tipos = claves(pedido["content"] ?? {})
+    fijo hay_json = len(filter(tipos, \t => contains(t, "json") || t == "*/*")) > 0
+    dar { tiene: len(tipos) > 0, obligatorio: pedido["required"] ?? falso, es_formulario: !hay_json && contains(tipos, "application/x-www-form-urlencoded") }
+}
+
+# Lo que hay detrás de "#/components/parameters/Pagina".
+accion _resolver(documento: map, parte: any) -> map {
+    dato actual = parte
+    bucle _vez en 0..20 {
+        fijo referencia = si type_of(actual) == "map" { actual["$ref"] ?? nulo } sino { nulo }
+        si referencia == nulo { dar si type_of(actual) == "map" { actual } sino { {} } }
+        si !starts_with(referencia, "#/") { fallar("'{referencia}' está en otro archivo, y eso no se puede seguir") }
+        dato lugar: any = documento
+        bucle paso en split(cortar(referencia, 2), "/") {
+            fijo clave = replace(replace(paso, "~1", "/"), "~0", "~")
+            lugar = lugar[clave] ?? fallar("El documento no tiene '{referencia}'")
+        }
+        actual = lugar
+    }
+    fallar("Una referencia del documento da vueltas sobre sí misma")
+}
+
+accion _tipo(documento: map, p: map) -> text {
+    fijo forma = _resolver(documento, p["schema"] ?? p)
+    dar segun text(forma["type"] ?? "") { "integer" => "int", "string" => "text", "boolean" => "bool", _ => "any" }
+}
+
+accion _direccion(documento: map) -> text {
+    fijo servidor = documento["servers"][0]["url"] ?? ""
+    fijo completa = si contains(documento, "host") {
+        "{(documento["schemes"] ?? ["https"])[0]}://{documento.host}{documento["basePath"] ?? ""}"
+    } sino {
+        # "https://\{region\}.ejemplo.com" trae el valor de cada hueco.
+        reducir(claves(documento["servers"][0]["variables"] ?? {}), text(servidor), \url, v => replace(url, "\{{v}\}", text(documento.servers[0].variables[v]["default"] ?? "")))
+    }
+    dar si regex.is_match("^https?://[^/\\s]+", completa) { completa } sino { "https://FALTA-LA-DIRECCION{si starts_with(completa, "/") { completa } sino { "" }}" }
+}
+
+# Cómo manda la clave, si no es la forma normal.
+accion _seguridad(documento: map) -> text {
+    bucle una en valores(documento["components"]["securitySchemes"] ?? documento["securityDefinitions"] ?? {}) {
+        fijo forma = _resolver(documento, una)
+        si forma["type"] == "apiKey" ?? falso { dar si forma["in"] == "query" { "consulta:{forma["name"]}" } sino { text(forma["name"]) } }
+        si lower(text(forma["scheme"] ?? "")) == "bearer" || forma["type"] == "oauth2" ?? falso { dar "" }
+    }
+    dar ""
+}
+
+# ---------- Escritura ----------
+
+# El documento es de otra persona: nada suyo puede terminar siendo código.
+accion _texto(valor: text) -> text {
+    fijo escrito = replace(replace(valor, "\\", "\\\\"), "\"", "\\\"") |> replace("\{", "\\\{") |> replace("\}", "\\\}")
+    dar "\"" + _sin_control(escrito) + "\""
+}
+
+# Sin letras de control ni las que algún programa toma por un salto de línea.
+accion _sin_control(texto: text) -> text =>
+    join(map(split(texto, ""), \l => si codigo(l) < 32 || contains([0x7f, 0x85, 0x2028, 0x2029], codigo(l)) { " " } sino { l }), "")
+
+accion _comentario(texto: text, maximo: int) -> [text] {
+    fijo lineas = filter(map(regex.split("[\\r\\n]+", texto), \l => trim(_sin_control(l))), \l => l != "")
+    dar map(cortar(lineas, 0, maximo), \l => "# " + cortar(l, 0, 200))
+}
+
+# "getPetById" y "/pets/{petId}" como nombres de Umbrix: get_pet_by_id y pets_pet_id.
+accion _nombre(texto: text) -> text {
+    dato escrito = ""
+    dato antes = ""
+    bucle letra en split(texto, "") {
+        fijo es_letra = regex.is_match("^\\w$", letra)
+        si !es_letra {
+            si escrito != "" && !ends_with(escrito, "_") { escrito += "_" }
+        } sino {
+            si letra != lower(letra) && antes != "" && antes == lower(antes) && regex.is_match("^\\w$", antes) && !ends_with(escrito, "_") { escrito += "_" }
+            escrito += lower(letra)
+        }
+        antes = letra
+    }
+    escrito = regex.replace("^_+|_+$", "", escrito)
+    si escrito == "" || regex.is_match("^[0-9]", escrito) { escrito = "op_" + escrito }
+    dar si contains(_RESERVADAS, escrito) || contains(umbrix.nativas(), escrito) { escrito + "_" } sino { escrito }
+}

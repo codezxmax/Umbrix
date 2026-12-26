@@ -4,8 +4,10 @@
 ###
 
 # Los títulos, etiquetas y descripciones se escapan solos. Los parámetros pensados para
-# anidar componentes (cuerpo, contenido, acciones, derecha...) aceptan HTML: si incluyes
-# ahí datos de usuarios, pásalos antes por web.escape().
+# anidar componentes (cuerpo, contenido, acciones, derecha...) reciben HTML: escríbelo con
+# html"..." y lo que haya de otras personas se escapa solo.
+#   ui_card("Notas", html"<p>{nota.texto}</p>")
+# Estos componentes dan texto. Para ponerlos dentro de html"...": {html_confiable(ui_card(...))}
 
 usar "std/html"
 
@@ -17,21 +19,21 @@ accion ui_btn(etiqueta: text, onclick_js: text) -> text =>
 accion ui_btn_ghost(etiqueta: text, onclick_js: text) -> text =>
     "<button class=\"ux-btn ux-btn-ghost\" onclick=\"{web.escape(onclick_js)}\">{web.escape(etiqueta)}</button>"
 
-accion ui_navbar(marca: text, subtitulo: text, derecha: text) -> text {
+accion ui_navbar(marca: text, subtitulo: text, derecha: any) -> text {
     fijo izq = "<div class=\"ux-brand\"><div class=\"ux-logo\">UX</div><div><div class=\"ux-brand-title\">{web.escape(marca)}</div><div class=\"ux-brand-sub\">{web.escape(subtitulo)}</div></div></div>"
     dar "<header class=\"ux-nav\">{izq}<div class=\"ux-nav-right\">{derecha}</div></header>"
 }
 
-accion ui_hero(etiqueta: text, titulo: text, descripcion: text, acciones: text) -> text =>
+accion ui_hero(etiqueta: text, titulo: text, descripcion: text, acciones: any) -> text =>
     "<section class=\"ux-hero\">{ui_badge(etiqueta)}<h1>{web.escape(titulo)}</h1><p class=\"ux-lead\">{web.escape(descripcion)}</p><div class=\"ux-actions\">{acciones}</div></section>"
 
 accion ui_stat(valor: text, etiqueta: text) -> text =>
     "<div class=\"ux-stat\"><div class=\"ux-stat-val\">{web.escape(valor)}</div><div class=\"ux-stat-lbl\">{web.escape(etiqueta)}</div></div>"
 
-accion ui_card(titulo: text, cuerpo: text) -> text =>
+accion ui_card(titulo: text, cuerpo: any) -> text =>
     "<div class=\"ux-glass\"><div class=\"ux-glass-title\">{web.escape(titulo)}</div><div class=\"ux-glass-body\">{cuerpo}</div></div>"
 
-accion ui_grid(cols: int, contenido: text) -> text =>
+accion ui_grid(cols: int, contenido: any) -> text =>
     "<div class=\"ux-grid\" style=\"grid-template-columns:repeat({web.escape(cols)},minmax(0,1fr));\">{contenido}</div>"
 
 accion ui_nav_item(id: text, icono: text, texto: text, activo: bool) -> text {
@@ -69,7 +71,7 @@ accion ui_css_moderno() -> text {
     dar c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11 + c12 + c13 + c14 + c15 + c16 + c17 + c18 + c19 + c20 + c21 + c22 + c23
 }
 
-accion ui_pagina(titulo: text, contenido: text, script_js: text) -> text {
+accion ui_pagina(titulo: text, contenido: any, script_js: text) -> text {
     fijo head = "<head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0\"><title>{web.escape(titulo)}</title><style>{ui_css_moderno()}</style></head>"
     dato js_tag = ""
     si len(script_js) > 0 {
@@ -78,7 +80,7 @@ accion ui_pagina(titulo: text, contenido: text, script_js: text) -> text {
     dar "<!DOCTYPE html><html lang=\"es\">{head}<body><div class=\"ux-shell\">{contenido}</div>{js_tag}</body></html>"
 }
 
-accion ui_app_layout(titulo: text, sidebar: text, main_html: text, script_js: text) -> text {
+accion ui_app_layout(titulo: text, sidebar: any, main_html: any, script_js: text) -> text {
     fijo head = "<head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0\"><title>{web.escape(titulo)}</title><style>{ui_css_moderno()}</style></head>"
     fijo nav_js = "function uxTab(id)\{document.querySelectorAll('.ux-tab-panel').forEach(p=>p.classList.remove('active'));document.querySelectorAll('.ux-side-item').forEach(b=>b.classList.remove('active'));const p=document.getElementById('tab-'+id);if(p)p.classList.add('active');const b=document.querySelector('[data-tab=\"'+id+'\"]');if(b)b.classList.add('active');\}function uxTheme()\{document.body.classList.toggle('light');\}"
     dar "<!DOCTYPE html><html lang=\"es\">{head}<body><div class=\"ux-app\"><aside class=\"ux-sidebar\">{sidebar}</aside><main class=\"ux-main\">{main_html}</main></div><script>{nav_js}{script_js}</script></body></html>"

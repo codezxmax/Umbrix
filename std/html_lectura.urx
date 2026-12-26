@@ -1,0 +1,591 @@
+###
+  std/html_lectura.urx — Leer páginas HTML y buscar en ellas como en CSS
+
+    usar "std/html_lectura"
+    fijo p = html_leer(fs.read("pagina.html"))
+    decir p.buscar("title").texto()
+    bucle a en p.todos("nav a[href^=https]") { decir "{a.texto()} -> {a.atributo("href")}" }
+    decir html_tabla(p.buscar("table.precios"))      # [[Producto, Precio], [Pan, 1990], ...]
+
+  Las páginas de verdad vienen mal escritas: etiquetas sin cerrar, atributos sin comillas, signos
+  sueltos. Se leen igual, como lo haría un navegador en los casos comunes, y nunca es un error.
+  No ejecuta nada: lo que hace un script al abrir la página no está aquí.
+
+  Se puede buscar por etiqueta (a), .clase, #id, [atributo], [a=b], [a^=b], [a$=b], [a*=b],
+  [a~=b], hijos directos (ul > li), el siguiente (h2 + p), los siguientes (h2 ~ p), varios a la
+  vez (h1, h2) y con :first-child, :last-child, :nth-child(2), :nth-child(odd), :not(.x) y
+  :contains(texto).
+
+  Los textos y enlaces vienen de otra persona: escápalos con web.escape() antes de ponerlos en
+  una página tuya.
+###
+
+fijo _MAX_NIVEL = 400
+
+# Las que no llevan nada adentro.
+fijo _SOLAS = _conjunto("area base br col embed hr img input link meta param source track wbr")
+# Su contenido es texto tal cual, hasta su cierre.
+fijo _CRUDAS = _conjunto("script style textarea title xmp iframe noembed noframes")
+# Las que empiezan un renglón, y por eso cierran un párrafo abierto.
+fijo _BLOQUES = _conjunto("address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre section summary table ul li dt dd tr td th thead tbody tfoot caption option br html body")
+fijo _CIERRAN_P = _conjunto("address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre section summary table ul")
+# Qué etiquetas abiertas termina otra que empieza, y hasta dónde mirar.
+fijo _TERMINAN = {
+    li: ["li", "ul ol menu"], dt: ["dt dd", "dl"], dd: ["dt dd", "dl"], option: ["option", "select datalist"], optgroup: ["option optgroup", "select"],
+    tr: ["tr td th", "table"], td: ["td th", "tr table"], th: ["td th", "tr table"], thead: ["thead tbody tfoot tr td th", "table"], tbody: ["thead tbody tfoot tr td th caption colgroup", "table"], tfoot: ["thead tbody tfoot tr td th", "table"]
+}
+# Un cierre perdido no pasa de estas: un </b> dentro de una celda no cierra la tabla.
+fijo _BARRERAS = _conjunto("table td th caption template html")
+
+accion _conjunto(t: text) -> map {
+    fijo m = {}
+    bucle x en split(t, " ") { m[x] = verdadero }
+    dar m
+}
+
+# ---------- El árbol ----------
+
+estructura NodoHtml {
+    # En minúsculas. La raíz de la página es "#pagina".
+    etiqueta: text
+    atributos: map = {}
+    # Textos y otros NodoHtml, en orden.
+    hijos: [any] = []
+
+    accion a_texto(self) -> text => self.html()
+
+    accion atributo(self, nombre: text, respaldo: any = "") => self.atributos[lower(nombre)] ?? respaldo
+    accion clases(self) -> [text] => filter(regex.split("\\s+", self.atributo("class")), \c => c != "")
+    accion nodos(self) -> [any] => filter(self.hijos, \h => type_of(h) != "text")
+
+    # Lo que leería una persona, en una sola línea. Con lineas: verdadero, cada párrafo, título,
+    # celda o elemento de lista va en la suya.
+    accion texto(self, lineas: bool = falso) -> text {
+        fijo partes = []
+        _juntar(self, partes, lineas, falso)
+        fijo todo = join(partes, "")
+        si !lineas => dar trim(regex.replace("\\s+", " ", todo))
+        dar join(filter(map(split(todo, "\n"), \l => trim(regex.replace("\\s+", " ", l))), \l => l != ""), "\n")
+    }
+
+    # Todos los que coinciden, en el orden de la página.
+    accion todos(self, selector: text) -> [any] {
+        fijo opciones_css = _leer_selector(selector)
+        fijo r = []
+        accion mirar(n: any, camino: [any]) {
+            fijo hermanos = n.nodos()
+            bucle i, h en hermanos {
+                fijo suyo = [...camino, { nodo: h, hermanos: hermanos, lugar: i }]
+                si len(filter(opciones_css, \o => _cumple(o, len(o) - 1, suyo, len(suyo) - 1))) > 0 => push(r, h)
+                mirar(h, suyo)
+            }
+        }
+        mirar(self, [])
+        dar r
+    }
+
+    # El primero que coincide, o nulo.
+    accion buscar(self, selector: text) {
+        fijo r = self.todos(selector)
+        dar si len(r) == 0 { nulo } sino { r[0] }
+    }
+
+    # El HTML de esta parte, bien escrito.
+    accion html(self) -> text {
+        fijo dentro = \n => join(map(n.hijos, \h => si type_of(h) != "text" { h.html() } sino si contains(_CRUDAS, n.etiqueta) && n.etiqueta != "title" && n.etiqueta != "textarea" { h } sino { web.escape(h) }), "")
+        si self.etiqueta == "#pagina" => dar dentro(self)
+        fijo atributos = join(map(claves(self.atributos), \k => " {k}=\"{web.escape(self.atributos[k])}\""), "")
+        si contains(_SOLAS, self.etiqueta) => dar "<{self.etiqueta}{atributos}>"
+        dar "<{self.etiqueta}{atributos}>{dentro(self)}</{self.etiqueta}>"
+    }
+}
+
+accion _juntar(n: any, partes: [text], lineas: bool, en_pre: bool) {
+    dato antes = ""
+    bucle h en n.hijos {
+        # Los enlaces de un menú suelen ir pegados: se leen como palabras aparte.
+        fijo ahora = si type_of(h) == "text" { "" } sino { h.etiqueta }
+        si ahora == "a" && antes == "a" => push(partes, " ")
+        antes = ahora
+        si type_of(h) == "text" {
+            push(partes, si lineas && !en_pre { regex.replace("\\s+", " ", h) } sino { h })
+        } sino si !contains(["script", "style", "template", "noscript", "head"], h.etiqueta) || (h.etiqueta == "head" && n.etiqueta == "") {
+            fijo corta = contains(_BLOQUES, h.etiqueta)
+            si corta => push(partes, si lineas { "\n" } sino { " " })
+            si h.etiqueta == "img" => push(partes, h.atributo("alt"))
+            _juntar(h, partes, lineas, en_pre || h.etiqueta == "pre")
+            si corta => push(partes, si lineas { "\n" } sino { " " })
+        }
+    }
+}
+
+# ---------- Leer ----------
+
+# Recibe un texto o bytes. Con bytes, usa la codificación que diga la página.
+accion html_leer(contenido: any) -> NodoHtml {
+    fijo t = replace(si type_of(contenido) == "text" { contenido } sino { _descifrar(contenido) }, "\0", caracter(0xFFFD))
+    fijo raiz = NodoHtml { etiqueta: "#pagina" }
+    fijo pila: [any] = [raiz]
+    fijo escribir = \x { si x != "" => _agregar_texto(pila[len(pila) - 1], x) }
+    fijo trozos = split(t, "<")
+    fijo total = len(trozos)
+    escribir(html_entidades(trozos[0]))
+    dato i = 1
+    bucle mientras i < total {
+        fijo p = trozos[i]
+        fijo c = si p == "" { "" } sino { p[0] }
+        si starts_with(p, "!--") {
+            # Un comentario puede tener otros "<" adentro.
+            dato junto = p
+            bucle mientras !contains(cortar(junto, 1), "-->") && i + 1 < total && !contains(trozos[i], "-->") {
+                i += 1
+                junto = trozos[i]
+            }
+            fijo fin = posicion(junto, "-->")
+            si fin >= 0 => escribir(html_entidades(cortar(junto, fin + 3)))
+            i += 1
+            seguir
+        }
+        si c == "!" || c == "?" {
+            fijo fin = posicion(p, ">")
+            si fin >= 0 => escribir(html_entidades(cortar(p, fin + 1)))
+            i += 1
+            seguir
+        }
+        si !_es_letra(si c == "/" { cortar(p, 1, 2) } sino { c }) {
+            # Un "<" suelto es solo un signo. "</>" no es nada.
+            si c == "/" {
+                fijo fin = posicion(p, ">")
+                si fin >= 0 => escribir(html_entidades(cortar(p, fin + 1)))
+            } sino {
+                escribir("<" + html_entidades(p))
+            }
+            i += 1
+            seguir
+        }
+        # El final de la etiqueta es el primer ">" fuera de comillas.
+        dato entera = p
+        dato fin = _fin_etiqueta(entera)
+        bucle mientras fin < 0 && i + 1 < total && len(entera) < 100_000 {
+            i += 1
+            entera = "{entera}<{trozos[i]}"
+            fin = _fin_etiqueta(entera)
+        }
+        i += 1
+        si fin < 0 {
+            # Unas comillas que nunca se cierran: se ignoran.
+            fin = posicion(entera, ">")
+            si fin < 0 => parar
+        }
+        fijo cuerpo = cortar(entera, 0, fin)
+        dato resto = cortar(entera, fin + 1)
+        si c == "/" {
+            fijo nombre = lower(regex.search("^/([^\\s/>]+)", cuerpo).grupos[0])
+            _cerrar(pila, nombre)
+        } sino {
+            fijo nombre = lower(regex.search("^[^\\s/>]+", cuerpo).texto)
+            fijo n = NodoHtml { etiqueta: nombre, atributos: _leer_atributos(cortar(cuerpo, len(nombre))) }
+            _abrir(pila, n)
+            si contains(_CRUDAS, nombre) {
+                # Hasta su cierre, nada es una etiqueta.
+                fijo cierre = "/" + nombre
+                fijo partes = [resto]
+                bucle mientras i < total && lower(cortar(trozos[i], 0, len(cierre))) != cierre {
+                    push(partes, trozos[i])
+                    i += 1
+                }
+                fijo dentro = join(partes, "<")
+                si dentro != "" => push(n.hijos, si nombre == "title" || nombre == "textarea" { html_entidades(dentro) } sino { dentro })
+                resto = ""
+                si pila[len(pila) - 1] == n => pop(pila)
+                si i < total {
+                    fijo k = posicion(trozos[i], ">")
+                    si k >= 0 { resto = cortar(trozos[i], k + 1) }
+                    i += 1
+                }
+            }
+        }
+        escribir(html_entidades(resto))
+    }
+    dar raiz
+}
+
+accion _es_letra(c: text) -> bool => c != "" && contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", c)
+
+accion _descifrar(b: any) -> text {
+    fijo inicio = bytes.a_texto(cortar(b, 0, 2048), "latin-1")
+    fijo dice = regex.search("(?i)<meta[^>]+charset=[\"']?([a-zA-Z0-9_-]+)", inicio)
+    fijo probable = bytes.codificacion(b)
+    si dice != nulo && probable != "utf-8" => dar bytes.a_texto(b, dice.grupos[0]) ?? bytes.a_texto(b, probable) ?? bytes.a_texto(b, "windows-1252")
+    dar bytes.a_texto(b, probable) ?? bytes.a_texto(b, "windows-1252")
+}
+
+accion _agregar_texto(n: any, t: text) {
+    fijo k = len(n.hijos)
+    si k > 0 && type_of(n.hijos[k - 1]) == "text" { n.hijos[k - 1] = n.hijos[k - 1] + t } sino { push(n.hijos, t) }
+}
+
+# Dónde está el ">" que termina una etiqueta, o -1 si está dentro de unas comillas sin cerrar.
+accion _fin_etiqueta(t: text) -> int {
+    fijo directo = posicion(t, ">")
+    si directo < 0 => dar -1
+    fijo antes = cortar(t, 0, directo)
+    si !contains(antes, "\"") && !contains(antes, "'") => dar directo
+    dato comilla = ""
+    dato tras_igual = falso
+    bucle i, c en t {
+        si comilla != "" {
+            si c == comilla { comilla = "" }
+        } sino si c == ">" {
+            dar i
+        } sino si tras_igual && (c == "\"" || c == "'") {
+            comilla = c
+        }
+        si trim(c) != "" { tras_igual = c == "=" }
+    }
+    dar -1
+}
+
+accion _leer_atributos(t: text) -> map {
+    fijo r = {}
+    si trim(t) == "" => dar r
+    bucle m en regex.matches("([^\\s=/\"'>][^\\s=/>]*)(?:\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'][^\\s]*)))?", t) {
+        fijo clave = lower(m.grupos[0])
+        si !contains(r, clave) { r[clave] = html_entidades(m.grupos[1] ?? m.grupos[2] ?? m.grupos[3] ?? "") }
+    }
+    dar r
+}
+
+accion _abrir(pila: [any], n: any) {
+    fijo nombre = n.etiqueta
+    si contains(_CIERRAN_P, nombre) => _terminar(pila, ["p"], "table td th caption button")
+    si contains(_TERMINAN, nombre) {
+        fijo [cuales, hasta] = _TERMINAN[nombre]
+        _terminar(pila, split(cuales, " "), hasta)
+    }
+    # Un enlace no puede estar dentro de otro: el que quedó abierto termina aquí.
+    si nombre == "a" => _cerrar(pila, "a")
+    push(pila[len(pila) - 1].hijos, n)
+    # Más adentro que esto se cuelga del último nivel: nadie escribe páginas así a mano.
+    si !contains(_SOLAS, nombre) && len(pila) < _MAX_NIVEL => push(pila, n)
+}
+
+# Cierra las etiquetas abiertas de esos nombres, sin pasar de ninguna de las que ponen límite.
+accion _terminar(pila: [any], cuales: [text], hasta: text) {
+    fijo limites = split(hasta, " ")
+    dato corte = -1
+    bucle k en len(pila) - 1..0 paso -1 {
+        si contains(limites, pila[k].etiqueta) => parar
+        si contains(cuales, pila[k].etiqueta) { corte = k }
+    }
+    si corte > 0 { bucle mientras len(pila) > corte { pop(pila) } }
+}
+
+accion _cerrar(pila: [any], nombre: text) {
+    si contains(_SOLAS, nombre) => dar nulo
+    bucle k en len(pila) - 1..0 paso -1 {
+        fijo abierta = pila[k].etiqueta
+        si abierta == nombre {
+            bucle mientras len(pila) > k { pop(pila) }
+            dar nulo
+        }
+        si contains(_BARRERAS, abierta) && !contains(["table", "tr", "tbody", "thead", "tfoot", "body", "html"], nombre) => dar nulo
+    }
+}
+
+# ---------- Entidades ----------
+
+fijo _LATINAS = split("nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml", " ")
+fijo _GRIEGAS = split("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigmaf sigma tau upsilon phi chi psi omega", " ")
+fijo _OTRAS = {
+    amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", AMP: "&", LT: "<", GT: ">", QUOT: "\"", euro: "€", hellip: "…", mdash: "—", ndash: "–", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
+    sbquo: "‚", bdquo: "„", bull: "•", dagger: "†", Dagger: "‡", permil: "‰", lsaquo: "‹", rsaquo: "›", trade: "™", larr: "←", uarr: "↑", rarr: "→", darr: "↓", harr: "↔", minus: "−", infin: "∞",
+    ne: "≠", le: "≤", ge: "≥", asymp: "≈", equiv: "≡", sum: "∑", prod: "∏", radic: "√", part: "∂", int: "∫", loz: "◊", spades: "♠", clubs: "♣", hearts: "♥", diams: "♦", OElig: "Œ", oelig: "œ",
+    Scaron: "Š", scaron: "š", Yuml: "Ÿ", fnof: "ƒ", circ: "ˆ", tilde: "˜", frasl: "⁄", star: "☆", starf: "★", check: "✓", phone: "☎", female: "♀", male: "♂", excl: "!", num: "#", dollar: "$",
+    percnt: "%", lpar: "(", rpar: ")", ast: "*", plus: "+", comma: ",", period: ".", sol: "/", colon: ":", semi: ";", equals: "=", quest: "?", commat: "@", lbrack: "[", rbrack: "]", bsol: "\\", lowbar: "_", lbrace: "\{", rbrace: "\}", vert: "|", grave: "`", Tab: "\t", NewLine: "\n"
+}
+
+accion _letra(nombre: text) -> text {
+    si contains(_OTRAS, nombre) => dar _OTRAS[nombre]
+    fijo i = posicion(_LATINAS, nombre)
+    si i >= 0 => dar caracter(160 + i)
+    fijo g = posicion(_GRIEGAS, lower(nombre))
+    si g >= 0 && (nombre == lower(nombre) || nombre == _capital(lower(nombre))) => dar caracter((si nombre == lower(nombre) { 945 } sino { 913 }) + g)
+    dar segun nombre { "ensp" => caracter(8194), "emsp" => caracter(8195), "thinsp" => caracter(8201), "zwnj" => caracter(8204), "zwj" => caracter(8205), _ => "" }
+}
+
+accion _capital(t: text) -> text => upper(cortar(t, 0, 1)) + cortar(t, 1)
+
+# "&ntilde;", "&#241;" y "&#xF1;" son "ñ". Se hace una sola vez: "&amp;lt;" es "&lt;" y no "<".
+accion html_entidades(t: text) -> text {
+    si !contains(t, "&") => dar t
+    fijo partes = []
+    dato desde = 0
+    dato fin = 0
+    bucle m en regex.matches("&(?:#([0-9]\{1,9\})|#[xX]([0-9a-fA-F]\{1,8\})|([A-Za-z][A-Za-z0-9]\{1,20\}))(;?)", t) {
+        fijo [decimal, hexa, nombre, cierre] = m.grupos
+        dato es = ""
+        si nombre != nulo {
+            # Sin ";" solo valen las más antiguas, como hacen los navegadores.
+            si cierre == ";" { es = _letra(nombre) }
+            fin = m.fin
+            dato k = si es == "" { math.min(len(nombre), 8) } sino { 0 }
+            bucle mientras k >= 2 {
+                fijo corto = cortar(nombre, 0, k)
+                si contains(["amp", "lt", "gt", "quot"], corto) || contains(_LATINAS, corto) {
+                    es = _letra(corto)
+                    fin = m.inicio + 1 + k
+                    parar
+                }
+                k -= 1
+            }
+        } sino {
+            fijo n = si decimal != nulo { int(decimal) } sino { reducir(split(lower(hexa), ""), 0, \s, c => s * 16 + posicion("0123456789abcdef", c)) }
+            # Los códigos de 128 a 159 son, en la práctica, los de Windows.
+            fin = m.fin
+            es = si n >= 128 && n < 160 { bytes.a_texto([n], "windows-1252") } sino si n == 0 { caracter(0xFFFD) } sino { caracter(n) ?? caracter(0xFFFD) }
+        }
+        si es != "" {
+            push(partes, cortar(t, desde, m.inicio))
+            push(partes, es)
+            desde = fin
+        }
+    }
+    si desde == 0 => dar t
+    push(partes, cortar(t, desde))
+    dar join(partes, "")
+}
+
+# ---------- Selectores ----------
+
+fijo _leidos = {}
+
+# Una lista por cada opción separada por comas. Cada opción son sus pasos, de fuera hacia adentro:
+# { union, etiqueta, pruebas }.
+accion _leer_selector(selector: text) -> [any] {
+    si contains(_leidos, selector) => dar _leidos[selector]
+    fijo l = _LectorCss { s: split(trim(selector), ""), entero: selector }
+    fijo r = []
+    bucle mientras verdadero {
+        push(r, l.opcion())
+        si l.p >= len(l.s) => parar
+        l.p += 1
+    }
+    si len(_leidos) < 1000 { _leidos[selector] = r }
+    dar r
+}
+
+estructura _LectorCss {
+    s: [text]
+    entero: text
+    p: int = 0
+
+    accion error(self) => fallar("No entiendo el selector '{self.entero}'")
+    accion ver(self) -> text => si self.p < len(self.s) { self.s[self.p] } sino { "" }
+    accion espacios(self) { bucle mientras self.ver() != "" && trim(self.ver()) == "" { self.p += 1 } }
+
+    accion nombre(self) -> text {
+        fijo inicio = self.p
+        bucle mientras self.ver() != "" && regex.is_match("[\\w-]", self.ver()) { self.p += 1 }
+        si self.p == inicio => self.error()
+        dar join(cortar(self.s, inicio, self.p), "")
+    }
+
+    accion opcion(self) -> [any] {
+        fijo pasos = []
+        dato union = " "
+        self.espacios()
+        bucle mientras verdadero {
+            push(pasos, { ...self.paso_css(), union: union })
+            fijo antes = self.p
+            self.espacios()
+            fijo c = self.ver()
+            si c == "" || c == "," => dar pasos
+            si contains(">+~", c) {
+                union = c
+                self.p += 1
+                self.espacios()
+            } sino {
+                si self.p == antes => self.error()
+                union = " "
+            }
+        }
+    }
+
+    accion paso_css(self) -> map {
+        dato etiqueta = "*"
+        fijo pruebas = []
+        fijo inicio = self.p
+        si self.ver() == "*" { self.p += 1 } sino si regex.is_match("^\\w", self.ver()) { etiqueta = lower(self.nombre()) }
+        bucle mientras self.ver() != "" && contains(".#[:", self.ver()) {
+            fijo c = self.ver()
+            self.p += 1
+            si c == "." {
+                push(pruebas, { tipo: "clase", valor: self.nombre() })
+            } sino si c == "#" {
+                push(pruebas, { tipo: "id", valor: self.nombre() })
+            } sino si c == "[" {
+                self.espacios()
+                fijo nombre = lower(self.nombre())
+                self.espacios()
+                dato signo = ""
+                dato valor = ""
+                si self.ver() != "]" {
+                    si contains("^$*~|", self.ver()) {
+                        signo = self.ver()
+                        self.p += 1
+                    }
+                    si self.ver() != "=" => self.error()
+                    signo += "="
+                    self.p += 1
+                    self.espacios()
+                    valor = self.valor("]")
+                }
+                si self.ver() != "]" => self.error()
+                self.p += 1
+                push(pruebas, { tipo: "atributo", nombre: nombre, signo: signo, valor: valor })
+            } sino {
+                fijo nombre = lower(self.nombre())
+                dato dentro = ""
+                si self.ver() == "(" {
+                    self.p += 1
+                    dentro = self.valor(")")
+                    si self.ver() != ")" => self.error()
+                    self.p += 1
+                }
+                si !contains(["first-child", "last-child", "nth-child", "not", "contains", "empty", "only-child"], nombre) => fallar("No conozco ':{nombre}' en el selector '{self.entero}'")
+                push(pruebas, { tipo: nombre, valor: si nombre == "not" { _leer_selector(dentro) } sino si nombre == "nth-child" { _cada_cuantos(dentro, self) } sino { dentro } })
+            }
+        }
+        si self.p == inicio => self.error()
+        dar { etiqueta: etiqueta, pruebas: pruebas }
+    }
+
+    accion valor(self, cierre: text) -> text {
+        fijo c = self.ver()
+        fijo con_comillas = c == "\"" || c == "'"
+        si con_comillas { self.p += 1 }
+        fijo fin = si con_comillas { c } sino { cierre }
+        fijo inicio = self.p
+        dato abiertos = 0
+        bucle mientras self.ver() != "" && (self.ver() != fin || abiertos > 0) {
+            si self.ver() == "(" && !con_comillas { abiertos += 1 } sino si self.ver() == ")" && abiertos > 0 { abiertos -= 1 }
+            self.p += 1
+        }
+        si self.ver() == "" => self.error()
+        fijo t = join(cortar(self.s, inicio, self.p), "")
+        si con_comillas {
+            self.p += 1
+            self.espacios()
+            dar t
+        }
+        dar trim(t)
+    }
+}
+
+# "2n+1", "odd", "even" o "3" como [cada, desde].
+accion _cada_cuantos(t: text, l: any) -> [int] {
+    fijo limpio = replace(lower(t), " ", "")
+    si limpio == "odd" => dar [2, 1]
+    si limpio == "even" => dar [2, 0]
+    fijo m = regex.search("^([+-]?[0-9]*)n([+-][0-9]+)?$", limpio)
+    si m == nulo => dar [0, int(limpio) si_falla l.error()]
+    fijo cada = segun m.grupos[0] { "" | "+" => 1, "-" => -1, _ => int(m.grupos[0]) }
+    dar [cada, int(m.grupos[1] ?? "0")]
+}
+
+# Si el paso k de un selector coincide con el nodo que está en ese lugar del camino, y los pasos
+# anteriores con los de más afuera o los de al lado.
+accion _cumple(pasos: [any], k: int, camino: [any], donde: int) -> bool {
+    fijo aqui = camino[donde]
+    si !_prueba(pasos[k], aqui) => dar falso
+    si k == 0 => dar verdadero
+    dar segun pasos[k].union {
+        ">" => donde > 0 && _cumple(pasos, k - 1, camino, donde - 1)
+        "+" => aqui.lugar > 0 && _cumple(pasos, k - 1, _vecino(camino, donde, aqui.lugar - 1), donde)
+        "~" => len(filter(0..aqui.lugar, \i => _cumple(pasos, k - 1, _vecino(camino, donde, i), donde))) > 0
+        _ => len(filter(0..donde, \i => _cumple(pasos, k - 1, camino, i))) > 0
+    }
+}
+
+accion _vecino(camino: [any], donde: int, lugar: int) -> [any] {
+    fijo aqui = camino[donde]
+    dar [...cortar(camino, 0, donde), { nodo: aqui.hermanos[lugar], hermanos: aqui.hermanos, lugar: lugar }]
+}
+
+accion _prueba(p: any, aqui: any) -> bool {
+    fijo n = aqui.nodo
+    si p.etiqueta != "*" && p.etiqueta != n.etiqueta => dar falso
+    bucle x en p.pruebas {
+        fijo bien = segun x.tipo {
+            "clase" => contains(n.atributos["class"] ?? "", x.valor) && contains(n.clases(), x.valor)
+            "id" => n.atributo("id") == x.valor
+            "atributo" => contains(n.atributos, x.nombre) && _compara(n.atributos[x.nombre], x.signo, x.valor)
+            "first-child" => aqui.lugar == 0
+            "last-child" => aqui.lugar == len(aqui.hermanos) - 1
+            "only-child" => len(aqui.hermanos) == 1
+            "nth-child" => _es_turno(aqui.lugar + 1, x.valor[0], x.valor[1])
+            "empty" => len(n.hijos) == 0
+            "contains" => contains(n.texto(), x.valor)
+            _ => len(filter(x.valor, \o => _prueba(o[0], aqui))) == 0
+        }
+        si !bien => dar falso
+    }
+    dar verdadero
+}
+
+accion _es_turno(lugar: int, cada: int, desde: int) -> bool =>
+    si cada == 0 { lugar == desde } sino { (lugar - desde) % cada == 0 && (lugar - desde) / cada >= 0 }
+
+accion _compara(tiene: text, signo: text, valor: text) -> bool => segun signo {
+    "" => verdadero
+    "=" => tiene == valor
+    "^=" => valor != "" && starts_with(tiene, valor)
+    "$=" => valor != "" && ends_with(tiene, valor)
+    "*=" => valor != "" && contains(tiene, valor)
+    "~=" => contains(regex.split("\\s+", tiene), valor)
+    _ => tiene == valor || starts_with(tiene, valor + "-")
+}
+
+# ---------- Lo que más se busca ----------
+
+# Las celdas de una tabla como lista de filas. Una celda ancha (colspan) se repite.
+accion html_tabla(tabla: any) -> [[text]] {
+    si tabla == nulo => dar []
+    dar map(filter(tabla.todos("tr"), \f => len(f.todos("td, th")) > 0), \f {
+        fijo fila = []
+        bucle c en filter(f.nodos(), \x => x.etiqueta == "td" || x.etiqueta == "th") {
+            bucle math.max(1, math.min(100, int(c.atributo("colspan", "1")) ?? 1)) { push(fila, c.texto()) }
+        }
+        dar fila
+    })
+}
+
+# Los enlaces de una página: [{ texto, url }]. Con la dirección de la página, los relativos quedan
+# completos.
+accion html_enlaces(pagina: any, direccion: text = "") -> [map] =>
+    map(pagina.todos("a[href]"), \a => { texto: a.texto(), url: si direccion == "" { trim(a.atributo("href")) } sino { html_direccion(direccion, a.atributo("href")) } })
+
+# Junta la dirección de una página con un enlace suyo: "https://a.b/c/d" y "../e" es
+# "https://a.b/e".
+accion html_direccion(base: text, enlace: text) -> text {
+    fijo e = trim(enlace)
+    si regex.is_match("^[a-zA-Z][a-zA-Z0-9+.-]*:", e) => dar e
+    fijo m = regex.search("^([a-zA-Z][a-zA-Z0-9+.-]*:)//([^/?#]*)([^?#]*)([^#]*)", base)
+    si m == nulo => dar e
+    fijo [esquema, sitio, ruta, consulta] = m.grupos
+    si starts_with(e, "//") => dar esquema + e
+    si e == "" => dar "{esquema}//{sitio}{ruta}{consulta}"
+    si e[0] == "#" => dar "{esquema}//{sitio}{ruta}{consulta}{e}"
+    si e[0] == "?" => dar "{esquema}//{sitio}{ruta}{e}"
+    fijo corte = regex.search("^([^?#]*)(.*)$", e)
+    fijo [camino, cola] = [corte.grupos[0], corte.grupos[1] ?? ""]
+    fijo carpeta = si starts_with(camino, "/") { [] } sino { cortar(split(ruta, "/"), 1, -1) }
+    fijo partes = []
+    fijo todas = [...carpeta, ...split(si starts_with(camino, "/") { cortar(camino, 1) } sino { camino }, "/")]
+    bucle i, p en todas {
+        si p == ".." { si len(partes) > 0 => pop(partes) } sino si p != "." { push(partes, p) }
+        si i == len(todas) - 1 && (p == ".." || p == ".") => push(partes, "")
+    }
+    dar "{esquema}//{sitio}/{join(partes, "/")}{cola}"
+}

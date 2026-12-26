@@ -13,3 +13,7 @@ umbrix test                # ejecuta las pruebas
 - `tests/`: las pruebas, que visitan las rutas sin abrir un navegador.
 
 Las firmas se guardan en `visitas.json`.
+
+El programa solo puede tocar lo que dice `[permisos]` en `umbrix.toml`: si más adelante necesita
+otro archivo u otro sitio, agrégalo ahí. `umbrix auditar` revisa el código en busca de fallas de
+seguridad.

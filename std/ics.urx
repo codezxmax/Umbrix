@@ -1,0 +1,402 @@
+###
+  std/ics.urx — Eventos de calendario (.ics) para Google Calendar, Outlook, Apple y otros
+
+    usar "std/ics"
+    fs.write("clases.ics", ics_escribir([
+        { titulo: "Clase de Umbrix", inicio: "2026-03-02 18:30", minutos: 90, lugar: "Sala 4", avisos: [15],
+          repite: { cada: "semana", dias: ["lunes", "jueves"], hasta: "2026-06-30" } },
+        { titulo: "Feriado", inicio: "2026-05-01" }                # sin hora: dura todo el día
+    ]))
+
+    bucle e en ics_leer(fs.read("clases.ics")) {
+        decir "{e.titulo}: {ics_fechas(e, "2026-03-01", "2026-03-31")}"
+    }
+
+  Cada evento es un mapa: titulo e inicio son obligatorios, y puede llevar fin o minutos, lugar,
+  descripcion, url, id, avisos (minutos antes), repite, excepto (fechas que se saltan), estado,
+  organizador e invitados (correos).
+
+  La hora es la del reloj de quien abre el calendario. Con zona: "America/Santiago" es la de ese
+  lugar, y con utc: verdadero se guarda el momento exacto según la hora de este computador.
+
+  repite puede ser "diario", "semanal", "mensual" o "anual", o un mapa con cada ("dia", "semana",
+  "mes", "año"), intervalo, dias, veces y hasta.
+###
+
+usar "std/datetime"
+
+fijo _DIAS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+fijo _CADA = { dia: "DAILY", "día": "DAILY", diario: "DAILY", semana: "WEEKLY", semanal: "WEEKLY", mes: "MONTHLY", mensual: "MONTHLY", "año": "YEARLY", anio: "YEARLY", anual: "YEARLY" }
+
+# ---------- Renglones, que son iguales en .ics y .vcf ----------
+
+# "NOMBRE;PARAMETRO=x:valor". Un renglón largo sigue en el próximo, que empieza con un espacio.
+accion ics_renglones(contenido: text) -> [map] {
+    fijo unido = regex.replace("\n[ \t]", "", replace(replace(contenido, "\r\n", "\n"), "\r", "\n"))
+    fijo r = []
+    bucle l en split(unido, "\n") {
+        si trim(l) != "" {
+            # Los dos puntos dentro de comillas no separan.
+            fijo m = regex.search("^((?:[A-Za-z0-9-]+[.])?)([A-Za-z0-9-]+)((?:;[^:;=\"]+(?:=(?:\"[^\"]*\"|[^:;\"]*)+)?)*):(.*)$", l)
+            si m != nulo {
+                fijo datos = {}
+                bucle p en regex.matches(";([^=;:]+)(?:=((?:\"[^\"]*\"|[^;:\"])*))?", m.grupos[2] ?? "") {
+                    fijo clave = upper(p.grupos[0])
+                    # vCard 2.1 escribe solo el tipo: "TEL;CELL:...".
+                    fijo [nombre, valor] = si p.grupos[1] == nulo { [si contains(["QUOTED-PRINTABLE", "BASE64"], clave) { "ENCODING" } sino { "TYPE" }, clave] } sino { [clave, replace(p.grupos[1], "\"", "")] }
+                    datos[nombre] = si contains(datos, nombre) { datos[nombre] + "," + valor } sino { valor }
+                }
+                push(r, { nombre: upper(m.grupos[1]), datos: datos, valor: m.grupos[3] })
+            }
+        }
+    }
+    dar r
+}
+
+accion ics_escapar(t: any) -> text =>
+    replace(replace(replace(replace(replace(text(t), "\\", "\\\\"), ";", "\\;"), ",", "\\,"), "\r\n", "\\n"), "\n", "\\n")
+
+accion ics_desescapar(t: text) -> text {
+    si !contains(t, "\\") => dar t
+    fijo partes = split(t, "\\")
+    fijo r = [partes[0]]
+    dato i = 1
+    bucle mientras i < len(partes) {
+        fijo p = partes[i]
+        si p == "" {
+            # Dos barras son una.
+            push(r, "\\" + (si i + 1 < len(partes) { partes[i + 1] } sino { "" }))
+            i += 2
+        } sino {
+            push(r, (si lower(p[0]) == "n" { "\n" } sino { p[0] }) + cortar(p, 1))
+            i += 1
+        }
+    }
+    dar join(r, "")
+}
+
+# Corta un renglón para que ninguno pase de 75 bytes, sin partir una letra.
+accion ics_doblar(renglon: text) -> text {
+    si len(renglon) <= 24 => dar renglon
+    fijo r = []
+    dato actual = []
+    dato ocupa = 0
+    bucle c en renglon {
+        fijo n = codigo(c)
+        fijo suyo = si n < 128 { 1 } sino si n < 2048 { 2 } sino si n < 65536 { 3 } sino { 4 }
+        si ocupa + suyo > 74 {
+            push(r, join(actual, ""))
+            actual = []
+            ocupa = 1
+        }
+        push(actual, c)
+        ocupa += suyo
+    }
+    push(r, join(actual, ""))
+    dar join(r, "\r\n ")
+}
+
+# ---------- Escribir ----------
+
+accion ics_escribir(eventos: [any], nombre: text = "") -> text {
+    fijo r = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Umbrix//std/ics//ES", "CALSCALE:GREGORIAN"]
+    si nombre != "" => push(r, "X-WR-CALNAME:{ics_escapar(nombre)}")
+    fijo ahora = _utc(time.now())
+    bucle e en eventos { bucle l en _escribir_evento(e, ahora) { push(r, ics_doblar(l)) } }
+    push(r, "END:VCALENDAR")
+    dar join(r, "\r\n") + "\r\n"
+}
+
+accion _utc(ms: int) -> text => replace(time.format(ms, "YYYYMMDD HHmmss", verdadero), " ", "T") + "Z"
+
+accion _campo(e: any, nombre: text) => e[nombre] ?? nulo
+
+accion _escribir_evento(e: any, ahora: text) -> [text] {
+    fijo [titulo, inicio] = [_campo(e, "titulo"), _campo(e, "inicio")]
+    si titulo == nulo || inicio == nulo => fallar("Un evento necesita 'titulo' e 'inicio'")
+    fijo todo_el_dia = _campo(e, "todo_el_dia") ?? len(trim(inicio)) <= 10
+    fijo r = ["BEGIN:VEVENT", "UID:{ics_escapar(_campo(e, "id") ?? "{crypto.uuid()}@umbrix")}", "DTSTAMP:{ahora}", "SUMMARY:{ics_escapar(titulo)}"]
+    push(r, _fecha("DTSTART", inicio, e, todo_el_dia))
+    fijo fin = _campo(e, "fin")
+    si todo_el_dia {
+        # El final de un día completo es el día siguiente, que no se incluye.
+        push(r, _fecha("DTEND", fecha_sumar(cortar(trim(fin ?? inicio), 0, 10), 1), e, verdadero))
+    } sino si fin != nulo {
+        push(r, _fecha("DTEND", fin, e, falso))
+    } sino {
+        push(r, "DURATION:PT{int(_campo(e, "minutos") ?? 60)}M")
+    }
+    bucle par en [["LOCATION", "lugar"], ["DESCRIPTION", "descripcion"]] {
+        fijo v = _campo(e, par[1])
+        si v != nulo && text(v) != "" => push(r, "{par[0]}:{ics_escapar(v)}")
+    }
+    fijo url = _campo(e, "url")
+    si url != nulo && url != "" => push(r, "URL:{_sin_saltos(url)}")
+    fijo estado = _campo(e, "estado")
+    si estado != nulo && estado != "" {
+        push(r, "STATUS:" + ({ confirmado: "CONFIRMED", tentativo: "TENTATIVE", cancelado: "CANCELLED" }[lower(estado)] ?? fallar("El estado de un evento es confirmado, tentativo o cancelado, no '{estado}'")))
+    }
+    fijo repite = _campo(e, "repite")
+    si repite != nulo && repite != "" => push(r, "RRULE:{_regla(repite, todo_el_dia)}")
+    bucle x en _campo(e, "excepto") ?? [] { push(r, _fecha("EXDATE", x, e, todo_el_dia)) }
+    si (_campo(e, "organizador") ?? "") != "" => push(r, "ORGANIZER:mailto:{_correo(e.organizador)}")
+    bucle x en _campo(e, "invitados") ?? [] { push(r, "ATTENDEE;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:{_correo(x)}") }
+    bucle x en _campo(e, "avisos") ?? [] {
+        bucle l en ["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:{ics_escapar(titulo)}", "TRIGGER:-PT{int(x)}M", "END:VALARM"] { push(r, l) }
+    }
+    push(r, "END:VEVENT")
+    dar r
+}
+
+accion _sin_saltos(t: text) -> text => regex.replace("[\r\n]+", " ", t)
+
+accion _correo(t: text) -> text {
+    si !regex.is_match("^[^\\s@<>;:,\"]+@[^\\s@<>;:,\"]+$", t) => fallar("'{t}' no es un correo")
+    dar t
+}
+
+accion _fecha(campo: text, fecha: text, e: any, solo_dia: bool) -> text {
+    si solo_dia => dar "{campo};VALUE=DATE:{replace(fecha_normal(cortar(trim(fecha), 0, 10)), "-", "")}"
+    fijo ms = time.parse(si len(trim(fecha)) <= 10 { trim(fecha) + " 00:00" } sino { fecha })
+    si _campo(e, "utc") ?? falso => dar "{campo}:{_utc(ms)}"
+    fijo hora = replace(time.format(ms, "YYYYMMDD HHmmss"), " ", "T")
+    fijo zona = _campo(e, "zona") ?? ""
+    si zona != "" && !regex.is_match("^[A-Za-z0-9_+/-]+$", zona) => fallar("'{zona}' no es una zona: escribe algo como \"America/Santiago\"")
+    dar si zona == "" { "{campo}:{hora}" } sino { "{campo};TZID={zona}:{hora}" }
+}
+
+accion _regla(repite: any, solo_dia: bool) -> text {
+    si type_of(repite) == "text" {
+        si contains(repite, "FREQ=") => dar _sin_saltos(repite)
+        dar "FREQ=" + (_CADA[lower(repite)] ?? fallar("No sé repetir '{repite}': usa diario, semanal, mensual o anual"))
+    }
+    fijo partes = ["FREQ=" + (_CADA[lower(repite["cada"] ?? "")] ?? fallar("'cada' es \"dia\", \"semana\", \"mes\" o \"año\""))]
+    si (repite["intervalo"] ?? 1) > 1 => push(partes, "INTERVAL={repite.intervalo}")
+    si (repite["veces"] ?? 0) > 0 => push(partes, "COUNT={repite.veces}")
+    si (repite["hasta"] ?? "") != "" {
+        fijo dia = replace(fecha_normal(cortar(trim(repite.hasta), 0, 10)), "-", "")
+        push(partes, "UNTIL=" + (si solo_dia { dia } sino { dia + "T235959" }))
+    }
+    si len(repite["dias"] ?? []) > 0 => push(partes, "BYDAY={join(map(repite.dias, \d => _dia(d)), ",")}")
+    si (repite["dia_del_mes"] ?? 0) != 0 => push(partes, "BYMONTHDAY={repite.dia_del_mes}")
+    dar join(partes, ";")
+}
+
+# "lunes" es MO; "2 martes" es el segundo martes y "-1 viernes", el último viernes.
+accion _dia(d: text) -> text {
+    fijo m = regex.search("^(-?[0-9] )?([a-záéíóú]+)$", lower(trim(d)))
+    fijo i = si m == nulo { -1 } sino { posicion(["lu", "ma", "mi", "ju", "vi", "sá", "do"], replace(cortar(m.grupos[1], 0, 2), "sa", "sá")) }
+    si i < 0 => fallar("No conozco el día '{d}': usa lunes, martes, \"1 lunes\" (el primero) o \"-1 viernes\" (el último)")
+    dar trim(m.grupos[0] ?? "") + _DIAS[i]
+}
+
+# ---------- Leer ----------
+
+# Los eventos como mapas, con las mismas claves de arriba. 'repite' queda como lo dice el
+# archivo ("FREQ=WEEKLY;BYDAY=MO"), que también se puede volver a escribir.
+accion ics_leer(contenido: text) -> [map] {
+    fijo eventos = []
+    fijo pila = []
+    dato e: any = nulo
+    bucle l en ics_renglones(contenido) {
+        si l.nombre == "BEGIN" {
+            push(pila, upper(trim(l.valor)))
+            si pila[len(pila) - 1] == "VEVENT" { e = { titulo: "", inicio: "", fin: "", todo_el_dia: falso, lugar: "", descripcion: "", url: "", id: "", estado: "", repite: "", excepto: [], avisos: [], invitados: [], organizador: "", zona: "", utc: falso } }
+        } sino si l.nombre == "END" {
+            si len(pila) > 0 => pop(pila)
+            si upper(trim(l.valor)) == "VEVENT" && e != nulo {
+                si e.fin == "" { e.fin = si e.todo_el_dia { e.inicio } sino { _sumar(e.inicio, e["_minutos"] ?? 0) } }
+                si contains(e, "_minutos") => quitar(e, "_minutos")
+                push(eventos, e)
+                e = nulo
+            }
+        } sino si e != nulo && len(pila) > 0 {
+            si pila[len(pila) - 1] == "VEVENT" { _leer_campo(e, l) } sino si pila[len(pila) - 1] == "VALARM" && l.nombre == "TRIGGER" && starts_with(l.valor, "-P") {
+                push(e.avisos, _minutos(cortar(l.valor, 1)))
+            }
+        }
+    }
+    dar eventos
+}
+
+accion _leer_campo(e: map, l: map) {
+    segun l.nombre {
+        "SUMMARY" => e.titulo = ics_desescapar(l.valor)
+        "LOCATION" => e.lugar = ics_desescapar(l.valor)
+        "DESCRIPTION" => e.descripcion = ics_desescapar(l.valor)
+        "UID" => e.id = ics_desescapar(l.valor)
+        "URL" => e.url = trim(l.valor)
+        "STATUS" => e.estado = { CONFIRMED: "confirmado", TENTATIVE: "tentativo", CANCELLED: "cancelado" }[upper(trim(l.valor))] ?? ""
+        "RRULE" => e.repite = trim(l.valor)
+        "DTSTART" => {
+            e.inicio = _leer_fecha(l.valor)
+            e.todo_el_dia = len(e.inicio) == 10
+            e.zona = l.datos["TZID"] ?? ""
+            e.utc = ends_with(trim(l.valor), "Z")
+        }
+        "DTEND" => {
+            fijo f = _leer_fecha(l.valor)
+            e.fin = si len(f) == 10 { fecha_sumar(f, -1) } sino { f }
+        }
+        "DURATION" => { e["_minutos"] = _minutos(l.valor) }
+        "EXDATE" => { bucle x en split(l.valor, ",") { push(e.excepto, _leer_fecha(x)) } }
+        "ATTENDEE" => push(e.invitados, _sin_mailto(l.valor))
+        "ORGANIZER" => e.organizador = _sin_mailto(l.valor)
+        _ => {}
+    }
+}
+
+accion _sin_mailto(t: text) -> text => si starts_with(lower(trim(t)), "mailto:") { cortar(trim(t), 7) } sino { trim(t) }
+
+# "20260302T183000Z" como "2026-03-02 18:30:00", en la hora de este computador si es UTC.
+accion _leer_fecha(t: text) -> text {
+    fijo m = regex.search("^([0-9]\{4\})([0-9]\{2\})([0-9]\{2\})(?:T([0-9]\{2\})([0-9]\{2\})([0-9]\{2\})?(Z?))?$", trim(t))
+    si m == nulo => fallar("No se entiende la fecha '{t}' del calendario")
+    fijo [a, me, d, h, mi, s, z] = m.grupos
+    si h == nulo => dar "{a}-{me}-{d}"
+    fijo escrita = "{a}-{me}-{d} {h}:{mi}:{s ?? "00"}"
+    dar si z == "Z" { time.format(time.parse(replace(escrita, " ", "T") + "Z"), "YYYY-MM-DD HH:mm:ss") } sino { escrita }
+}
+
+# "PT1H30M" son 90 minutos y "P1D", 1440.
+accion _minutos(t: text) -> int {
+    fijo m = regex.search("^[+]?P(?:([0-9]+)W)?(?:([0-9]+)D)?(?:T(?:([0-9]+)H)?(?:([0-9]+)M)?(?:([0-9]+)S)?)?$", upper(trim(t)))
+    si m == nulo => dar 0
+    fijo [w, d, h, mi, _s] = map(m.grupos, \x => int(x ?? "0"))
+    dar ((w * 7 + d) * 24 + h) * 60 + mi
+}
+
+accion _ms(fecha: text) -> int => time.parse(replace(si len(fecha) == 10 { fecha + " 00:00:00" } sino { fecha }, " ", "T") + "Z")
+accion _sumar(fecha: text, minutos: int) -> text => time.format(_ms(fecha) + minutos * 60000, "YYYY-MM-DD HH:mm:ss", verdadero)
+
+# ---------- Repeticiones ----------
+
+# Cuándo empieza un evento entre dos días (incluidos), contando sus repeticiones y sin las
+# fechas de 'excepto'. Da textos como el de 'inicio'.
+accion ics_fechas(evento: any, desde: text, hasta: text, maximo: int = 1000) -> [text] {
+    fijo inicio = _campo(evento, "inicio")
+    fijo solo_dia = len(trim(inicio)) <= 10
+    fijo primera = si solo_dia { fecha_normal(inicio) } sino { replace(cortar(trim(inicio), 0, 19), "T", " ") }
+    fijo hora = cortar(primera, 10)
+    fijo [dia_desde, dia_hasta] = [fecha_normal(desde), fecha_normal(hasta)]
+    fijo saltar = map(_campo(evento, "excepto") ?? [], \x => cortar(trim(x), 0, 10))
+    fijo r = []
+    fijo dentro = \d => d >= dia_desde && d <= dia_hasta && !contains(saltar, d)
+    fijo repite = _campo(evento, "repite") ?? ""
+    fijo regla = si repite == "" { "" } sino { _regla(repite, solo_dia) }
+    fijo dia_inicial = cortar(primera, 0, 10)
+    si regla == "" => dar si dentro(dia_inicial) { [dia_inicial + hora] } sino { [] }
+
+    fijo partes = {}
+    bucle p en split(regla, ";") {
+        fijo kv = split(p, "=")
+        si len(kv) == 2 { partes[upper(trim(kv[0]))] = upper(trim(kv[1])) }
+    }
+    bucle k en claves(partes) {
+        si !contains(["FREQ", "INTERVAL", "COUNT", "UNTIL", "BYDAY", "BYMONTHDAY", "BYMONTH", "WKST"], k) => fallar("Umbrix todavía no calcula repeticiones con {k}")
+    }
+    fijo intervalo = math.max(1, int(partes["INTERVAL"] ?? "1"))
+    fijo veces = int(partes["COUNT"] ?? "0")
+    fijo tope = si contains(partes, "UNTIL") { _leer_fecha(partes.UNTIL) } sino { "" }
+    fijo dias = map(filter(split(partes["BYDAY"] ?? "", ","), \x => x != ""), \x {
+        fijo m = regex.search("^([+-]?[0-9]+)?([A-Z]\{2\})$", x)
+        si m == nulo || !contains(_DIAS, m.grupos[1]) => fallar("No se entiende el día '{x}' de la repetición")
+        dar [int(m.grupos[0] ?? "0"), posicion(_DIAS, m.grupos[1]) + 1]
+    })
+    fijo del_mes = map(filter(split(partes["BYMONTHDAY"] ?? "", ","), \x => x != ""), \x => int(x))
+    fijo meses = map(filter(split(partes["BYMONTH"] ?? "", ","), \x => x != ""), \x => int(x))
+    fijo semana = posicion(_DIAS, partes["WKST"] ?? "MO") + 1
+    fijo base = time.parts(_ms(dia_inicial), verdadero)
+
+    dato cuenta = 0
+    dato vuelta = 0
+    # Cada vuelta son los días de un período: un día, una semana, un mes o un año.
+    bucle mientras len(r) < maximo && vuelta < 100_000 {
+        fijo candidatos = _del_periodo(partes["FREQ"] ?? "", vuelta * intervalo, dia_inicial, base, dias, del_mes, meses, semana)
+        si candidatos == nulo => parar
+        bucle d en candidatos {
+            si d >= dia_inicial {
+                si tope != "" && (d + hora > tope && !(len(tope) == 10 && d <= tope)) => dar r
+                cuenta += 1
+                si veces > 0 && cuenta > veces => dar r
+                si d > dia_hasta => dar r
+                si dentro(d) && len(r) < maximo => push(r, d + hora)
+            }
+        }
+        si len(candidatos) > 0 && candidatos[0] > dia_hasta => parar
+        vuelta += 1
+    }
+    dar r
+}
+
+accion _fecha_de(anio: int, mes: int, dia: int) -> text => "{anio:04}-{mes:02}-{dia:02}"
+accion _largo_mes(anio: int, mes: int) -> int => si mes == 2 { si anio % 4 == 0 && (anio % 100 != 0 || anio % 400 == 0) { 29 } sino { 28 } } sino si contains([4, 6, 9, 11], mes) { 30 } sino { 31 }
+accion _dia_semana(fecha: text) -> int => time.parts(_ms(fecha), verdadero).dia_semana
+
+# Los días que corresponden en el período número n, en orden. Nulo si ya no hay más.
+accion _del_periodo(cada: text, n: int, inicial: text, base: map, dias: [any], del_mes: [int], meses: [int], semana: int) {
+    si cada == "DAILY" {
+        fijo d = fecha_sumar(inicial, n)
+        fijo p = time.parts(_ms(d), verdadero)
+        fijo sirve = (len(meses) == 0 || contains(meses, p.mes)) && (len(dias) == 0 || contains(map(dias, \x => x[1]), p.dia_semana)) && (len(del_mes) == 0 || contains(del_mes, p.dia) || contains(del_mes, p.dia - _largo_mes(p.anio, p.mes) - 1))
+        dar si p.anio > 9000 { nulo } sino si sirve { [d] } sino { [] }
+    }
+    si cada == "WEEKLY" {
+        fijo atras = (base.dia_semana - semana + 7) % 7
+        fijo comienzo = fecha_sumar(inicial, n * 7 - atras)
+        si comienzo > "9000" => dar nulo
+        fijo elegidos = si len(dias) == 0 { [base.dia_semana] } sino { map(dias, \x => x[1]) }
+        dar filter(ordenar(map(elegidos, \d => fecha_sumar(comienzo, (d - semana + 7) % 7))), \d => len(meses) == 0 || contains(meses, int(cortar(d, 5, 7))))
+    }
+    si cada == "MONTHLY" {
+        fijo k = base.anio * 12 + base.mes - 1 + n
+        fijo [anio, mes] = [k / 12, k % 12 + 1]
+        si anio > 9000 => dar nulo
+        dar si len(meses) > 0 && !contains(meses, mes) { [] } sino { _del_mes(anio, mes, base.dia, dias, del_mes) }
+    }
+    si cada == "YEARLY" {
+        fijo anio = base.anio + n
+        si anio > 9000 => dar nulo
+        si len(dias) > 0 && len(meses) == 0 && len(del_mes) == 0 {
+            # Sin mes, "20MO" es el vigésimo lunes del año.
+            fijo r = []
+            bucle x en dias {
+                fijo todos = filter(map(0..(si _largo_mes(anio, 2) == 29 { 366 } sino { 365 }), \i => fecha_sumar(_fecha_de(anio, 1, 1), i)), \d => _dia_semana(d) == x[1])
+                bucle d en _elegir(todos, x[0]) { push(r, d) }
+            }
+            dar ordenar(r)
+        }
+        fijo r = []
+        bucle mes en si len(meses) > 0 { ordenar(meses) } sino si len(del_mes) > 0 { 1..=12 } sino { [base.mes] } { bucle d en _del_mes(anio, mes, base.dia, dias, del_mes) { push(r, d) } }
+        dar r
+    }
+    dar fallar("No se entiende la repetición '{cada}'")
+}
+
+accion _elegir(todos: [text], cual: int) -> [text] {
+    si cual == 0 => dar todos
+    fijo i = si cual > 0 { cual - 1 } sino { len(todos) + cual }
+    dar si i >= 0 && i < len(todos) { [todos[i]] } sino { [] }
+}
+
+accion _del_mes(anio: int, mes: int, dia: int, dias: [any], del_mes: [int]) -> [text] {
+    fijo largo = _largo_mes(anio, mes)
+    fijo r = []
+    si len(dias) > 0 {
+        fijo primero = _dia_semana(_fecha_de(anio, mes, 1))
+        bucle x en dias {
+            fijo suyos = map(filter(1..=largo, \d => (primero + d - 2) % 7 + 1 == x[1]), \d => _fecha_de(anio, mes, d))
+            bucle d en _elegir(suyos, x[0]) {
+                fijo numero = int(cortar(d, 8))
+                si (len(del_mes) == 0 || contains(del_mes, numero) || contains(del_mes, numero - largo - 1)) && !contains(r, d) => push(r, d)
+            }
+        }
+    } sino {
+        bucle d en si len(del_mes) > 0 { del_mes } sino { [dia] } {
+            fijo real = si d < 0 { largo + d + 1 } sino { d }
+            # Un mes sin día 31 se salta.
+            si real >= 1 && real <= largo && !contains(r, _fecha_de(anio, mes, real)) => push(r, _fecha_de(anio, mes, real))
+        }
+    }
+    dar ordenar(r)
+}
